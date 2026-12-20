@@ -11,10 +11,11 @@ export function useKeychainAnchor(
   hole: number,
   angle: number,
   preset: string,
+  outlineWidth = 0,
 ): PreviewSpacePoint | null {
   const request = useMemo<KeychainAnchorRequest | null>(() => sessionId && previewUrl ? {
-    session_id: sessionId, width, length, hole, angle, preset,
-  } : null, [sessionId, previewUrl, width, length, hole, angle, preset]);
+    session_id: sessionId, width, length, hole, angle, preset, outline_width: outlineWidth,
+  } : null, [sessionId, previewUrl, width, length, hole, angle, preset, outlineWidth]);
   const [result, setResult] = useState<{ request: KeychainAnchorRequest; anchor: PreviewSpacePoint } | null>(null);
 
   useEffect(() => {

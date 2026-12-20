@@ -15,12 +15,21 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+import re
+import stat
+from dataclasses import replace
 from pathlib import Path, PureWindowsPath
-from typing import Any
+from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
 from config import MATERIALS_DIR
+from core.lumina_3mf_metadata import (
+    MaterialExportIdentity,
+    StageAOpticalProfile,
+    sanitize_safe_label,
+)
 
 # Re-export solver symbols so existing imports keep working
 from core.material_color_solver import (  # noqa: F401
@@ -117,16 +126,23 @@ def _solver_vector(
     material_label: str,
     field_path: str,
     bounded_unit: bool = False,
+    non_negative: bool = False,
     positive: bool = False,
 ) -> np.ndarray:
-    if not isinstance(raw_value, (list, tuple)):
+    if not isinstance(raw_value, (list, tuple)) or len(raw_value) != 3:
         raise _material_solver_value_error(
             material_label,
             f"{field_path} must contain exactly 3 finite numbers",
         )
+    for item in raw_value:
+        if isinstance(item, bool) or not isinstance(item, (int, float)):
+            raise _material_solver_value_error(
+                material_label,
+                f"{field_path} must contain exactly 3 finite numbers",
+            )
     try:
         vector = np.asarray(raw_value, dtype=np.float64)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise _material_solver_value_error(
             material_label,
             f"{field_path} must contain exactly 3 finite numbers",
@@ -140,6 +156,11 @@ def _solver_vector(
         raise _material_solver_value_error(
             material_label,
             f"{field_path} must contain numbers in [0, 1]",
+        )
+    if non_negative and not np.all(vector >= 0.0):
+        raise _material_solver_value_error(
+            material_label,
+            f"{field_path} must contain non-negative numbers",
         )
     if positive and not np.all(vector > 0.0):
         raise _material_solver_value_error(
@@ -193,7 +214,7 @@ def validate_stage_a_solver_parameters(
         channel0.get("E"),
         material_label=material_label,
         field_path="parameters.channels[0].E",
-        bounded_unit=True,
+        non_negative=True,
     )
     k = _solver_vector(
         channel0.get("k"),
@@ -229,15 +250,639 @@ def validate_stage_a_solver_parameters(
         c0_raw,
         material_label=material_label,
         field_path="white substrate C0",
-        bounded_unit=True,
+        non_negative=True,
     )
     return E, k, C0_white
+
+
+_PACKAGE_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_CONTENT_HASH_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+
+def _extract_optional_non_negative_triple(raw_value: Any) -> tuple[float, float, float] | None:
+    """Return a 3-tuple of finite non-negative floats (unbounded above) or None."""
+    if not isinstance(raw_value, (list, tuple)) or len(raw_value) != 3:
+        return None
+    out: list[float] = []
+    for item in raw_value:
+        if isinstance(item, bool) or not isinstance(item, (int, float)):
+            return None
+        try:
+            num = float(item)
+        except OverflowError:
+            return None
+        if not math.isfinite(num) or num < 0.0:
+            return None
+        out.append(num)
+    return (out[0], out[1], out[2])
+
+
+def _extract_optional_black_c0(stage_a: Any) -> tuple[float, float, float] | None:
+    """Extract real black substrate C0 from Stage A JSON; never fabricate [0, 0, 0]."""
+    if not isinstance(stage_a, dict):
+        return None
+    raw_black: Any = None
+    parameters = stage_a.get("parameters")
+    if isinstance(parameters, dict):
+        substrates = parameters.get("substrates")
+        if isinstance(substrates, list):
+            for substrate in substrates:
+                if (
+                    isinstance(substrate, dict)
+                    and substrate.get("substrate_id") == "black"
+                ):
+                    raw_black = substrate.get("C0")
+                    break
+    if raw_black is None:
+        fitted_substrates = stage_a.get("fitted_substrates")
+        if isinstance(fitted_substrates, dict):
+            black_fitted = fitted_substrates.get("black")
+            if isinstance(black_fitted, dict):
+                raw_black = black_fitted.get("C0")
+    return _extract_optional_non_negative_triple(raw_black)
+
+
+_SYNC_INDEX_UNSET = object()
+_SYNC_INDEX_INVALID = object()
+
+
+def _dir_fs_identity(path: Path | None) -> tuple[int, int] | None:
+    """Return physical directory identity ``(st_dev, st_ino)`` for samefile matching."""
+    if path is None:
+        return None
+    try:
+        st = path.stat()
+        if not stat.S_ISDIR(st.st_mode):
+            return None
+        return (st.st_dev, st.st_ino)
+    except OSError:
+        return None
+
+
+def _sync_entry_dir_and_hash(entry: dict[str, Any]) -> tuple[str | None, str | None]:
+    """Extract normalized ``(local_directory, content_hash)`` from a sync index record."""
+    from core.single_stage import material_files
+
+    raw_dir = str(entry.get("local_directory") or "").strip()
+    norm_entry_dir: str | None = None
+    if raw_dir:
+        try:
+            norm_entry_dir = material_files._normalize_relative_directory_name(raw_dir)
+        except ValueError:
+            norm_entry_dir = None
+    raw_hash = str(entry.get("content_hash") or "").strip()
+    return norm_entry_dir, (raw_hash or None)
+
+
+def _make_dir_matcher(
+    *,
+    root: Path | None,
+    normalized_dir: str | None,
+    target_fs_id: tuple[int, int] | None,
+) -> Callable[[str | None], bool]:
+    """Match a sync record's ``local_directory`` by exact name or physical samefile identity.
+
+    - Exact normalized name match always succeeds (covers deleted/migrated dirs and project aliases).
+    - Otherwise, when ``root`` and ``target_fs_id`` are available, resolves ``root / entry_dir``
+      and compares ``(st_dev, st_ino)`` (equivalent to ``os.path.samefile``), so case-insensitive
+      filesystems (macOS APFS / Windows NTFS) match aliases like ``RED`` vs ``red`` while
+      case-sensitive filesystems keep distinct directories separate.
+    """
+    from core.single_stage import material_files
+
+    fs_cache: dict[str, tuple[int, int] | None] = {}
+
+    def _matches(entry_dir: str | None) -> bool:
+        if entry_dir is None:
+            return False
+        if normalized_dir is not None and entry_dir == normalized_dir:
+            return True
+        if root is None or target_fs_id is None:
+            return False
+        if entry_dir not in fs_cache:
+            try:
+                resolved = material_files.resolve_saved_material_dir(root, entry_dir)
+                fs_cache[entry_dir] = _dir_fs_identity(resolved)
+            except (FileNotFoundError, OSError, ValueError):
+                fs_cache[entry_dir] = None
+        return fs_cache[entry_dir] == target_fs_id
+
+    return _matches
+
+
+def _extract_policy_material_ids_from_archive(
+    archive: Mapping[str, Any],
+) -> tuple[str, ...]:
+    """Extract candidate material_ids from local archive strictly for denial/policy aggregation.
+
+    Never used for emitting 3MF ``ref``. Preserves a valid ``material_id`` even when
+    ``revision_id`` is invalid, and also includes ``raw.strip()`` when ``material_id`` is
+    invalid solely due to surrounding whitespace.
+    """
+    from core.single_stage import material_package
+
+    raw_mid = archive.get("material_id")
+    if not isinstance(raw_mid, str):
+        return ()
+    candidates: list[str] = []
+    try:
+        valid_mid = material_package._validate_material_package_id(
+            raw_mid,
+            field_name="material_id",
+        )
+        candidates.append(valid_mid)
+    except ValueError:
+        stripped = raw_mid.strip()
+        if stripped:
+            try:
+                valid_stripped = material_package._validate_material_package_id(
+                    stripped,
+                    field_name="material_id",
+                )
+                candidates.append(valid_stripped)
+            except ValueError:
+                pass
+    return tuple(dict.fromkeys(candidates))
+
+
+def _collect_sync_denial_entries(
+    sync_index: dict[str, Any],
+    *,
+    root: Path | None = None,
+    target_fs_id: tuple[int, int] | None = None,
+    normalized_dir: str | None,
+    content_hash: str | None,
+    material_id: str | None,
+    revision_id: str | None,
+    extra_material_ids: Sequence[str] = (),
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Collect all related sync records across revisions and installed without mutual exclusion.
+
+    Returns ``(all_related_entries, id_matched_entries, sig_matched_entries)`` where:
+    - ``all_related_entries`` is the monotonic union of physical-directory-matched entries
+      (matching ``content_hash`` or missing ``content_hash``) and ALL ``revisions``/``installed``
+      records for ``material_id`` and any ``material_id`` matched by physical directory.
+      Never short-circuited when an exact ``(material_id, revision_id)`` exists.
+    - ``id_matched_entries`` holds exact ``(material_id, revision_id)`` matches (revisions first, installed last).
+    - ``sig_matched_entries`` holds all ``(physical_dir, content_hash)`` matches (revisions first, installed last).
+    """
+    revisions_map = sync_index.get("revisions")
+    installed = sync_index.get("installed")
+
+    all_related: list[dict[str, Any]] = []
+    seen_ids: set[int] = set()
+
+    def _add_related(entry: Any) -> None:
+        if isinstance(entry, dict):
+            obj_id = id(entry)
+            if obj_id not in seen_ids:
+                seen_ids.add(obj_id)
+                all_related.append(entry)
+
+    dir_matches = _make_dir_matcher(
+        root=root,
+        normalized_dir=normalized_dir,
+        target_fs_id=target_fs_id,
+    )
+
+    sig_matched: list[dict[str, Any]] = []
+    associated_mids: set[str] = set()
+    if isinstance(material_id, str) and material_id:
+        associated_mids.add(material_id)
+    for extra_mid in extra_material_ids:
+        if isinstance(extra_mid, str) and extra_mid:
+            associated_mids.add(extra_mid)
+
+    def _inspect_dir_entry(cand_mid: Any, raw_entry: Any) -> None:
+        if not isinstance(raw_entry, dict):
+            return
+        entry_dir, entry_hash = _sync_entry_dir_and_hash(raw_entry)
+        if not dir_matches(entry_dir):
+            return
+        if content_hash is not None and entry_hash is not None:
+            if entry_hash == content_hash:
+                sig_matched.append(raw_entry)
+                _add_related(raw_entry)
+                if isinstance(cand_mid, str) and cand_mid:
+                    associated_mids.add(cand_mid)
+        elif entry_hash is None:
+            _add_related(raw_entry)
+            if isinstance(cand_mid, str) and cand_mid:
+                associated_mids.add(cand_mid)
+
+    if normalized_dir is not None or target_fs_id is not None:
+        if isinstance(revisions_map, dict):
+            for cand_mid, mat_revs in revisions_map.items():
+                if not isinstance(mat_revs, dict):
+                    continue
+                for raw_entry in mat_revs.values():
+                    _inspect_dir_entry(cand_mid, raw_entry)
+        if isinstance(installed, dict):
+            for cand_mid, raw_entry in installed.items():
+                _inspect_dir_entry(cand_mid, raw_entry)
+
+    id_matched: list[dict[str, Any]] = []
+    for mid in associated_mids:
+        if isinstance(revisions_map, dict):
+            mat_revs = revisions_map.get(mid)
+            if isinstance(mat_revs, dict):
+                if mid == material_id and isinstance(revision_id, str) and revision_id:
+                    direct_entry = mat_revs.get(revision_id)
+                    if isinstance(direct_entry, dict):
+                        id_matched.append(direct_entry)
+                    for rev_key, raw_entry in mat_revs.items():
+                        if not isinstance(raw_entry, dict):
+                            continue
+                        if (
+                            (rev_key == revision_id or raw_entry.get("revision_id") == revision_id)
+                            and raw_entry not in id_matched
+                        ):
+                            id_matched.append(raw_entry)
+                # Monotonic denial: ALWAYS aggregate ALL revisions for this material_id
+                # across all directories/histories regardless of exact revision hit.
+                for raw_entry in mat_revs.values():
+                    _add_related(raw_entry)
+        if isinstance(installed, dict):
+            inst_entry = installed.get(mid)
+            if isinstance(inst_entry, dict):
+                _add_related(inst_entry)
+                if (
+                    mid == material_id
+                    and isinstance(revision_id, str)
+                    and revision_id
+                    and isinstance(inst_entry.get("revision_id"), str)
+                    and inst_entry.get("revision_id") == revision_id
+                ):
+                    id_matched.append(inst_entry)
+
+    return all_related, id_matched, sig_matched
+
+
+def _resolve_material_export_identity(
+    *,
+    root: Path,
+    material_dir: Path,
+    directory_name: str,
+    material_name: str,
+    archive: dict[str, Any],
+    stage_a: Any,
+    e_vec: np.ndarray,
+    k_vec: np.ndarray,
+    white_c0: np.ndarray,
+    archive_bytes: bytes | None = None,
+    stage_a_bytes: bytes | None = None,
+    stage_a_path: Path | None = None,
+    include_profile_snapshot: bool = True,
+    sync_index_bytes: Any = _SYNC_INDEX_UNSET,
+) -> MaterialExportIdentity:
+    """Capture real revision identity and shareable Stage A snapshot at load time.
+
+    Never fabricates ``material_id`` from directory names, display names,
+    ``filament_ids``, or estimated materials, never fabricates ``black_c0``,
+    never falls back to directory paths for ``display_label``, and never trusts
+    unverified ``package_sha256`` from local ``material.json``.
+    """
+    from core.single_stage import material_files, material_package, material_sync
+
+    content_hash = material_package._local_material_content_hash(
+        material_dir,
+        archive,
+        archive_bytes=archive_bytes,
+        stage_a_bytes=stage_a_bytes,
+        stage_a_path=stage_a_path,
+    )
+    if content_hash is not None and not _CONTENT_HASH_RE.fullmatch(content_hash):
+        content_hash = None
+
+    material_id: str | None = None
+    revision_id: str | None = None
+    package_sha256: str | None = None
+    is_public_catalog = False
+    sync_explicit_deny = False
+
+    # Validate any explicit material_id / revision_id stored in local material.json first.
+    # If local material.json carries an explicit invalid ID (e.g. null, empty, whitespace,
+    # non-string, or unsafe chars), omit the reference even if _sync/index.json has a match.
+    try:
+        material_package._validate_archive_explicit_ids(archive)
+        has_invalid_explicit_archive_id = False
+    except ValueError:
+        has_invalid_explicit_archive_id = True
+
+    local_mid: str | None = None
+    local_rev: str | None = None
+    if not has_invalid_explicit_archive_id:
+        if "material_id" in archive:
+            try:
+                local_mid = material_package._validate_material_package_id(
+                    archive["material_id"],
+                    field_name="material_id",
+                )
+            except ValueError:
+                local_mid = None
+        if "revision_id" in archive:
+            try:
+                local_rev = material_package._validate_material_package_id(
+                    archive["revision_id"],
+                    field_name="revision_id",
+                )
+            except ValueError:
+                local_rev = None
+
+    # Extract policy-only candidate material_ids unconditionally (even when explicit archive
+    # IDs are invalid for 3MF ref emission) so cross-directory/cross-revision denial checks
+    # are never bypassed by an invalid revision_id or whitespace-padded material_id.
+    policy_material_ids = _extract_policy_material_ids_from_archive(archive)
+
+    try:
+        normalized_dir = material_files._normalize_relative_directory_name(directory_name)
+    except ValueError:
+        normalized_dir = None
+    target_fs_id = _dir_fs_identity(material_dir)
+
+    sync_index: dict[str, Any] = {}
+    sync_index_state = "missing"
+    if sync_index_bytes is _SYNC_INDEX_INVALID:
+        sync_index_state = "invalid"
+    elif sync_index_bytes is _SYNC_INDEX_UNSET:
+        sync_index, sync_index_state = material_sync._load_material_sync_index_with_state(root)
+    else:
+        sync_index, sync_index_state = material_sync._parse_material_sync_index_bytes(
+            sync_index_bytes if isinstance(sync_index_bytes, bytes) else None
+        )
+    sync_index_invalid = sync_index_state == "invalid"
+
+    # 1. Independent monotonic denial aggregation across ALL related sync records
+    # (never gated on candidate uniqueness or skipped when local IDs are present/invalid).
+    if (
+        not sync_index_invalid
+        and isinstance(sync_index, dict)
+        and sync_index
+        and (
+            (content_hash is not None and (normalized_dir is not None or target_fs_id is not None))
+            or local_mid is not None
+            or bool(policy_material_ids)
+        )
+    ):
+        related_sync_entries, _id_matched, _sig_matched = _collect_sync_denial_entries(
+            sync_index,
+            root=root,
+            target_fs_id=target_fs_id,
+            normalized_dir=normalized_dir,
+            content_hash=content_hash,
+            material_id=local_mid,
+            revision_id=local_rev,
+            extra_material_ids=policy_material_ids,
+        )
+        sync_explicit_deny = any(
+            material_sync.has_explicit_profile_export_denial(entry)
+            for entry in related_sync_entries
+        )
+
+    # 2. Separate identity selection across installed and full revision history.
+    candidates_by_key: dict[tuple[str, str], tuple[str | None, bool, bool]] = {}
+    if (
+        content_hash is not None
+        and (normalized_dir is not None or target_fs_id is not None)
+        and isinstance(sync_index, dict)
+    ):
+        dir_matches = _make_dir_matcher(
+            root=root,
+            normalized_dir=normalized_dir,
+            target_fs_id=target_fs_id,
+        )
+
+        def _record_sync_candidate(
+            cand_mid: Any,
+            cand_rev: Any,
+            raw_entry: dict[str, Any],
+            *,
+            authoritative: bool,
+        ) -> None:
+            if (
+                not isinstance(cand_mid, str)
+                or not isinstance(cand_rev, str)
+                or not cand_mid.strip()
+                or not cand_rev.strip()
+            ):
+                return
+            entry_dir, entry_hash = _sync_entry_dir_and_hash(raw_entry)
+            if entry_hash != content_hash or not dir_matches(entry_dir):
+                return
+            raw_pkg_val = raw_entry.get("package_sha256")
+            raw_pkg_sha = (
+                raw_pkg_val.strip().lower().removeprefix("sha256:")
+                if isinstance(raw_pkg_val, str)
+                else ""
+            )
+            pkg_sha_trusted = raw_entry.get("package_sha256_verified") is True
+            cand_pkg_sha = (
+                raw_pkg_sha
+                if pkg_sha_trusted and _PACKAGE_SHA256_RE.fullmatch(raw_pkg_sha)
+                else None
+            )
+            cand_deny = material_sync.has_explicit_profile_export_denial(raw_entry)
+            cand_public = material_sync.is_verified_public_catalog_revision(raw_entry)
+            key = (cand_mid, cand_rev)
+            existing = candidates_by_key.get(key)
+            if existing is None:
+                candidates_by_key[key] = (cand_pkg_sha, cand_public and not cand_deny, cand_deny)
+            else:
+                prev_pkg_sha, prev_public, prev_deny = existing
+                merged_deny = bool(prev_deny or cand_deny)
+                if authoritative:
+                    candidates_by_key[key] = (
+                        cand_pkg_sha,
+                        False if merged_deny else cand_public,
+                        merged_deny,
+                    )
+                else:
+                    candidates_by_key[key] = (
+                        prev_pkg_sha,
+                        False if merged_deny else prev_public,
+                        merged_deny,
+                    )
+
+        # First scan full revision history so historical revisions (e.g. h1 alongside h2) resolve.
+        revisions_map = sync_index.get("revisions")
+        if isinstance(revisions_map, dict):
+            for candidate_id, rev_entries in revisions_map.items():
+                if not isinstance(rev_entries, dict):
+                    continue
+                for rev_key, raw_entry in rev_entries.items():
+                    if not isinstance(raw_entry, dict):
+                        continue
+                    raw_rev = raw_entry.get("revision_id")
+                    if raw_rev is None:
+                        raw_rev = rev_key
+                    _record_sync_candidate(candidate_id, raw_rev, raw_entry, authoritative=False)
+
+        # Overlay live installed entries as authoritative for the currently installed revision,
+        # while preserving any explicit denial from historical revision records.
+        installed = sync_index.get("installed")
+        if isinstance(installed, dict):
+            for candidate_id, raw_entry in installed.items():
+                if not isinstance(raw_entry, dict):
+                    continue
+                _record_sync_candidate(
+                    candidate_id,
+                    raw_entry.get("revision_id"),
+                    raw_entry,
+                    authoritative=True,
+                )
+
+        if len(candidates_by_key) == 1:
+            (cand_mid, cand_rev), (cand_pkg_sha, cand_public, cand_deny) = next(
+                iter(candidates_by_key.items())
+            )
+            sync_explicit_deny = bool(sync_explicit_deny or cand_deny)
+            is_public_catalog = bool(not sync_explicit_deny and cand_public)
+            try:
+                material_package._validate_material_package_id(cand_mid, field_name="material_id")
+                material_package._validate_material_package_id(cand_rev, field_name="revision_id")
+                has_valid_sync_id = True
+            except ValueError:
+                has_valid_sync_id = False
+            if not has_invalid_explicit_archive_id and has_valid_sync_id:
+                material_id = cand_mid
+                revision_id = cand_rev
+                package_sha256 = cand_pkg_sha
+        elif len(candidates_by_key) > 1:
+            # Multiple sync revisions match (dir, content_hash): denial was already monotonically
+            # aggregated above. Only adopt local ID if it is valid AND exact-matches a sync candidate;
+            # never fall back to an unmatched local ID (e.g. superseded rev_red).
+            if (
+                not has_invalid_explicit_archive_id
+                and local_mid is not None
+                and local_rev is not None
+                and (local_mid, local_rev) in candidates_by_key
+            ):
+                cand_pkg_sha, cand_public, cand_deny = candidates_by_key[(local_mid, local_rev)]
+                sync_explicit_deny = bool(sync_explicit_deny or cand_deny)
+                is_public_catalog = bool(not sync_explicit_deny and cand_public)
+                material_id = local_mid
+                revision_id = local_rev
+                package_sha256 = cand_pkg_sha
+            else:
+                is_public_catalog = bool(
+                    not sync_explicit_deny
+                    and all(cand_pub for _, cand_pub, _ in candidates_by_key.values())
+                )
+
+    # Fall back to explicit material_id / revision_id stored directly in material.json ONLY when
+    # no _sync/index.json candidates exist for this (dir, content_hash). Block fallback whenever
+    # local archive carries any explicit invalid ID, and never trust unverified local package_sha256.
+    if (
+        not candidates_by_key
+        and not has_invalid_explicit_archive_id
+        and local_mid is not None
+        and local_rev is not None
+        and (material_id is None or revision_id is None)
+    ):
+        material_id = local_mid
+        revision_id = local_rev
+
+    # Re-check monotonic denial against the adopted (material_id, revision_id) if it differs from local_mid.
+    if (
+        not sync_explicit_deny
+        and isinstance(sync_index, dict)
+        and sync_index
+        and material_id is not None
+        and (material_id != local_mid or revision_id != local_rev)
+    ):
+        adopted_related, _, _ = _collect_sync_denial_entries(
+            sync_index,
+            root=root,
+            target_fs_id=target_fs_id,
+            normalized_dir=normalized_dir,
+            content_hash=content_hash,
+            material_id=material_id,
+            revision_id=revision_id,
+        )
+        if any(material_sync.has_explicit_profile_export_denial(entry) for entry in adopted_related):
+            sync_explicit_deny = True
+            is_public_catalog = False
+
+    # 3. Optional Stage A optical profile snapshot (skipped entirely when export is disabled).
+    profile_disabled_reason: str | None = None
+    profile: StageAOpticalProfile | None = None
+    has_ambiguous_multi_channel = False
+    if include_profile_snapshot:
+        # Multi-channel guard: if Stage A defines multiple channels without an explicit
+        # target channel selection, disable optical profile snapshot export and warn.
+        channels = (
+            stage_a.get("parameters", {}).get("channels")
+            if isinstance(stage_a, dict) and isinstance(stage_a.get("parameters"), dict)
+            else None
+        )
+        has_ambiguous_multi_channel = isinstance(channels, list) and len(channels) > 1
+        if has_ambiguous_multi_channel:
+            profile_disabled_reason = "ambiguous_multi_channel"
+            _log.warning(
+                "Disabled Stage A optical profile snapshot export for material %r: "
+                "archive defines %d channels without explicit channel selection",
+                directory_name,
+                len(channels),
+            )
+
+        black_c0 = None if has_ambiguous_multi_channel else _extract_optional_black_c0(stage_a)
+        if black_c0 is None and profile_disabled_reason is None:
+            profile_disabled_reason = "missing_or_invalid_black_c0"
+        if black_c0 is not None:
+            profile = StageAOpticalProfile(
+                E=(float(e_vec[0]), float(e_vec[1]), float(e_vec[2])),
+                k_per_mm=(float(k_vec[0]), float(k_vec[1]), float(k_vec[2])),
+                white_c0=(float(white_c0[0]), float(white_c0[1]), float(white_c0[2])),
+                black_c0=black_c0,
+            )
+    else:
+        profile_disabled_reason = "metadata_export_disabled"
+
+    archive_explicit_deny = material_sync.has_explicit_profile_export_denial(archive)
+    explicit_deny = sync_explicit_deny or archive_explicit_deny
+    explicit_share = bool(
+        not explicit_deny
+        and not sync_index_invalid
+        and (
+            archive.get("allow_3mf_profile_export") is True
+            or archive.get("public") is True
+        )
+    )
+    allow_profile_export = bool(
+        not explicit_deny
+        and not sync_index_invalid
+        and not has_ambiguous_multi_channel
+        and (is_public_catalog or explicit_share)
+    )
+    if sync_index_invalid:
+        profile = None
+        if profile_disabled_reason is None:
+            profile_disabled_reason = "sync_index_invalid"
+
+    # Only use explicit safe material_name from archive; never fall back to directory path.
+    raw_archive_name = archive.get("material_name")
+    normalized_label = sanitize_safe_label(raw_archive_name)
+
+    return MaterialExportIdentity(
+        material_id=material_id,
+        revision_id=revision_id,
+        content_hash=content_hash,
+        package_sha256=package_sha256,
+        profile=profile,
+        display_label=normalized_label,
+        allow_profile_export=allow_profile_export,
+        profile_export_denied=explicit_deny,
+        source_slot_key=directory_name,
+        profile_disabled_reason=profile_disabled_reason,
+    )
 
 
 def load_material_params(
     directory_name: str,
     *,
     materials_dir: str | None = None,
+    include_profile_snapshot: bool = True,
+    sync_index_bytes: Any = _SYNC_INDEX_UNSET,
 ) -> MaterialParams:
     """Load a saved material archive and extract Beer-Lambert parameters.
     加载保存的耗材档案并提取 Beer-Lambert 参数。
@@ -246,6 +891,9 @@ def load_material_params(
         directory_name: Name of the material directory under ``materials/``.
             (materials/ 下的耗材目录名)
         materials_dir: Override materials root path. (可选的材料根目录覆盖)
+        include_profile_snapshot: When ``False``, skip optional optical profile
+            snapshot extraction (e.g. ``black_c0``) while still capturing revision
+            lock identity fields.
 
     Returns:
         MaterialParams with E, k, C0_white vectors loaded.
@@ -273,20 +921,28 @@ def load_material_params(
     if not archive_path.exists():
         raise FileNotFoundError(f"material.json not found in {directory_name}")
 
-    archive = material_files._load_json_object(
-        archive_path,
-        f"Material '{directory_name}' has an unreadable material.json. Import a complete material archive.",
+    archive_error = (
+        f"Material '{directory_name}' has an unreadable material.json. "
+        "Import a complete material archive."
     )
+    try:
+        archive_bytes = archive_path.read_bytes()
+        archive = json.loads(archive_bytes.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(archive_error) from exc
+    if not isinstance(archive, dict):
+        raise ValueError(archive_error)
     material_name = str(archive.get("material_name") or directory_name)
 
-    # Load stage_A_parameters.json for E and k
+    # Load stage_A_parameters.json bytes once for both solver validation and content_hash.
     stage_a_path = _resolve_stage_a_params_path(
         material_dir,
         archive,
         material_label=directory_name,
     )
     try:
-        stage_a = json.loads(stage_a_path.read_text(encoding="utf-8"))
+        stage_a_bytes = stage_a_path.read_bytes()
+        stage_a = json.loads(stage_a_bytes.decode("utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise _stage_a_params_file_error(directory_name) from exc
     E, k, C0_white = validate_stage_a_solver_parameters(
@@ -304,6 +960,23 @@ def load_material_params(
     else:
         estimated_rgb = _linear_to_srgb_uint8(E.reshape(1, 3))[0]
 
+    export_identity = _resolve_material_export_identity(
+        root=root,
+        material_dir=material_dir,
+        directory_name=directory_name,
+        material_name=material_name,
+        archive=archive,
+        stage_a=stage_a,
+        e_vec=E,
+        k_vec=k,
+        white_c0=C0_white,
+        archive_bytes=archive_bytes,
+        stage_a_bytes=stage_a_bytes,
+        stage_a_path=stage_a_path,
+        include_profile_snapshot=include_profile_snapshot,
+        sync_index_bytes=sync_index_bytes,
+    )
+
     return MaterialParams(
         name=material_name,
         directory_name=directory_name,
@@ -316,6 +989,7 @@ def load_material_params(
             if isinstance(archive.get("material_type"), str)
             else None
         ),
+        export_identity=export_identity,
     )
 
 
@@ -340,6 +1014,8 @@ def load_multiple_materials(
     directory_names: list[str],
     *,
     materials_dir: str | None = None,
+    include_profile_snapshot: bool = True,
+    sync_index_bytes: Any = _SYNC_INDEX_UNSET,
 ) -> list[MaterialParams]:
     """Load multiple material archives by directory name.
     批量加载耗材档案。
@@ -347,6 +1023,7 @@ def load_multiple_materials(
     Args:
         directory_names: List of material directory names. (耗材目录名列表)
         materials_dir: Override materials root path. (可选的材料根目录覆盖)
+        include_profile_snapshot: Forwarded to :func:`load_material_params`.
 
     Returns:
         List of MaterialParams in the same order. (按顺序的耗材参数列表)
@@ -355,7 +1032,14 @@ def load_multiple_materials(
         raise ValueError("At least one material must be selected")
     materials = []
     for dir_name in directory_names:
-        materials.append(load_material_params(dir_name, materials_dir=materials_dir))
+        materials.append(
+            load_material_params(
+                dir_name,
+                materials_dir=materials_dir,
+                include_profile_snapshot=include_profile_snapshot,
+                sync_index_bytes=sync_index_bytes,
+            )
+        )
     return materials
 
 
@@ -375,6 +1059,223 @@ def build_material_slot_names(materials: list[MaterialParams]) -> list[str]:
         List of material names. (耗材名列表)
     """
     return [m.name for m in materials]
+
+
+def build_material_export_identities(
+    slot_names: list[str],
+    materials: list[MaterialParams],
+) -> tuple[tuple[str, MaterialExportIdentity], ...]:
+    """Build ordered (slot_name, export_identity) pairs captured at material selection."""
+    pairs: list[tuple[str, MaterialExportIdentity]] = []
+    for name, material in zip(slot_names, materials):
+        if material.export_identity is not None:
+            pairs.append((name, material.export_identity))
+    return tuple(pairs)
+
+
+def refresh_material_export_identity_live(
+    identity: MaterialExportIdentity,
+    *,
+    materials_dir: str | None = None,
+) -> MaterialExportIdentity:
+    """Re-check live disk sync/archive sharing permissions for a locked revision right before 3MF write.
+
+    If permission was revoked or tightened during conversion, immediately strip the optical profile
+    and tighten ``allow_profile_export`` / ``profile_export_denied`` while preserving the valid ``ref``.
+    """
+    from core.single_stage import material_files, material_sync
+
+    if identity.profile_export_denied:
+        return replace(
+            identity,
+            allow_profile_export=False,
+            profile_export_denied=True,
+            profile=None,
+        )
+
+    root = Path(materials_dir or MATERIALS_DIR)
+    found_live_evidence = False
+    live_sync_deny = False
+    live_public_catalog = False
+    live_archive_deny = False
+    live_explicit_share = False
+
+    # Resolve physical directory identity once for both live sync matching and archive inspection.
+    norm_dir: str | None = None
+    material_dir: Path | None = None
+    if identity.source_slot_key:
+        try:
+            norm_dir = material_files._normalize_relative_directory_name(identity.source_slot_key)
+        except ValueError:
+            norm_dir = None
+        try:
+            material_dir = material_files.resolve_saved_material_dir(root, identity.source_slot_key)
+        except (FileNotFoundError, OSError, ValueError):
+            material_dir = None
+    target_fs_id = _dir_fs_identity(material_dir)
+
+    # 1. Re-read live material.json from disk first for explicit archive visibility/share/deny
+    # flags and policy-only candidate material_ids (even when explicit archive IDs are invalid
+    # for 3MF ref emission).
+    live_policy_material_ids: tuple[str, ...] = ()
+    live_archive_invalid = False
+    if material_dir is not None:
+        archive_path = material_dir / "material.json"
+        try:
+            archive_exists = archive_path.is_file()
+        except OSError:
+            archive_exists = False
+            live_archive_invalid = True
+        if archive_exists:
+            try:
+                archive = material_files._load_json_object(
+                    archive_path,
+                    "Material archive unreadable during live permission re-check",
+                )
+                found_live_evidence = True
+                live_policy_material_ids = _extract_policy_material_ids_from_archive(archive)
+                live_archive_deny = material_sync.has_explicit_profile_export_denial(archive)
+                live_explicit_share = bool(
+                    not live_archive_deny
+                    and (
+                        archive.get("allow_3mf_profile_export") is True
+                        or archive.get("public") is True
+                    )
+                )
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError):
+                live_archive_invalid = True
+
+    # 2. Re-read live sync index from disk preserving missing / invalid / ready states,
+    # and aggregate ALL related records by BOTH (physical_dir, content_hash) AND
+    # (material_id, revision_id) / policy material_ids without mutual exclusion.
+    sync_index, sync_index_state = material_sync._load_material_sync_index_with_state(root)
+    if sync_index_state == "invalid" or live_archive_invalid:
+        return replace(
+            identity,
+            allow_profile_export=False,
+            profile_export_denied=bool(identity.profile_export_denied or live_archive_deny),
+            profile=None,
+            profile_disabled_reason=(
+                identity.profile_disabled_reason
+                or ("sync_index_invalid" if sync_index_state == "invalid" else "archive_invalid")
+            ),
+        )
+    if sync_index_state == "ready" and isinstance(sync_index, dict):
+        all_related, id_matched, sig_matched = _collect_sync_denial_entries(
+            sync_index,
+            root=root,
+            target_fs_id=target_fs_id,
+            normalized_dir=norm_dir,
+            content_hash=identity.content_hash,
+            material_id=identity.material_id,
+            revision_id=identity.revision_id,
+            extra_material_ids=live_policy_material_ids,
+        )
+
+        if all_related:
+            found_live_evidence = True
+            # Monotonic OR: if ANY related sync record denies export, denial wins unconditionally.
+            live_sync_deny = any(
+                material_sync.has_explicit_profile_export_denial(e) for e in all_related
+            )
+            if live_sync_deny:
+                live_public_catalog = False
+            elif id_matched:
+                # Authoritative entry (installed if present, else last revision entry) determines public catalog status.
+                live_public_catalog = material_sync.is_verified_public_catalog_revision(
+                    id_matched[-1]
+                )
+            elif sig_matched:
+                live_public_catalog = all(
+                    material_sync.is_verified_public_catalog_revision(e) for e in sig_matched
+                )
+            else:
+                live_public_catalog = False
+
+    if not found_live_evidence:
+        return identity
+
+    final_denied = bool(identity.profile_export_denied or live_sync_deny or live_archive_deny)
+    final_allow = bool(
+        not final_denied
+        and identity.allow_profile_export
+        and (live_public_catalog or live_explicit_share)
+    )
+    if final_denied or not final_allow:
+        return replace(
+            identity,
+            allow_profile_export=False,
+            profile_export_denied=final_denied,
+            profile=None,
+        )
+    return identity
+
+
+def refresh_material_export_identities_for_export(
+    identities: Sequence[tuple[str, MaterialExportIdentity]],
+    *,
+    materials_dir: str | None = None,
+) -> tuple[tuple[str, MaterialExportIdentity], ...]:
+    """Re-verify live permissions for all export identities immediately prior to 3MF packaging."""
+    return tuple(
+        (slot_name, refresh_material_export_identity_live(identity, materials_dir=materials_dir))
+        for slot_name, identity in identities
+    )
+
+
+def capture_locked_material_revisions(
+    materials: list[MaterialParams],
+) -> list[dict[str, str | None]]:
+    """Capture a picklable per-slot revision lock snapshot at selection/preview time."""
+    locked: list[dict[str, str | None]] = []
+    for material in materials:
+        identity = material.export_identity
+        locked.append(
+            {
+                "source_slot_key": (
+                    identity.source_slot_key
+                    if identity is not None and identity.source_slot_key
+                    else material.directory_name
+                ),
+                "material_id": identity.material_id if identity is not None else None,
+                "revision_id": identity.revision_id if identity is not None else None,
+                "content_hash": identity.content_hash if identity is not None else None,
+            }
+        )
+    return locked
+
+
+def verify_locked_material_revisions(
+    locked_revisions: list[dict[str, Any]] | tuple[dict[str, Any], ...],
+    current_materials: list[MaterialParams],
+) -> str | None:
+    """Verify loaded materials still match the revision and content hash locked at preview time.
+
+    Returns ``None`` on match, or a descriptive error message when a material changed.
+    Sharing permission changes (e.g. revocation) are intentionally NOT treated as a
+    revision mismatch so export proceeds while immediately stripping private profiles.
+    """
+    current_locked = capture_locked_material_revisions(current_materials)
+    if len(locked_revisions) != len(current_locked):
+        return (
+            f"Selected material count changed since preview "
+            f"({len(locked_revisions)} locked vs {len(current_locked)} loaded). "
+            "Please re-select materials and re-preview."
+        )
+    for idx, (expected, actual) in enumerate(zip(locked_revisions, current_locked)):
+        if not isinstance(expected, dict):
+            return f"Invalid locked material revision record at slot {idx + 1}."
+        for field in ("source_slot_key", "material_id", "revision_id", "content_hash"):
+            if expected.get(field) != actual.get(field):
+                slot_key = actual.get("source_slot_key") or expected.get("source_slot_key") or f"slot {idx + 1}"
+                return (
+                    f"Material '{slot_key}' changed since preview ({field} mismatch: "
+                    f"locked={expected.get(field)!r}, current={actual.get(field)!r}). "
+                    "Please re-select materials and re-preview before generating."
+                )
+    return None
 
 
 def build_material_preview_colors(

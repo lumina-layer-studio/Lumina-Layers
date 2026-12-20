@@ -2279,8 +2279,8 @@ describe("native bundle converter flow", () => {
     ],
     [
       "coating height",
-      { enable_coating: true, coating_height_mm: 0.2 },
-      { coating_height_mm: 0.8 },
+      { enable_coating: true, coating_height_mm: 0.16 },
+      { coating_height_mm: 0.3 },
     ],
     [
       "fridge magnet layout",

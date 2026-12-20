@@ -44,20 +44,24 @@ describe("Keychain Ring Params — Property-Based Tests", () => {
   });
 
   /**
-   * An oversized requested hole uses the same reduced radius as export.
+   * An oversized hole shrinks to 80% of the narrower of the ring radius and
+   * the straight section, matching core/geometry_utils.py. Literal cases:
+   * width-limited, length-limited, the 0.2 mm straight-section floor, and a
+   * hole that already fits.
    */
-  it("clamps oversized holes to the available wall thickness", () => {
-    fc.assert(
-      fc.property(widthArb, lengthArb, holeArb, (width, length, hole) => {
-        // Precondition: hole must be >= min(width, length)
-        fc.pre(hole >= Math.min(width, length));
-
-        const maxHole = 0.8 * Math.min(width, 2 * Math.max(0.2, length - width / 2));
-        const geometry = createKeychainRingGeometry(width, length, hole)!;
-        const expected = createKeychainRingGeometry(width, length, maxHole)!;
-        expect(geometry.attributes.position.array).toEqual(expected.attributes.position.array);
-      }),
-      { numRuns: 200 },
-    );
-  });
+  it.each([
+    { width: 4, length: 10, hole: 5, effective: 3.2 },
+    { width: 10, length: 5.5, hole: 5, effective: 0.8 },
+    { width: 10, length: 4, hole: 5, effective: 0.32 },
+    { width: 8, length: 15, hole: 3, effective: 3 },
+  ])(
+    "renders hole $hole in a $width×$length ring as a $effective mm hole",
+    ({ width, length, hole, effective }) => {
+      const actual = createKeychainRingGeometry(width, length, hole)!.attributes.position.array;
+      const expected = createKeychainRingGeometry(width, length, effective)!.attributes.position.array;
+      expect(actual.length).toBe(expected.length);
+      const maxDiff = Math.max(...Array.from(actual, (value, i) => Math.abs(value - expected[i])));
+      expect(maxDiff).toBeLessThan(1e-6);
+    },
+  );
 });

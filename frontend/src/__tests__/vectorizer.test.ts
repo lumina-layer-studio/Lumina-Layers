@@ -135,13 +135,28 @@ describe("vectorizerStore", () => {
     expect(state.abortController).toBeNull();
   });
 
-  it("has default params with all 23 fields", () => {
-    const { params } = useVectorizerStore.getState();
-    const keys = Object.keys(params);
-    expect(keys).toHaveLength(23);
-    expect(params.num_colors).toBe(0);
-    expect(params.smoothness).toBe(0.5);
-    expect(params.detail_level).toBe(-1);
+  it("only submits controls mapped to v0.3, including after restoring a v0.2 project", async () => {
+    const defaults = {
+      num_colors: 0, smoothness: 0.5, detail_level: -1, max_working_pixels: 3000000,
+      curve_fit_error: 0.8, contour_simplify: 0.45, min_region_area: 50,
+    };
+    expect(useVectorizerStore.getState().params).toEqual(defaults);
+    const restored = { ...defaults, svg_enable_stroke: false, smoothing_color: 40, refine_passes: 10 };
+    const imageFile = new File(["raster"], "old.png", { type: "image/png" });
+    useVectorizerStore.setState({ imageFile, imagePreviewUrl: "blob:restored", params: restored });
+    render(createElement(I18nProvider, { children: createElement(VectorizerPanel) }));
+    fireEvent.click(getPanelButtonByKey("vec.advanced_params"));
+    expect(screen.queryByText("Output Enhancement")).toBeNull();
+    expect(screen.queryByText("Superpixel Segmentation")).toBeNull();
+    for (const toggle of screen.getAllByRole("switch")) fireEvent.click(toggle);
+    expect(screen.getAllByRole("slider")).toHaveLength(7);
+    fireEvent.change(screen.getByRole("slider", { name: translations["vec.min_region_area"].en }), {
+      target: { value: "25" },
+    });
+    await act(async () => fireEvent.click(getPanelButtonByKey("vec.submit")));
+    expect(vectorizeImage).toHaveBeenCalledWith(imageFile, {
+      ...defaults, num_colors: 16, detail_level: 0.5, min_region_area: 25,
+    }, expect.any(AbortSignal));
   });
 
   // --- setParam ---

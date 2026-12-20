@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 
 import type { PrinterInfo, SlicerOption } from "../../api/types";
 import { useI18n } from "../../i18n/context";
+import { useTopModalEscape } from "../../hooks/useTopModalEscape";
 import { getPrinterNozzleSizeOptions } from "../../utils/settingsOptionIds";
 import SlicerLogo from "../slicer/SlicerLogo";
 import PrinterThumbnail from "./PrinterThumbnail";
@@ -78,15 +79,11 @@ export default function MachineSelectionDialog({
     };
   }, [open]);
 
+  useTopModalEscape(open, onClose);
+
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
-        return;
-      }
-
       if (event.key === "Tab" && dialogRef.current) {
         const focusableElements = dialogRef.current.querySelectorAll<HTMLElement>(
           'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',

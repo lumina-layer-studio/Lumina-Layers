@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
+from helpers_fs import symlink_or_skip
 from pydantic import ValidationError
 
 from api.schemas.slicer import (
@@ -83,7 +84,7 @@ def _configure_slicer_output(
     output_root = root / "output"
     temp_root = output_root / "temp"
     temp_root.mkdir(parents=True)
-    monkeypatch.setattr(slicer_router, "OUTPUT_DIR", str(output_root), raising=False)
+    monkeypatch.setattr(slicer_router, "OUTPUT_DIR", str(output_root))
     monkeypatch.setattr(slicer_router, "TEMP_DIR", str(temp_root))
     return output_root
 
@@ -696,8 +697,14 @@ class TestRouterEndpoints:
             client.app.dependency_overrides.pop(get_file_registry, None)
 
         assert resp.status_code == 200, resp.text
-        assert resp.json()["status"] == "success"
-        mock_copy.assert_called_once_with(str(f), registry)
+        body = resp.json()
+        assert body["status"] == "success"
+        mock_copy.assert_called_once()
+        copied_source_path, copied_registry = mock_copy.call_args.args[:2]
+        assert copied_registry is registry
+        assert Path(copied_source_path).read_bytes() == f.read_bytes()
+        assert body["library_delivery"] is not None
+        assert copied_source_path.endswith(body["library_delivery"]["managed_relpath"])
         mock_launch.assert_called_once_with("bambu_studio", str(launch_copy), mock_slicers)
 
     def test_launch_rejects_absolute_download_url(
@@ -921,10 +928,7 @@ class TestRouterEndpoints:
         outside_file = outside_dir / "secret.3mf"
         outside_file.write_text("external-data")
         symlink_path = output_root / "fake.3mf"
-        try:
-            symlink_path.symlink_to(outside_file)
-        except (NotImplementedError, OSError) as exc:
-            pytest.skip(f"symlink creation unavailable: {exc}")
+        symlink_or_skip(symlink_path, outside_file)
         launch_copy = output_root / "temp" / "fake_launch.3mf"
         mock_slicers = [
             DetectedSlicer(id="bambu_studio", display_name="Bambu Studio", exe_path="C:\\bs.exe"),
@@ -960,10 +964,7 @@ class TestRouterEndpoints:
         target_file = output_root / "secret.txt"
         target_file.write_text("not-a-3mf")
         symlink_path = output_root / "fake.3mf"
-        try:
-            symlink_path.symlink_to(target_file)
-        except (NotImplementedError, OSError) as exc:
-            pytest.skip(f"symlink creation unavailable: {exc}")
+        symlink_or_skip(symlink_path, target_file)
         launch_copy = output_root / "temp" / "fake_launch.3mf"
         mock_slicers = [
             DetectedSlicer(id="bambu_studio", display_name="Bambu Studio", exe_path="C:\\bs.exe"),

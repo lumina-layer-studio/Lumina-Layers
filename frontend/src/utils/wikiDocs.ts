@@ -49,12 +49,8 @@ export const WIKI_DOCS = {
     "/docs/reference/vector-and-extraction/vectorizer-overview/",
   vectorizerColorAndDetail:
     "/docs/reference/vector-and-extraction/vectorizer-color-and-detail/",
-  vectorizerOutputEnhancement:
-    "/docs/reference/vector-and-extraction/vectorizer-output-enhancement/",
   vectorizerPreprocessing:
     "/docs/reference/vector-and-extraction/vectorizer-preprocessing/",
-  vectorizerSegmentation:
-    "/docs/reference/vector-and-extraction/vectorizer-segmentation/",
   vectorizerCurveAndFiltering:
     "/docs/reference/vector-and-extraction/vectorizer-curve-and-filtering/",
   calibrationBoard: "/docs/reference/lut-management/calibration-board/",

@@ -9,6 +9,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from core.resource_paths import resource_path
+
 import numpy as np
 
 from config import get_capabilities, get_schema_version, get_supported_modes
@@ -309,7 +311,7 @@ def get_lut_details_service(
     from utils.lut_manager import LUTManager
 
     resolved_preset_dir = Path(preset_dir or LUTManager.LUT_PRESET_DIR).resolve()
-    resolved_alias_path = Path(alias_config_path or (Path(__file__).resolve().parents[2] / "assets" / "lut_details_aliases.json")).resolve()
+    resolved_alias_path = Path(alias_config_path or (resource_path("assets/lut_details_aliases.json"))).resolve()
     alias_resolver = AliasResolver.from_file(resolved_alias_path)
     parser = LutParser()
     additional_roots: tuple[tuple[str, Path], ...] = ()

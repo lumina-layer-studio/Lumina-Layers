@@ -91,7 +91,7 @@ def _assert_dynamic_quality_contract(
         )
 
 
-def test_real_preview_replace_manual_generate_and_close_download_lifecycle() -> None:
+def test_real_preview_replace_manual_generate_and_close_download_lifecycle(monkeypatch, tmp_path) -> None:
     """Exercise real solver/workers across the converter HTTP lifecycle.
 
     预览与最终 3MF 调用真实生产 worker；替换在路由同步路径中复用同一份
@@ -99,6 +99,8 @@ def test_real_preview_replace_manual_generate_and_close_download_lifecycle() -> 
     产生无关后台竞争。
     """
 
+    # The real solver writes dynamic catalogs; keep them out of the repo materials/ tree.
+    monkeypatch.setenv("LUMINA_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
     app = create_app()
     store = SessionStore(ttl=1800)
     registry = FileRegistry()
@@ -370,8 +372,9 @@ def test_real_preview_replace_manual_generate_and_close_download_lifecycle() -> 
         app.dependency_overrides.clear()
 
 @pytest.mark.parametrize("step", [0.04, 0.08])
-def test_fixed_archive_exports_color_and_grayscale_relief_with_a_longer_region_recipe(step, monkeypatch):
+def test_fixed_archive_exports_color_and_grayscale_relief_with_a_longer_region_recipe(step, monkeypatch, tmp_path):
     monkeypatch.setattr("core.naming._get_timestamp", lambda: "20010101_020304")
+    monkeypatch.setenv("LUMINA_RUNTIME_CACHE_DIR", str(tmp_path / "cache"))
     app, store, registry = create_app(), SessionStore(), FileRegistry()
     app.dependency_overrides[get_session_store] = lambda: store
     app.dependency_overrides[get_file_registry] = lambda: registry

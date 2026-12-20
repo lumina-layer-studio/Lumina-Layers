@@ -1,12 +1,15 @@
 import { create } from "zustand";
-import type { SlicerInfo } from "../api/types";
+import type { LibraryDeliverySummary, SlicerInfo } from "../api/types";
 import { apiErrorToVisibleMessage } from "../api/client";
 import {
   detectSlicers as apiDetectSlicers,
   launchSlicer as apiLaunchSlicer,
   validateCustomSlicerPath as apiValidateCustomSlicerPath,
 } from "../api/slicer";
+import { useProjectSessionStore } from "./projectSessionStore";
+import { readConverterArtifactSource } from "./generatedArtifactInvalidation";
 import { useSettingsStore } from "./settingsStore";
+import { useProjectUi } from "../project/controller";
 import {
   getDetectedSlicerIdForSoftware,
   getSoftwareIdForDetectedSlicerId,
@@ -18,6 +21,66 @@ function isApiFilesUrl(value: string): boolean {
 
 // ========== State Interface ==========
 
+export interface ArtifactSourceProvenance {
+  title?: string;
+  mode?: string;
+  workId?: string;
+  taskId?: string;
+  projectId?: string;
+  revisionId?: string;
+  baseRevisionId?: string;
+  dirtyDraft?: boolean;
+}
+
+export interface SlicerLaunchContext extends ArtifactSourceProvenance {
+  opId?: string;
+  summary?: Record<string, unknown>;
+}
+
+const MAX_FROZEN_ARTIFACTS = 64;
+
+function captureCurrentArtifactProvenance(
+  overrides?: Partial<ArtifactSourceProvenance>,
+): ArtifactSourceProvenance {
+  const projectSession = useProjectSessionStore.getState();
+  const projectUi = useProjectUi.getState();
+  const projectTitle = projectSession.snapshot?.manifest?.name?.trim() || projectUi.name?.trim();
+  const resolvedTitle =
+    overrides?.title?.trim() ||
+    (projectTitle && projectTitle !== "Untitled" ? projectTitle : undefined);
+  const resolvedWorkId = overrides?.workId || projectUi.activeWorkId || undefined;
+  const projectId = overrides?.projectId ?? (projectSession.activeProjectId ?? undefined);
+  const dirtyDraft =
+    overrides?.dirtyDraft !== undefined
+      ? overrides.dirtyDraft
+      : projectId
+        ? Boolean(projectSession.dirty)
+        : undefined;
+  const revisionId =
+    overrides?.revisionId !== undefined
+      ? overrides.revisionId
+      : projectId && !dirtyDraft
+        ? (projectSession.savedRevisionId ?? projectSession.snapshot?.project?.revisionId ?? undefined)
+        : undefined;
+  const baseRevisionId =
+    overrides?.baseRevisionId !== undefined
+      ? overrides.baseRevisionId
+      : projectId && dirtyDraft
+        ? (projectSession.savedRevisionId ?? projectSession.snapshot?.project?.revisionId ?? undefined)
+        : undefined;
+
+  return {
+    ...(resolvedTitle ? { title: resolvedTitle } : {}),
+    ...(overrides?.mode ? { mode: overrides.mode } : {}),
+    ...(resolvedWorkId ? { workId: resolvedWorkId } : {}),
+    ...(overrides?.taskId ? { taskId: overrides.taskId } : {}),
+    ...(projectId ? { projectId } : {}),
+    ...(revisionId ? { revisionId } : {}),
+    ...(baseRevisionId ? { baseRevisionId } : {}),
+    ...(dirtyDraft !== undefined ? { dirtyDraft } : {}),
+  };
+}
+
 export interface SlicerState {
   slicers: SlicerInfo[];
   selectedSlicerId: string | null;
@@ -25,6 +88,8 @@ export interface SlicerState {
   isLaunching: boolean;
   isValidatingCustomPath: boolean;
   launchMessage: string | null;
+  lastLibraryDelivery: LibraryDeliverySummary | null;
+  artifactProvenanceBySource: Record<string, ArtifactSourceProvenance>;
   customPathMessage: string | null;
   customPathError: string | null;
   error: string | null;
@@ -37,7 +102,15 @@ export interface SlicerActions {
   setSelectedSlicerId: (id: string | null) => void;
   validateAndSaveCustomSlicerPath: (path: string) => Promise<void>;
   clearCustomSlicerPath: () => void;
-  launchSlicer: (artifactSource: string, slicerId?: string | null) => Promise<void>;
+  freezeArtifactProvenance: (
+    artifactSource: string,
+    overrides?: Partial<ArtifactSourceProvenance>,
+  ) => ArtifactSourceProvenance;
+  launchSlicer: (
+    artifactSource: string,
+    slicerId?: string | null,
+    context?: SlicerLaunchContext,
+  ) => Promise<void>;
   clearMessage: () => void;
 }
 
@@ -50,6 +123,8 @@ const DEFAULT_STATE: SlicerState = {
   isLaunching: false,
   isValidatingCustomPath: false,
   launchMessage: null,
+  lastLibraryDelivery: null,
+  artifactProvenanceBySource: {},
   customPathMessage: null,
   customPathError: null,
   error: null,
@@ -239,7 +314,36 @@ export const useSlicerStore = create<SlicerState & SlicerActions>(
       void _get().detectSlicers();
     },
 
-    launchSlicer: async (artifactSource: string, slicerId?: string | null) => {
+    freezeArtifactProvenance: (
+      artifactSource: string,
+      overrides?: Partial<ArtifactSourceProvenance>,
+    ) => {
+      const key = artifactSource.trim();
+      const existing = _get().artifactProvenanceBySource[key];
+      if (existing) {
+        return existing;
+      }
+      const frozen = captureCurrentArtifactProvenance(overrides);
+      if (key) {
+        set((prev) => {
+          const next = { ...prev.artifactProvenanceBySource, [key]: frozen };
+          const keys = Object.keys(next);
+          if (keys.length > MAX_FROZEN_ARTIFACTS) {
+            for (const oldest of keys.slice(0, keys.length - MAX_FROZEN_ARTIFACTS)) {
+              delete next[oldest];
+            }
+          }
+          return { artifactProvenanceBySource: next };
+        });
+      }
+      return frozen;
+    },
+
+    launchSlicer: async (
+      artifactSource: string,
+      slicerId?: string | null,
+      context?: SlicerLaunchContext,
+    ) => {
       const state = _get();
       const targetSlicerId = slicerId ?? state.selectedSlicerId;
       if (!targetSlicerId) {
@@ -259,21 +363,55 @@ export const useSlicerStore = create<SlicerState & SlicerActions>(
             ? settingsState.customSlicerPath
             : undefined;
         const source = artifactSource.trim();
+        // P1-9: Always prefer provenance frozen directly on converter state when this artifact
+        // landed (immune to SlicerSelector unmount and 64-entry LRU eviction); fall back to
+        // slicerStore cache only for non-converter sources.
+        const storeFrozen = readConverterArtifactSource();
+        const provenance =
+          storeFrozen && storeFrozen.artifactSource === source
+            ? storeFrozen
+            : state.freezeArtifactProvenance(source, context);
+        const resolvedTitle = provenance.title;
+        const resolvedWorkId = provenance.workId;
+        const projectId = provenance.projectId;
+        const dirtyDraft = provenance.dirtyDraft;
+        const revisionId = provenance.revisionId;
+        const baseRevisionId = provenance.baseRevisionId;
+
         const response = await apiLaunchSlicer({
           slicer_id: targetSlicerId,
           ...(isApiFilesUrl(source)
             ? { download_url: source }
             : { file_path: source }),
           ...(slicerPath ? { slicer_path: slicerPath } : {}),
+          ...(context?.opId ? { op_id: context.opId } : {}),
+          ...(resolvedTitle ? { title: resolvedTitle } : {}),
+          ...(provenance.mode ? { mode: provenance.mode } : {}),
+          ...(resolvedWorkId ? { work_id: resolvedWorkId } : {}),
+          ...(provenance.taskId ? { task_id: provenance.taskId } : {}),
+          ...(projectId ? { project_id: projectId } : {}),
+          ...(revisionId ? { revision_id: revisionId } : {}),
+          ...(baseRevisionId ? { base_revision_id: baseRevisionId } : {}),
+          ...(dirtyDraft !== undefined ? { dirty_draft: dirtyDraft } : {}),
+          ...(context?.summary ? { summary: context.summary } : {}),
         });
         set({
           isLaunching: false,
           launchMessage: response.message,
+          lastLibraryDelivery: response.library_delivery ?? null,
         });
       } catch (err) {
+        const maybeResponse = (
+          err as { response?: { data?: { library_delivery?: LibraryDeliverySummary | null } } }
+        )?.response?.data;
+        const delivery = maybeResponse?.library_delivery ?? null;
+        const baseError = slicerErrorToVisibleMessage(err, "启动切片软件失败");
         set({
           isLaunching: false,
-          error: slicerErrorToVisibleMessage(err, "启动切片软件失败"),
+          lastLibraryDelivery: delivery,
+          error: delivery
+            ? `${baseError}（原件已安全保存至本地作品库，您可稍后重试打开切片软件）`
+            : baseError,
         });
       }
     },

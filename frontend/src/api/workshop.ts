@@ -75,6 +75,7 @@ export interface InstalledWorkshopModule {
   runtime_url: string | null;
   icon_url: string | null;
   asset_base_url: string | null;
+  integrity_verified?: boolean;
   version_details: InstalledWorkshopVersion[];
 }
 

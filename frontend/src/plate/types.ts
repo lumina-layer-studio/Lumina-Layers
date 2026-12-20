@@ -71,7 +71,7 @@ export interface ObjectDocument {
   name: string;
   placement: "plate" | "pending";
   transform: ObjectTransform;
-  outline: { enabled: boolean; widthMm: number };
+  outline: { enabled: boolean; widthMm: number; throughBacking?: boolean };
   workingImage: { assetId: string; revision: number };
   colorEdits: LocalColorEdit[];
   toolDrafts: Record<string, JsonValue>;

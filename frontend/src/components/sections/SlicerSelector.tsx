@@ -1,8 +1,9 @@
 import ButtonContent from "../ui/ButtonContent";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useSlicerStore } from "../../stores/slicerStore";
+import { useSlicerStore, type SlicerLaunchContext } from "../../stores/slicerStore";
 import { useConverterStore } from "../../stores/converter";
+import { useProjectUi } from "../../project/controller";
 import type { GeneratedArtifactHandler } from "../../stores/converter/types";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useI18n } from "../../i18n/context";
@@ -192,6 +193,7 @@ export default function SlicerSelector({
   const setSelectedSlicerId = useSlicerStore((s) => s.setSelectedSlicerId);
   const launchSlicer = useSlicerStore((s) => s.launchSlicer);
   const clearMessage = useSlicerStore((s) => s.clearMessage);
+  const freezeArtifactProvenance = useSlicerStore((s) => s.freezeArtifactProvenance);
   const slicerSoftware = useSettingsStore((s) => s.slicerSoftware);
 
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
@@ -362,6 +364,23 @@ export default function SlicerSelector({
     }
   };
 
+  // P1-9: Freeze artifact provenance (workId / sessionId / savedRevisionId) the moment
+  // a generated artifact lands so subsequent draft saves never re-attribute it.
+  useEffect(() => {
+    if (!launchArtifactSource) return;
+    const conv = useConverterStore.getState();
+    const projUi = useProjectUi.getState();
+    const launchMode = conv.enable_cloisonne
+      ? "cloisonne"
+      : String(conv.modeling_mode || "flat");
+    freezeArtifactProvenance(launchArtifactSource, {
+      mode: launchMode,
+      ...(projUi.activeWorkId ? { workId: projUi.activeWorkId } : {}),
+      ...(conv.sessionId ? { taskId: conv.sessionId } : {}),
+      ...(projUi.name && projUi.name !== "Untitled" ? { title: projUi.name } : {}),
+    });
+  }, [launchArtifactSource, freezeArtifactProvenance]);
+
   const handleMainClick = async () => {
     if (largeFormat || !canOpenInSlicer) {
       await handleDownloadOrGenerate();
@@ -374,7 +393,30 @@ export default function SlicerSelector({
       const path = isUrl ? source.split(/[?#]/, 1)[0] : source;
       // Registry URLs carry opaque IDs. Local paths and named URLs must end in .3mf.
       if (!/\.3mf$/i.test(path) && !/^\/api\/files\/[\w-]+$/.test(path)) return;
-      void launchSlicer(source, activeSlicerId);
+      const conv = useConverterStore.getState();
+      const normalizedSource = source.trim();
+      const storeFrozen =
+        conv.generatedArtifactSource &&
+        conv.generatedArtifactSource.artifactSource === normalizedSource
+          ? conv.generatedArtifactSource
+          : null;
+      let launchContext: SlicerLaunchContext;
+      if (storeFrozen) {
+        launchContext = { ...storeFrozen };
+      } else {
+        const projUi = useProjectUi.getState();
+        const launchMode = conv.enable_cloisonne
+          ? "cloisonne"
+          : String(conv.modeling_mode || "flat");
+        const frozen = freezeArtifactProvenance(source, {
+          mode: launchMode,
+          ...(projUi.activeWorkId ? { workId: projUi.activeWorkId } : {}),
+          ...(conv.sessionId ? { taskId: conv.sessionId } : {}),
+          ...(projUi.name && projUi.name !== "Untitled" ? { title: projUi.name } : {}),
+        });
+        launchContext = { ...frozen };
+      }
+      void launchSlicer(source, activeSlicerId, launchContext);
       handleArtifactAction();
     };
     if (launchArtifactSource) {

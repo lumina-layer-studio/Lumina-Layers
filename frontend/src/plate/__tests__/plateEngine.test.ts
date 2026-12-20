@@ -9,6 +9,14 @@ import {
   resolveEffectiveObjectParamsForObject,
 } from "../effectiveObjectParams";
 import { computeObjectPreviewSignature } from "../platePreview";
+import { ProjectEditorBridge, type EditorInput } from "../editorBridge";
+import { ProjectAssets } from "../importFiles";
+import { splitConverterSettings } from "../converterSettings";
+import { exportConverterRecipe } from "../../recipe/exportRecipe";
+import { DEFAULT_STATE } from "../../stores/converter";
+import { DEFAULT_SETTINGS } from "../../stores/settingsStore";
+import { buildGenerateParams, buildPreviewParams } from "../../stores/converter/requests";
+import { buildConversionSourceParams } from "../../stores/converter/sources";
 import type { ObjectDocument, PlatePlan, SourceAsset } from "../types";
 
 function makePlate(): PlatePlan {
@@ -107,6 +115,56 @@ describe("frontend/src/plate engine", () => {
     const eff1Cleared = resolveEffectiveObjectParamsForObject(doc.objects[0], doc.plate);
     expect(eff1Cleared.values.quantize_colors).toBe(24);
     expect(eff1Cleared.sources.quantize_colors).toBe("global");
+  });
+
+  it("isolates the outline-through-backing opt-in across raster/SVG object switches", async () => {
+    const settings = DEFAULT_SETTINGS;
+    const common = {
+      ...DEFAULT_STATE, lut_name: "test", enable_outline: true,
+      separate_backing: true, backingOutput: "same_project" as const,
+    };
+    const recipe = exportConverterRecipe(common, settings);
+    const { plate, object: objectSettings } = splitConverterSettings(recipe);
+    const assets = new ProjectAssets();
+    const image = new File(["fixture"], "photo.png", { type: "image/png" });
+    const svg = new File(["<svg/>"], "drawing.svg", { type: "image/svg+xml" });
+    const state = createProjectStore(createProject("switch", "Switch", {
+      ...makePlate(), zBoundariesUm: [], converterSettings: plate,
+    }));
+    const [imageId, svgId] = await Promise.all([assets.add(image), assets.add(svg)]);
+    const sourceA = { ...makeSource("a", image.name), sha256: imageId };
+    const sourceB = { ...makeSource("b", svg.name, "svg"), sha256: svgId };
+    state.getState().execute({
+      type: "import", sources: [sourceA, sourceB],
+      objects: [
+        { ...makeObject("raster", "a", image.name), workingImage: { assetId: imageId, revision: 0 },
+          outline: { enabled: true, widthMm: 1 }, converterSettings: { ...objectSettings, heightmapAssetId: null, workshopSource: null } },
+        { ...makeObject("svg", "b", svg.name), transform: { ...makeObject("svg", "b", svg.name).transform, xMm: 120 },
+          workingImage: { assetId: svgId, revision: 0 },
+          outline: { enabled: true, widthMm: 1 }, converterSettings: { ...objectSettings, heightmapAssetId: null, workshopSource: null } },
+      ],
+    });
+    let loaded: EditorInput = { recipe: { ...recipe, outline: { ...recipe.outline, outline_through_backing: true } },
+      workingFile: image, originalFile: image, heightmapFile: null, editorFile: null, workshopSource: null };
+    const bridge = new ProjectEditorBridge(state, assets, {
+      capture: async () => ({ ...loaded, isCurrent: () => true }),
+      prepare: async (input) => input,
+      load: (input) => { loaded = input; },
+    });
+    bridge.bindCurrentObject("raster");
+    await bridge.activate("svg");
+    expect(loaded.recipe.outline.outline_through_backing).toBe(false);
+    await bridge.activate("raster");
+    expect(loaded.recipe.outline.outline_through_backing).toBe(true);
+    const snapshot = await bridge.capturePlate();
+    const sourceParams = buildConversionSourceParams(common, settings)!;
+    for (const { objectId, input } of snapshot.objects) {
+      const requestState = { ...common, ...input.recipe.outline,
+        outline_through_backing: input.recipe.outline.outline_through_backing === true };
+      const expected = objectId === "raster";
+      expect(buildPreviewParams(requestState, settings, sourceParams, []).outline_through_backing).toBe(expected);
+      expect(buildGenerateParams(requestState, settings, sourceParams, undefined, undefined).outline_through_backing).toBe(expected);
+    }
   });
 
   it("supports layout transforms, auto-arrange, bounds checking, and Undo/Redo", () => {

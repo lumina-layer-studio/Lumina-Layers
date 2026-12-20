@@ -223,7 +223,11 @@ export class ProjectEditorBridge<Prepared> {
     }
     const changes: Partial<ObjectDocument> = {
       transform: { ...object.transform, widthMm: captured.recipe.base.target_width_mm, heightMm: captured.recipe.base.target_height_mm },
-      outline: { enabled: captured.recipe.outline.enable_outline, widthMm: captured.recipe.outline.outline_width },
+      outline: {
+        enabled: captured.recipe.outline.enable_outline,
+        widthMm: captured.recipe.outline.outline_width,
+        throughBacking: captured.recipe.outline.outline_through_backing === true,
+      },
       workingImage: { assetId: workingId, revision: object.workingImage.revision + (workingChanged ? 1 : 0) },
       editorCheckpointAssetId: checkpointId,
       converterSettings: { ...settings.object, heightmapAssetId: heightmapId,

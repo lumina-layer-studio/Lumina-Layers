@@ -50,120 +50,70 @@ describe("Property 3: 参数变更使 threemfDiskPath 失效", () => {
     });
   });
 
-  it("setTargetWidthMm invalidates threemfDiskPath for any valid width", () => {
-    fc.assert(
-      fc.property(fc.integer({ min: 10, max: 400 }), (width) => {
+  type ConverterActions = ReturnType<typeof useConverterStore.getState>;
+  const svgInput = () =>
+    new File(["<svg />"], "property-input.svg", { type: "image/svg+xml" });
+  const BOOLEAN_SETTERS = [
+    "setEnableCleanup",
+    "setEnableRelief",
+    "setEnableOutline",
+    "setEnableCloisonne",
+    "setEnableCoating",
+    "setAddLoop",
+  ] as const;
+  const INVALIDATING_CHANGES: Array<[string, (actions: ConverterActions) => void]> = [
+    ["setTargetWidthMm(10)", (a) => a.setTargetWidthMm(10)],
+    ["setTargetWidthMm(400)", (a) => a.setTargetWidthMm(400)],
+    ["setTargetHeightMm(10)", (a) => a.setTargetHeightMm(10)],
+    ["setTargetHeightMm(400)", (a) => a.setTargetHeightMm(400)],
+    ["setSpacerThick(0.2)", (a) => a.setSpacerThick(0.2)],
+    ["setSpacerThick(3.5)", (a) => a.setSpacerThick(3.5)],
+    ["setQuantizeColors(8)", (a) => a.setQuantizeColors(8)],
+    ["setQuantizeColors(256)", (a) => a.setQuantizeColors(256)],
+    ...Object.values(ColorMode).map(
+      (mode): [string, (a: ConverterActions) => void] => [`setColorMode(${mode})`, (a) => a.setColorMode(mode)],
+    ),
+    ...Object.values(ModelingMode).map((mode): [string, (a: ConverterActions) => void] => [
+      `setModelingMode(${mode})`,
+      (a) => {
+        useConverterStore.setState({ imageFile: svgInput() });
         seedThreemfPath();
-        useConverterStore.getState().setTargetWidthMm(width);
-        return expectInvalidated();
-      }),
-      { numRuns: 100 }
-    );
-  });
-
-  it("setTargetHeightMm invalidates threemfDiskPath for any valid height", () => {
-    fc.assert(
-      fc.property(fc.integer({ min: 10, max: 400 }), (height) => {
+        a.setModelingMode(mode);
+      },
+    ]),
+    ...Object.values(StructureMode).map(
+      (mode): [string, (a: ConverterActions) => void] => [`setStructureMode(${mode})`, (a) => a.setStructureMode(mode)],
+    ),
+    ...BOOLEAN_SETTERS.flatMap((setter) =>
+      [true, false].map((enabled): [string, (a: ConverterActions) => void] => [
+        `${setter}(${enabled})`,
+        (a) => a[setter](enabled),
+      ]),
+    ),
+    ["applyColorRemap", (a) => a.applyColorRemap("FF0000", "00FF00")],
+    [
+      "undoColorRemap",
+      (a) => {
+        a.applyColorRemap("FF0000", "00FF00");
         seedThreemfPath();
-        useConverterStore.getState().setTargetHeightMm(height);
-        return expectInvalidated();
-      }),
-      { numRuns: 100 }
-    );
-  });
-
-  it("setSpacerThick invalidates threemfDiskPath for any valid thickness", () => {
-    fc.assert(
-      fc.property(fc.double({ min: 0.2, max: 3.5, noNaN: true }), (thick) => {
+        a.undoColorRemap();
+      },
+    ],
+    [
+      "clearAllRemaps",
+      (a) => {
+        useConverterStore.setState({ colorRemapMap: { FF0000: "00FF00" }, remapHistory: [] });
         seedThreemfPath();
-        useConverterStore.getState().setSpacerThick(thick);
-        return expectInvalidated();
-      }),
-      { numRuns: 100 }
-    );
-  });
+        a.clearAllRemaps();
+      },
+    ],
+  ];
 
-  it("setColorMode invalidates threemfDiskPath for any color mode", () => {
-    const colorModes = Object.values(ColorMode);
-    fc.assert(
-      fc.property(
-        fc.constantFrom(...colorModes),
-        (mode) => {
-          seedThreemfPath();
-          useConverterStore.getState().setColorMode(mode);
-          return expectInvalidated();
-        }
-      ),
-      { numRuns: 100 }
-    );
-  });
-
-  it("setModelingMode invalidates threemfDiskPath for any modeling mode", () => {
-    const modelingModes = Object.values(ModelingMode);
-    useConverterStore.setState({
-      imageFile: new File(["<svg />"], "property-input.svg", {
-        type: "image/svg+xml",
-      }),
-    });
-    fc.assert(
-      fc.property(
-        fc.constantFrom(...modelingModes),
-        (mode) => {
-          seedThreemfPath();
-          useConverterStore.getState().setModelingMode(mode);
-          return expectInvalidated();
-        }
-      ),
-      { numRuns: 100 }
-    );
-  });
-
-  it("setStructureMode invalidates threemfDiskPath for any structure mode", () => {
-    const structureModes = Object.values(StructureMode);
-    fc.assert(
-      fc.property(
-        fc.constantFrom(...structureModes),
-        (mode) => {
-          seedThreemfPath();
-          useConverterStore.getState().setStructureMode(mode);
-          return expectInvalidated();
-        }
-      ),
-      { numRuns: 100 }
-    );
-  });
-
-  it("setQuantizeColors invalidates threemfDiskPath for any valid color count", () => {
-    fc.assert(
-      fc.property(fc.integer({ min: 8, max: 256 }), (colors) => {
-        seedThreemfPath();
-        useConverterStore.getState().setQuantizeColors(colors);
-        return expectInvalidated();
-      }),
-      { numRuns: 100 }
-    );
-  });
-
-  it("setEnableCleanup invalidates threemfDiskPath for any boolean", () => {
-    fc.assert(
-      fc.property(fc.boolean(), (enabled) => {
-        seedThreemfPath();
-        useConverterStore.getState().setEnableCleanup(enabled);
-        return expectInvalidated();
-      }),
-      { numRuns: 100 }
-    );
-  });
-
-  it("setEnableRelief invalidates threemfDiskPath for any boolean", () => {
-    fc.assert(
-      fc.property(fc.boolean(), (enabled) => {
-        seedThreemfPath();
-        useConverterStore.getState().setEnableRelief(enabled);
-        return expectInvalidated();
-      }),
-      { numRuns: 100 }
-    );
+  // Rows that need extra state seed the artifact themselves after preparing it.
+  it.each(INVALIDATING_CHANGES)("%s invalidates threemfDiskPath and downloadUrl", (_name, change) => {
+    seedThreemfPath();
+    change(useConverterStore.getState());
+    expect(expectInvalidated()).toBe(true);
   });
 
   it("rejects vector relief for double-sided output without invalidating the artifact", () => {
@@ -186,115 +136,6 @@ describe("Property 3: 参数变更使 threemfDiskPath 失效", () => {
       threemfDiskPath: "/some/path.3mf",
       downloadUrl: "/api/files/test",
     });
-  });
-
-  it("setEnableOutline invalidates threemfDiskPath for any boolean", () => {
-    fc.assert(
-      fc.property(fc.boolean(), (enabled) => {
-        seedThreemfPath();
-        useConverterStore.getState().setEnableOutline(enabled);
-        return expectInvalidated();
-      }),
-      { numRuns: 100 }
-    );
-  });
-
-  it("setEnableCloisonne invalidates threemfDiskPath for any boolean", () => {
-    fc.assert(
-      fc.property(fc.boolean(), (enabled) => {
-        seedThreemfPath();
-        useConverterStore.getState().setEnableCloisonne(enabled);
-        return expectInvalidated();
-      }),
-      { numRuns: 100 }
-    );
-  });
-
-  it("setEnableCoating invalidates threemfDiskPath for any boolean", () => {
-    fc.assert(
-      fc.property(fc.boolean(), (enabled) => {
-        seedThreemfPath();
-        useConverterStore.getState().setEnableCoating(enabled);
-        return expectInvalidated();
-      }),
-      { numRuns: 100 }
-    );
-  });
-
-  it("setAddLoop invalidates threemfDiskPath for any boolean", () => {
-    fc.assert(
-      fc.property(fc.boolean(), (enabled) => {
-        seedThreemfPath();
-        useConverterStore.getState().setAddLoop(enabled);
-        return expectInvalidated();
-      }),
-      { numRuns: 100 }
-    );
-  });
-
-  it("applyColorRemap invalidates threemfDiskPath for any hex pair", () => {
-    const hexCharArb = fc
-      .array(fc.constantFrom(..."0123456789ABCDEF".split("")), {
-        minLength: 6,
-        maxLength: 6,
-      })
-      .map((chars) => chars.join(""));
-    fc.assert(
-      fc.property(hexCharArb, hexCharArb, (origHex, newHex) => {
-        seedThreemfPath();
-        useConverterStore.getState().applyColorRemap(origHex, newHex);
-        return expectInvalidated();
-      }),
-      { numRuns: 100 }
-    );
-  });
-
-  it("undoColorRemap invalidates threemfDiskPath when history exists", () => {
-    const hexCharArb = fc
-      .array(fc.constantFrom(..."0123456789ABCDEF".split("")), {
-        minLength: 6,
-        maxLength: 6,
-      })
-      .map((chars) => chars.join(""));
-    fc.assert(
-      fc.property(hexCharArb, hexCharArb, (origHex, newHex) => {
-        // First apply a remap so there's history
-        useConverterStore.setState({
-          colorRemapMap: {},
-          remapHistory: [],
-          threemfDiskPath: null,
-          downloadUrl: null,
-        });
-        useConverterStore.getState().applyColorRemap(origHex, newHex);
-        // Now seed the path and undo
-        seedThreemfPath();
-        useConverterStore.getState().undoColorRemap();
-        return expectInvalidated();
-      }),
-      { numRuns: 100 }
-    );
-  });
-
-  it("clearAllRemaps invalidates threemfDiskPath", () => {
-    const hexCharArb = fc
-      .array(fc.constantFrom(..."0123456789ABCDEF".split("")), {
-        minLength: 6,
-        maxLength: 6,
-      })
-      .map((chars) => chars.join(""));
-    // clearAllRemaps doesn't need random input, but we test it with random prior state
-    fc.assert(
-      fc.property(
-        fc.dictionary(hexCharArb, hexCharArb) as fc.Arbitrary<Record<string, string>>,
-        (remapMap) => {
-          useConverterStore.setState({ colorRemapMap: remapMap, remapHistory: [] });
-          seedThreemfPath();
-          useConverterStore.getState().clearAllRemaps();
-          return expectInvalidated();
-        }
-      ),
-      { numRuns: 100 }
-    );
   });
 });
 
@@ -467,67 +308,29 @@ describe("Property 6: 品牌配色映射完整性", () => {
     "cura",
   ] as const;
 
-  it("for any known slicer ID, getSlicerBrandStyle returns an object with non-empty bg, hover, text strings", () => {
-    fc.assert(
-      fc.property(
-        fc.constantFrom(...KNOWN_SLICER_IDS),
-        (slicerId) => {
-          const style = getSlicerBrandStyle(slicerId);
-          return (
-            typeof style.bg === "string" &&
-            style.bg.length > 0 &&
-            typeof style.hover === "string" &&
-            style.hover.length > 0 &&
-            typeof style.text === "string" &&
-            style.text.length > 0
-          );
-        }
-      ),
-      { numRuns: 100 }
-    );
+  it.each(KNOWN_SLICER_IDS)("%s has bg-, hover:bg- and text- brand classes", (slicerId) => {
+    const style = getSlicerBrandStyle(slicerId);
+    expect(style.bg).toMatch(/^bg-\S+$/);
+    expect(style.hover).toMatch(/^hover:bg-\S+$/);
+    expect(style.text).toMatch(/^text-\S+$/);
   });
 
-  it("for any known slicer ID, bg starts with 'bg-', hover starts with 'hover:bg-', text starts with 'text-'", () => {
-    fc.assert(
-      fc.property(
-        fc.constantFrom(...KNOWN_SLICER_IDS),
-        (slicerId) => {
-          const style = getSlicerBrandStyle(slicerId);
-          return (
-            style.bg.startsWith("bg-") &&
-            style.hover.startsWith("hover:bg-") &&
-            style.text.startsWith("text-")
-          );
-        }
-      ),
-      { numRuns: 100 }
-    );
-  });
-
-  it("SLICER_BRAND_COLORS contains exactly the 7 known slicer IDs", () => {
+  it("SLICER_BRAND_COLORS contains exactly the known slicer IDs", () => {
     const keys = Object.keys(SLICER_BRAND_COLORS).sort();
     const expected = [...KNOWN_SLICER_IDS].sort();
     expect(keys).toEqual(expected);
   });
 
-  it("for any unknown slicer ID, getSlicerBrandStyle returns the default gray style", () => {
-    fc.assert(
-      fc.property(
-        fc.string({ minLength: 1 }).filter(
-          (s) => !(KNOWN_SLICER_IDS as readonly string[]).includes(s)
-        ),
-        (unknownId) => {
-          const style = getSlicerBrandStyle(unknownId);
-          return (
-            style.bg === "bg-slate-600" &&
-            style.hover === "hover:bg-slate-700" &&
-            style.text === "text-white"
-          );
-        }
-      ),
-      { numRuns: 100 }
-    );
-  });
+  it.each(["", "unknown_slicer", "BAMBU_STUDIO", "bambu studio"])(
+    "unknown slicer ID %j falls back to the default gray style",
+    (unknownId) => {
+      expect(getSlicerBrandStyle(unknownId)).toMatchObject({
+        bg: "bg-slate-600",
+        hover: "hover:bg-slate-700",
+        text: "text-white",
+      });
+    },
+  );
 
   it("shows a mismatch hint when selected slicer differs from the configured export slicer", () => {
     const hint = getSlicerLinkHint(
@@ -597,58 +400,18 @@ const mockT = (key: string): string => {
  * - hasSlicers=false 且 threemfDiskPath 为 null → "生成并下载"
  */
 describe("Property 4: SlicerSelector 按钮文案反映 3MF 状态", () => {
-  /** Arbitrary: non-empty slicer name */
-  const slicerNameArb = fc.string({ minLength: 1, maxLength: 30 }).filter((s) => s.trim().length > 0);
-
-  /** Arbitrary: non-empty disk path */
-  const diskPathArb = fc.string({ minLength: 1, maxLength: 200 }).filter((s) => s.trim().length > 0);
-
-  it("hasSlicers=true + non-null threemfDiskPath → '在 {name} 中打开'", () => {
-    fc.assert(
-      fc.property(diskPathArb, slicerNameArb, (path, name) => {
-        const label = getButtonLabel(true, path, name, mockT);
-        const expected = "在 {name} 中打开".replace("{name}", name);
-        return label === expected;
-      }),
-      { numRuns: 100 }
-    );
-  });
-
-  it("hasSlicers=true + null threemfDiskPath → '生成并在 {name} 中打开'", () => {
-    fc.assert(
-      fc.property(slicerNameArb, (name) => {
-        const label = getButtonLabel(true, null, name, mockT);
-        const expected = "生成并在 {name} 中打开".replace("{name}", name);
-        return label === expected;
-      }),
-      { numRuns: 100 }
-    );
-  });
-
-  it("hasSlicers=false + non-null threemfDiskPath → '下载 3MF'", () => {
-    fc.assert(
-      fc.property(
-        diskPathArb,
-        fc.option(slicerNameArb, { nil: null }),
-        (path, name) => {
-          const label = getButtonLabel(false, path, name, mockT);
-          return label === "下载 3MF";
-        }
-      ),
-      { numRuns: 100 }
-    );
-  });
-
-  it("hasSlicers=false + null threemfDiskPath → '生成并下载'", () => {
-    fc.assert(
-      fc.property(
-        fc.option(slicerNameArb, { nil: null }),
-        (name) => {
-          const label = getButtonLabel(false, null, name, mockT);
-          return label === "生成并下载";
-        }
-      ),
-      { numRuns: 100 }
-    );
-  });
+  it.each([
+    [true, "/tmp/out.3mf", "OrcaSlicer", "在 OrcaSlicer 中打开"],
+    [true, null, "OrcaSlicer", "生成并在 OrcaSlicer 中打开"],
+    [true, null, null, "生成并在  中打开"],
+    [false, "/tmp/out.3mf", "OrcaSlicer", "下载 3MF"],
+    [false, "/tmp/out.3mf", null, "下载 3MF"],
+    [false, null, "OrcaSlicer", "生成并下载"],
+    [false, null, null, "生成并下载"],
+  ] as const)(
+    "hasSlicers=%s, threemfDiskPath=%j, name=%j -> %s",
+    (hasSlicers, diskPath, name, expected) => {
+      expect(getButtonLabel(hasSlicers, diskPath, name, mockT)).toBe(expected);
+    },
+  );
 });

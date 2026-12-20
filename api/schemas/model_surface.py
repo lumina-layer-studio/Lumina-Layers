@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt
 
 
 class ModelSurfaceUploadResponse(BaseModel):
@@ -17,7 +17,7 @@ class ModelSurfaceUploadResponse(BaseModel):
 class ModelSurfaceHitTriangle(BaseModel):
     """Triangle hit payload from the frontend model viewer."""
 
-    face_index: int | None = None
+    face_index: StrictInt | None = None
     candidate_id: str | None = None
     point: tuple[float, float, float] | None = None
     normal: tuple[float, float, float] | None = None
@@ -50,6 +50,16 @@ class ModelSurfaceModelTransform(BaseModel):
     )
 
 
+from core.model_surface.types import (
+    DEFAULT_SURFACE_ANGLE_TOLERANCE_DEG,
+    DEFAULT_SURFACE_PLANE_TOLERANCE_MM,
+    MAX_SURFACE_ANGLE_TOLERANCE_DEG,
+    MAX_SURFACE_PLANE_TOLERANCE_MM,
+    MIN_SURFACE_ANGLE_TOLERANCE_DEG,
+    MIN_SURFACE_PLANE_TOLERANCE_MM,
+)
+
+
 class ModelSurfaceSelectRequest(BaseModel):
     """Request to select a printable planar model surface."""
 
@@ -59,6 +69,42 @@ class ModelSurfaceSelectRequest(BaseModel):
         default_factory=ModelSurfaceModelTransform
     )
     include_same_plane_disconnected: bool = False
+    angle_tolerance_deg: float = Field(
+        default=DEFAULT_SURFACE_ANGLE_TOLERANCE_DEG,
+        ge=MIN_SURFACE_ANGLE_TOLERANCE_DEG,
+        le=MAX_SURFACE_ANGLE_TOLERANCE_DEG,
+    )
+    plane_tolerance_mm: float = Field(
+        default=DEFAULT_SURFACE_PLANE_TOLERANCE_MM,
+        ge=MIN_SURFACE_PLANE_TOLERANCE_MM,
+        le=MAX_SURFACE_PLANE_TOLERANCE_MM,
+    )
+
+
+class ModelSurfaceCandidatesRequest(BaseModel):
+    """Request to recompute selectable planar candidates with custom tolerances."""
+
+    model_file_id: str
+    angle_tolerance_deg: float = Field(
+        default=DEFAULT_SURFACE_ANGLE_TOLERANCE_DEG,
+        ge=MIN_SURFACE_ANGLE_TOLERANCE_DEG,
+        le=MAX_SURFACE_ANGLE_TOLERANCE_DEG,
+    )
+    plane_tolerance_mm: float = Field(
+        default=DEFAULT_SURFACE_PLANE_TOLERANCE_MM,
+        ge=MIN_SURFACE_PLANE_TOLERANCE_MM,
+        le=MAX_SURFACE_PLANE_TOLERANCE_MM,
+    )
+
+
+class ModelSurfaceCandidatesResponse(BaseModel):
+    """Response containing recomputed planar surface candidates."""
+
+    status: str
+    model_file_id: str
+    angle_tolerance_deg: float
+    plane_tolerance_mm: float
+    surface_candidates: list[dict] = Field(default_factory=list)
 
 
 class ModelSurfaceSelectResponse(BaseModel):

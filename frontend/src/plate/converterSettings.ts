@@ -93,7 +93,11 @@ export function joinConverterSettings(object: ObjectDocument, plate: PlatePlan):
       target_height_mm: object.transform.heightMm,
     },
     geometry: { ...local.geometry, ...shared.geometry },
-    outline: { enable_outline: effective.enable_outline, outline_width: effective.outline_width },
+    outline: {
+      enable_outline: effective.enable_outline,
+      outline_width: effective.outline_width,
+      outline_through_backing: object.outline.throughBacking === true,
+    },
     ...(mergedSource ? { source: mergedSource } : {}),
     device: shared.device,
   });

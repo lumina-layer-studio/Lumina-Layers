@@ -789,4 +789,31 @@ describe("recipe/importFlow", () => {
     expect(buildFullRecipe.mock.calls[0]?.[3]).toEqual(source);
     expect(buildFullRecipe.mock.calls[1]?.[3]).toEqual(source);
   });
+
+  it("saves share cards and JSON sidecars through the controlled desktop save", async () => {
+    useConverterStore.setState({
+      ...DEFAULT_STATE,
+      imageFile: new File(["image"], "lotus.png", { type: "image/png" }),
+      previewImageUrl: "blob:preview",
+    });
+    vi.spyOn(exportRecipeModule, "buildCoverImage").mockResolvedValue({
+      blob: new Blob(["cover"], { type: "image/png" }),
+      cover: { width: 32, height: 32, mime_type: "image/png" },
+    });
+    vi.spyOn(pngMetadataModule, "embedRecipeInPng").mockResolvedValue(
+      new Blob(["share"], { type: "image/png" }),
+    );
+    const save = vi.fn().mockResolvedValue({ status: "saved" });
+    Object.assign(window, { electronAPI: { saveGeneratedFile: save } });
+    try {
+      await expect(exportShareCard()).resolves.toBe("saved");
+      await expect(exportSidecar()).resolves.toBe("saved");
+    } finally {
+      Object.assign(window, { electronAPI: undefined });
+    }
+
+    expect(save.mock.calls.map(([request]) => request.purpose)).toEqual(["share-card", "project"]);
+    expect(save.mock.calls[0][0].filename).toBe("lotus-share.png");
+    expect(save.mock.calls[1][0].filename).toBe("lotus.lumina.json");
+  });
 });

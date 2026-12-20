@@ -1,12 +1,13 @@
 """Property-based tests for MIME type inference correctness (Property 10).
 
-Verifies that _guess_media_type() returns the correct MIME type for all known
-file extensions, falls back to application/octet-stream for unknown extensions,
-and handles case-insensitive matching.
+Verifies that _guess_media_type() returns the correct MIME type for every
+known file extension in any letter case (exact table, including HEIC/HEIF),
+and falls back to application/octet-stream for generated unknown extensions.
 
 **Validates: Requirements 2.4**
 """
 
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -74,19 +75,13 @@ random_unknown_ext = st.text(
 # ---------------------------------------------------------------------------
 
 
-# **Validates: Requirements 2.4**
-@given(ext=st.sampled_from(KNOWN_EXTENSIONS), base=filename_bases)
-@settings(max_examples=200)
-def test_known_extensions_return_correct_mime(ext: str, base: str) -> None:
-    """For all known extensions, _guess_media_type returns the expected MIME type.
-
-    Property: _guess_media_type("file" + ext) == expected_mime[ext]
-    """
-    path = f"{base}{ext}" if base else f"file{ext}"
-    result = _guess_media_type(path)
-    assert result == EXPECTED_MIME[ext], (
-        f"Extension {ext!r}: expected {EXPECTED_MIME[ext]!r}, got {result!r}"
-    )
+# **Validates: Requirements 2.1, 2.2, 2.4**
+@pytest.mark.parametrize("ext", KNOWN_EXTENSIONS)
+@pytest.mark.parametrize("spelling", [str.lower, str.upper, str.capitalize], ids=["lower", "upper", "mixed"])
+def test_known_extensions_return_correct_mime_in_any_case(ext: str, spelling) -> None:
+    """Every known extension maps to its MIME type whatever its letter case."""
+    path = f"/tmp/photo 1.{spelling(ext[1:])}"
+    assert _guess_media_type(path) == EXPECTED_MIME[ext]
 
 
 # **Validates: Requirements 2.4**
@@ -98,27 +93,4 @@ def test_unknown_extensions_return_octet_stream(ext: str, base: str) -> None:
     result = _guess_media_type(path)
     assert result == "application/octet-stream", (
         f"Unknown extension {ext!r}: expected 'application/octet-stream', got {result!r}"
-    )
-
-
-# **Validates: Requirements 2.4**
-@given(ext=st.sampled_from(KNOWN_EXTENSIONS), base=filename_bases)
-@settings(max_examples=200)
-def test_case_insensitive(ext: str, base: str) -> None:
-    """Extensions with mixed case should still return correct MIME types.
-
-    The implementation calls .lower() on the extension, so ".PNG", ".Jpg" etc.
-    should all resolve correctly.
-    """
-    # Test uppercase variant
-    upper_path = f"{base}{ext.upper()}"
-    assert _guess_media_type(upper_path) == EXPECTED_MIME[ext], (
-        f"Uppercase {ext.upper()!r} should match {EXPECTED_MIME[ext]!r}"
-    )
-
-    # Test mixed-case variant (capitalize first letter after dot)
-    mixed = "." + ext[1:].capitalize()
-    mixed_path = f"{base}{mixed}"
-    assert _guess_media_type(mixed_path) == EXPECTED_MIME[ext], (
-        f"Mixed-case {mixed!r} should match {EXPECTED_MIME[ext]!r}"
     )

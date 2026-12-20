@@ -8,6 +8,7 @@ FatCat 合成原生项目元数据，Neroued 将几何与元数据单次写包�
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass, replace
 from datetime import date
 import io
@@ -20,7 +21,7 @@ import zipfile
 import json
 import copy
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, List, Dict, Mapping, Optional, cast
+from typing import TYPE_CHECKING, Any, List, Dict, Mapping, Optional, Sequence, cast
 import numpy as np
 from PIL import Image
 from fatcat_metadata_neroued import (
@@ -35,13 +36,29 @@ if TYPE_CHECKING:
 from api.structured_logging import get_logger
 from core.errors import CoatingLayerHeightError, ExternalSpoolSelectionError
 from core.export_materials import resolve_preview_color_for_slot as _resolve_preview_color_for_slot_name
+from core.lumina_3mf_metadata import (
+    LUMINA_MATERIALS_INTERNAL_PATH,
+    LUMINA_MATERIALS_MEDIA_TYPE,
+    LUMINA_MATERIALS_PART_PATH,
+    MaterialExportIdentity,
+    MaterialIdentityConflictError,
+    NativeSlotFields,
+    SlotMetadata,
+    ValidationError,
+    build_lumina_materials_v2_bytes,
+    is_safe_ref_id,
+    normalize_hex_colour,
+    normalize_nfc,
+    sanitize_safe_label,
+)
 from core.mesh_export_parts import (
     MeshExportPartRange,
     get_mesh_export_part_ranges,
     mesh_export_parts_are_conditional,
 )
 from core.print_layers import (
-    BackingProcess, MAX_LAYER_HEIGHT_NOZZLE_RATIO,
+    BackingProcess, COATING_HEIGHT_STEP_MM, MAX_COATING_HEIGHT_MM,
+    MAX_LAYER_HEIGHT_NOZZLE_RATIO, MIN_COATING_HEIGHT_MM,
     compatible_backing_layer_height_mm as _resolve_compatible_base_layer_height_mm,
 )
 from core.backing_infill import (
@@ -695,9 +712,22 @@ class _CoatingRegions:
 
 
 @dataclass(frozen=True)
+class _CoatingAlignmentConflict:
+    """One stepped-roof coating endpoint that cannot align within nozzle limits."""
+
+    roof_start_z_mm: float
+    target_end_z_mm: float
+    scheduled_end_z_mm: float
+    deviation_mm: float
+
+
+@dataclass(frozen=True)
 class _CoatingLayerPlan:
     ranges: tuple[_LayerHeightRange, ...]
     finest_layer_height_mm: float
+    conflicts: tuple[_CoatingAlignmentConflict, ...] = ()
+    recommended_thicknesses_mm: tuple[float, ...] = ()
+    requested_thickness_mm: float = 0.0
 
 
 def _describe_coating_regions(
@@ -748,6 +778,39 @@ def _fit_coating_layer_height(
     return height if height >= minimum - tolerance else None
 
 
+def _fit_bottom_coating_layer_height(
+    thickness: float, minimum: float, maximum: float, main: float,
+) -> float | None:
+    """Prefer a single build-plate coating layer when thicker than main and printable."""
+    tolerance = _COATING_Z_TOLERANCE_MM
+    if (
+        thickness > main + tolerance
+        and minimum - tolerance <= thickness <= maximum + tolerance
+    ):
+        return round(thickness, 9)
+    return _fit_coating_layer_height(thickness, minimum, maximum, main)
+
+
+def _scheduled_top_boundaries(
+    origin: float,
+    top_end: float,
+    ranges: list[_LayerHeightRange],
+    main: float,
+) -> list[float]:
+    """Return ordered slicer Z boundaries across [origin, top_end]."""
+    tolerance = _COATING_Z_TOLERANCE_MM
+    boundaries = [round(origin, 7)]
+    z = origin
+    while z < top_end - tolerance:
+        sample_z = z + tolerance
+        step = next((h for lo, hi, h in ranges if lo <= sample_z < hi), main)
+        if step <= tolerance:
+            break
+        z = round(z + step, 7)
+        boundaries.append(z)
+    return boundaries
+
+
 def _plan_top_coating_ranges(
     intervals: tuple[tuple[float, float], ...],
     *,
@@ -755,14 +818,15 @@ def _plan_top_coating_ranges(
     minimum: float,
     maximum: float,
     top_layer: float,
-) -> list[_LayerHeightRange]:
+) -> tuple[list[_LayerHeightRange], tuple[_CoatingAlignmentConflict, ...]]:
     if not intervals:
-        return []
+        return [], ()
     origin = intervals[0][0]
     top_start, top_end = intervals[-1]
     tolerance = _COATING_Z_TOLERANCE_MM
     ranges: list[_LayerHeightRange] = []
-    for _, end in intervals[:-1]:
+    unaligned: list[tuple[float, float]] = []
+    for roof_start, end in intervals[:-1]:
         if end >= top_start - tolerance:
             break
         # Each film starts on an authored body plane. Split the body layer
@@ -770,24 +834,87 @@ def _plan_top_coating_ranges(
         layer_index = math.floor((end - origin + tolerance) / main)
         lower = round(origin + layer_index * main, 7)
         upper = round(lower + main, 7)
+        if abs(end - lower) <= tolerance or abs(upper - end) <= tolerance:
+            continue
         before = _fit_coating_layer_height(end - lower, minimum, maximum, main)
         after = _fit_coating_layer_height(upper - end, minimum, maximum, main)
         if before is not None and after is not None:
             ranges.extend(((lower, end, before), (end, upper, after)))
+        else:
+            unaligned.append((roof_start, end))
 
     # Above the last body plane, only film endpoints determine the divisions.
     # A pair of endpoints closer than the minimum cannot both be cut exactly.
     # Keep a printable span through that roof and preserve the highest endpoint.
     start = top_start
     remaining_layer = top_layer
-    for _, end in intervals[:-1]:
+    for roof_start, end in intervals[:-1]:
+        if end <= top_start + tolerance or end >= top_end - tolerance:
+            continue
+        if abs(end - start) <= tolerance:
+            continue
         height = _fit_coating_layer_height(end - start, minimum, maximum, top_layer)
         tail = _fit_coating_layer_height(top_end - end, minimum, maximum, top_layer)
         if height is not None and tail is not None:
             ranges.append((start, end, height))
             start, remaining_layer = end, tail
+        else:
+            unaligned.append((roof_start, end))
     ranges.append((start, top_end, remaining_layer))
-    return ranges
+
+    if not unaligned:
+        return ranges, ()
+
+    boundaries = _scheduled_top_boundaries(origin, top_end, ranges, main)
+    conflicts: list[_CoatingAlignmentConflict] = []
+    for roof_start, target_end in unaligned:
+        scheduled_end = boundaries[-1]
+        for z_lo, z_hi in zip(boundaries, boundaries[1:]):
+            if z_lo - tolerance <= target_end <= z_hi + tolerance:
+                midpoint = (z_lo + z_hi) / 2.0
+                scheduled_end = z_hi if target_end >= midpoint - tolerance else z_lo
+                break
+        conflicts.append(
+            _CoatingAlignmentConflict(
+                roof_start_z_mm=round(roof_start, 7),
+                target_end_z_mm=round(target_end, 7),
+                scheduled_end_z_mm=round(scheduled_end, 7),
+                deviation_mm=round(scheduled_end - target_end, 7),
+            )
+        )
+    return ranges, tuple(conflicts)
+
+
+def _recommend_exact_coating_thicknesses(
+    intervals: tuple[tuple[float, float], ...],
+    *,
+    requested_thickness: float,
+    main: float,
+    minimum: float,
+    maximum: float,
+) -> tuple[float, ...]:
+    """Return grid coating thicknesses that align every stepped roof exactly."""
+    roof_starts = tuple(start for start, _ in intervals)
+    min_tick = round(MIN_COATING_HEIGHT_MM / COATING_HEIGHT_STEP_MM)
+    max_tick = round(MAX_COATING_HEIGHT_MM / COATING_HEIGHT_STEP_MM)
+    exact: list[float] = []
+    for tick in range(min_tick, max_tick + 1):
+        candidate = round(tick * COATING_HEIGHT_STEP_MM, 7)
+        candidate_top = _fit_coating_layer_height(candidate, minimum, maximum, main)
+        if candidate_top is None:
+            continue
+        candidate_intervals = tuple((start, round(start + candidate, 7)) for start in roof_starts)
+        _, candidate_conflicts = _plan_top_coating_ranges(
+            candidate_intervals,
+            main=main,
+            minimum=minimum,
+            maximum=maximum,
+            top_layer=candidate_top,
+        )
+        if not candidate_conflicts:
+            exact.append(candidate)
+    exact.sort(key=lambda value: (round(abs(value - requested_thickness), 7), value))
+    return tuple(exact)
 
 
 def _allow_authored_layer_height(
@@ -826,7 +953,7 @@ def _align_project_coating_layers(
     thickness = coating.thickness_mm
     native_max = layout["max_layer_height"]
     max_height = min(nozzle_mm * MAX_LAYER_HEIGHT_NOZZLE_RATIO, native_max or math.inf)
-    minimum = min(0.04, main, layout["min_layer_height"] or 0.04)
+    minimum = min(MIN_COATING_HEIGHT_MM, main, layout["min_layer_height"] or MIN_COATING_HEIGHT_MM)
     layer_height = _fit_coating_layer_height(thickness, minimum, max_height, main)
     if layer_height is None:
         raise CoatingLayerHeightError(
@@ -837,25 +964,72 @@ def _align_project_coating_layers(
     native_settings = project
     if slicer_id == "PrusaSlicer" and project.get("config_containers"):
         native_settings = project["config_containers"][0]["configuration"]["print_settings"]
-    ranges = _plan_top_coating_ranges(
+    ranges, conflicts = _plan_top_coating_ranges(
         coating.top_intervals_mm, main=main, minimum=minimum, maximum=max_height, top_layer=layer_height,
     )
+    recommended = (
+        _recommend_exact_coating_thicknesses(
+            coating.top_intervals_mm,
+            requested_thickness=thickness,
+            main=main,
+            minimum=minimum,
+            maximum=max_height,
+        )
+        if conflicts
+        else ()
+    )
+    if conflicts:
+        log.warning(
+            "Stepped top coating has unaligned local roof endpoints within nozzle layer limits",
+            extra={
+                "event": "coating_stepped_roof_alignment_conflict",
+                "requested_thickness_mm": thickness,
+                "main_layer_height_mm": main,
+                "min_layer_height_mm": minimum,
+                "max_layer_height_mm": max_height,
+                "nozzle_mm": nozzle_mm,
+                "conflicts": [
+                    {
+                        "roof_start_z_mm": c.roof_start_z_mm,
+                        "target_end_z_mm": c.target_end_z_mm,
+                        "scheduled_end_z_mm": c.scheduled_end_z_mm,
+                        "deviation_mm": c.deviation_mm,
+                    }
+                    for c in conflicts
+                ],
+                "recommended_thicknesses_mm": list(recommended),
+            },
+        )
+    bottom_layer_height = layer_height
     if coating.on_build_plate:
+        bottom_layer_height = (
+            _fit_bottom_coating_layer_height(thickness, minimum, max_height, main)
+            or layer_height
+        )
         first_key = process_setting_aliases(slicer_id).get("initial_layer_height", "initial_layer_height")
         native_settings[first_key] = (
-            {"is_percent": False, "value": layer_height}
-            if native_settings is not project else f"{layer_height:g}"
+            {"is_percent": False, "value": bottom_layer_height}
+            if native_settings is not project else f"{bottom_layer_height:g}"
         )
         # The project already fixes the first film layer. Only subsequent
         # non-default layers in that same film need an object range.
-        if thickness > layer_height + _COATING_Z_TOLERANCE_MM and not math.isclose(layer_height, main):
-            ranges.insert(0, (0.0, thickness, layer_height))
+        if (
+            thickness > bottom_layer_height + _COATING_Z_TOLERANCE_MM
+            and not math.isclose(bottom_layer_height, main)
+        ):
+            ranges.insert(0, (0.0, thickness, bottom_layer_height))
 
     range_minimum = min((height for _, _, height in ranges), default=main)
-    finest = min(range_minimum, layer_height) if coating.on_build_plate else range_minimum
+    finest = min(range_minimum, bottom_layer_height) if coating.on_build_plate else range_minimum
     if finest < main:
         _allow_authored_layer_height(native_settings, finest, layout, slicer_id)
-    return _CoatingLayerPlan(tuple(ranges), finest)
+    return _CoatingLayerPlan(
+        tuple(ranges),
+        finest,
+        conflicts=conflicts,
+        recommended_thicknesses_mm=recommended,
+        requested_thickness_mm=thickness,
+    )
 
 
 class Slicer3MFWriter:
@@ -901,7 +1075,13 @@ class Slicer3MFWriter:
         metadata_date: date | None = None,
         metadata_title: str | None = None,
         plate_z_boundaries_um: Sequence[int] | None = None,
-    ):
+        material_export_identities: Mapping[str, MaterialExportIdentity] | Sequence[tuple[str, MaterialExportIdentity]] | None = None,
+        embed_lumina_materials_metadata: bool = True,
+        include_private_material_profiles: bool = False,
+        lumina_materials_mode: str = "planar_single_plate",
+        lumina_materials_dir: str | None = None,
+        lumina_materials_live_verify: bool = False,
+    ) -> None:
         """Initialize a writer for an exact native target or saved user project.
         初始化使用精确原生目标或已保存用户项目的 3MF 写入器。
 
@@ -961,12 +1141,38 @@ class Slicer3MFWriter:
 
         self.output_path = output_path
         self.objects: list[_MeshExportEntry] = []
+        self.coating_layer_plan: _CoatingLayerPlan | None = None
         self.color_mode = color_mode
         self.printer_id = printer_id
         self.slicer = normalize_slicer_software_id(slicer)
         self._material_types = dict(material_types or {})
         self.external_spool_material = external_spool_material
         self._native_filament_profiles = dict(native_filament_profiles or {})
+        self.enable_relief = bool(enable_relief)
+        self._material_export_identities: dict[str, MaterialExportIdentity] = {}
+        self.embed_lumina_materials_metadata = bool(
+            embed_lumina_materials_metadata and not self.enable_relief
+        )
+        self.include_private_material_profiles = bool(include_private_material_profiles)
+        self.lumina_materials_mode = str(lumina_materials_mode or "planar_single_plate")
+        self.lumina_materials_dir = lumina_materials_dir
+        self.lumina_materials_live_verify = bool(
+            lumina_materials_live_verify or lumina_materials_dir is not None
+        )
+        self.last_lumina_materials_status: dict[str, Any] | None = None
+        if self.embed_lumina_materials_metadata and material_export_identities is not None:
+            pairs = (
+                material_export_identities.items()
+                if isinstance(material_export_identities, Mapping)
+                else material_export_identities
+            )
+            for mat_name, mat_identity in pairs:
+                if mat_identity is not None:
+                    _register_material_identity(
+                        self._material_export_identities,
+                        str(mat_name),
+                        mat_identity,
+                    )
         self.device_profile_id = str(device_profile_id or "").strip() or None
         self.build_plate_id = str(build_plate_id or "").strip() or None
         (
@@ -981,7 +1187,6 @@ class Slicer3MFWriter:
             build_plate_id=self.build_plate_id,
         )
         self.watermark = watermark
-        self.enable_relief = bool(enable_relief)
         self.coating_regions = coating_regions
         self.backing_planes_mm = backing_planes_mm
         self.enable_wipe_tower_auto_placement = bool(
@@ -1070,6 +1275,14 @@ class Slicer3MFWriter:
 
         metadata = getattr(mesh, "metadata", {}) or {}
         material_name = str(metadata.get("bambu_material_name") or name)
+        if self.embed_lumina_materials_metadata:
+            mesh_identity = metadata.get("lumina_material_identity")
+            if isinstance(mesh_identity, MaterialExportIdentity):
+                _register_material_identity(
+                    self._material_export_identities,
+                    material_name,
+                    mesh_identity,
+                )
         self.objects.extend(
             _expand_mesh_export_entries(
                 mesh=mesh,
@@ -1336,16 +1549,65 @@ class Slicer3MFWriter:
                 if volume.get("id") in enamel_ids:
                     ElementTree.SubElement(volume, "metadata", key="wall_loops", value="0")
             settings_part["content"] = ElementTree.tostring(root, encoding="unicode")
+        if project.coating_layers and project.coating_layers.conflicts:
+            _attach_coating_alignment_metadata_part(
+                model_metadata,
+                json.dumps(
+                    _build_coating_alignment_metadata_payload(project.coating_layers),
+                    ensure_ascii=False,
+                ),
+            )
+        self._maybe_attach_lumina_materials_metadata(
+            model_metadata=model_metadata,
+            project_settings=project.settings,
+            material_palette=material_palette,
+        )
         root_model = model_metadata.get("root_model")
         if not isinstance(root_model, dict):
             raise RuntimeError(
                 "Fat Cat C++ model composer returned no root model metadata"
             )
-        _apply_root_model_metadata(builder, root_model)
-        _apply_metadata_components(builder, model_metadata, fatcat_resource_bytes)
+        if (
+            self.embed_lumina_materials_metadata
+            and not self.enable_relief
+            and self._material_export_identities
+            and self.lumina_materials_live_verify
+        ):
+            from config import MATERIALS_DIR
+            from core.material_lut_synthesis import refresh_material_export_identity_live
+            from core.single_stage.material_sync import _MaterialSyncRefreshFileLock
 
-        # geometry retains every zero-copy array through the final native write.
-        self._write_document(builder)
+            lock_root = Path(self.lumina_materials_dir or MATERIALS_DIR)
+            lock_cm = (
+                _MaterialSyncRefreshFileLock(lock_root)
+                if lock_root.is_dir()
+                else contextlib.nullcontext()
+            )
+            with lock_cm:
+                self._material_export_identities = {
+                    slot_name: refresh_material_export_identity_live(
+                        identity,
+                        materials_dir=self.lumina_materials_dir,
+                    )
+                    for slot_name, identity in self._material_export_identities.items()
+                }
+                self._build_and_attach_lumina_materials_metadata(
+                    model_metadata=model_metadata,
+                    project_settings=project.settings,
+                    material_palette=material_palette,
+                    replace_existing=True,
+                )
+                _apply_root_model_metadata(builder, root_model)
+                _apply_metadata_components(builder, model_metadata, fatcat_resource_bytes)
+
+                # geometry retains every zero-copy array through the final native write.
+                self._write_document(builder)
+        else:
+            _apply_root_model_metadata(builder, root_model)
+            _apply_metadata_components(builder, model_metadata, fatcat_resource_bytes)
+
+            # geometry retains every zero-copy array through the final native write.
+            self._write_document(builder)
 
         log.debug(
             "Bambu 3MF export completed",
@@ -1357,6 +1619,184 @@ class Slicer3MFWriter:
             },
         )
         return self.output_path
+
+    def _maybe_attach_lumina_materials_metadata(
+        self,
+        *,
+        model_metadata: dict[str, Any],
+        project_settings: Mapping[str, Any],
+        material_palette: list[tuple[str, tuple[int, int, int]]],
+    ) -> None:
+        """Build and attach Metadata/lumina_materials.json v2 for single-plate planar exports."""
+        self._build_and_attach_lumina_materials_metadata(
+            model_metadata=model_metadata,
+            project_settings=project_settings,
+            material_palette=material_palette,
+            replace_existing=False,
+        )
+
+    def _build_and_attach_lumina_materials_metadata(
+        self,
+        *,
+        model_metadata: dict[str, Any],
+        project_settings: Mapping[str, Any],
+        material_palette: list[tuple[str, tuple[int, int, int]]],
+        replace_existing: bool = False,
+    ) -> None:
+        """Build and attach (or atomically replace) Metadata/lumina_materials.json v2."""
+        if replace_existing:
+            parts = model_metadata.get("parts")
+            if isinstance(parts, list):
+                model_metadata["parts"] = [
+                    part
+                    for part in parts
+                    if not (
+                        isinstance(part, Mapping)
+                        and str(part.get("path") or "").lstrip("/").lower()
+                        == LUMINA_MATERIALS_PART_PATH.lower()
+                    )
+                ]
+        if (
+            not self.embed_lumina_materials_metadata
+            or self.enable_relief
+            or not self._material_export_identities
+        ):
+            return
+
+        slot_count = _determine_native_slot_count(project_settings)
+        if slot_count <= 0:
+            return
+
+        resolved_identities = _apply_cross_slot_monotonic_denials(
+            self._material_export_identities
+        )
+        slot_entries: list[SlotMetadata] = []
+        for slot_index_0based, (material_name, _rgb) in enumerate(material_palette):
+            if slot_index_0based >= slot_count:
+                break
+            identity = resolved_identities.get(material_name)
+            if identity is None:
+                continue
+            native = _extract_native_slot_fields(project_settings, slot_index_0based)
+            if native.is_empty():
+                continue
+            ref = identity.to_material_ref()
+            if ref is not None and (
+                not is_safe_ref_id(ref.material_id)
+                or not is_safe_ref_id(ref.revision_id)
+            ):
+                log.warning(
+                    "Omitted unsafe material ref for slot %d without rewriting ID",
+                    slot_index_0based + 1,
+                    extra={
+                        "event": "bambu_3mf_lumina_material_ref_omitted",
+                        "path": self.output_path,
+                        "slot_1based": slot_index_0based + 1,
+                        "reason": "unsafe_ref_id",
+                    },
+                )
+                ref = None
+            profile = (
+                identity.profile
+                if identity.profile is not None
+                and not identity.profile_export_denied
+                and (identity.allow_profile_export or self.include_private_material_profiles)
+                else None
+            )
+            if ref is None and profile is None:
+                continue
+            slot_entries.append(
+                SlotMetadata(
+                    slot_1based=slot_index_0based + 1,
+                    role="physical",
+                    native=native,
+                    ref=ref,
+                    profile=profile,
+                    label=sanitize_safe_label(identity.display_label),
+                )
+            )
+
+        if not slot_entries:
+            self.last_lumina_materials_status = {
+                "status": "omitted",
+                "reason": "no_writable_slots",
+            }
+            log.debug(
+                "Omitted Metadata/lumina_materials.json: no writable slots",
+                extra={
+                    "event": "bambu_3mf_lumina_materials_omitted",
+                    "path": self.output_path,
+                    "reason": "no_writable_slots",
+                },
+            )
+            return
+
+        try:
+            build_result = build_lumina_materials_v2_bytes(
+                mode=self.lumina_materials_mode,
+                slot_count=slot_count,
+                slots=slot_entries,
+            )
+        except ValidationError as exc:
+            # Non-conflict unwriteable extension metadata degrades cleanly so native 3MF export succeeds.
+            reason = f"validation_error:{exc.code}"
+            self.last_lumina_materials_status = {
+                "status": "omitted",
+                "reason": reason,
+                "detail": str(exc),
+            }
+            log.warning(
+                "Omitted Metadata/lumina_materials.json due to validation error; preserving native 3MF export",
+                extra={
+                    "event": "bambu_3mf_lumina_materials_omitted",
+                    "path": self.output_path,
+                    "reason": reason,
+                    "detail": str(exc),
+                },
+            )
+            return
+
+        if build_result.payload_bytes is None:
+            reason = str(build_result.omitted_reason or "unknown")
+            self.last_lumina_materials_status = {
+                "status": "omitted",
+                "reason": reason,
+                "degraded_steps": list(build_result.degraded_steps),
+            }
+            log.warning(
+                "Omitted Metadata/lumina_materials.json",
+                extra={
+                    "event": "bambu_3mf_lumina_materials_omitted",
+                    "path": self.output_path,
+                    "reason": reason,
+                    "degraded_steps": list(build_result.degraded_steps),
+                },
+            )
+            return
+
+        if build_result.degraded_steps:
+            self.last_lumina_materials_status = {
+                "status": "attached_degraded",
+                "degraded_steps": list(build_result.degraded_steps),
+            }
+            log.info(
+                "Attached degraded Metadata/lumina_materials.json",
+                extra={
+                    "event": "bambu_3mf_lumina_materials_degraded",
+                    "path": self.output_path,
+                    "degraded_steps": list(build_result.degraded_steps),
+                },
+            )
+        else:
+            self.last_lumina_materials_status = {
+                "status": "attached",
+                "degraded_steps": [],
+            }
+
+        _attach_lumina_materials_metadata_part(
+            model_metadata,
+            build_result.payload_bytes.decode("utf-8"),
+        )
 
     @staticmethod
     def _create_document_builder() -> n3mf.DocumentBuilder:
@@ -1484,6 +1924,7 @@ class Slicer3MFWriter:
                 slicer_id=self.slicer, nozzle_mm=float(self.nozzle_size),
             )
             project_layout = read_project_layout(final_project, slicer_id=self.slicer)
+        self.coating_layer_plan = coating_layers
         effective_settings = composed_project["effective_settings"]
         placement = self._get_wipe_tower_placement(
             effective_settings=effective_settings,
@@ -2054,6 +2495,403 @@ BambuStudio3MFWriter = Slicer3MFWriter
 
 
 ANYCUBIC_FINE_LAYER_NOTICE = "anycubic_save_copy_fine_layer_notice"
+COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE = "coating_stepped_roof_alignment_conflict"
+COATING_ALIGNMENT_METADATA_PATH = "Metadata/lumina_coating_alignment.json"
+
+
+def _format_coating_mm(value: float, *, signed: bool = False) -> str:
+    rounded = round(float(value), 4)
+    if abs(rounded) < 1e-9:
+        rounded = 0.0
+    if abs(rounded - round(rounded, 2)) < 1e-6:
+        return f"{rounded:+.2f}" if signed else f"{rounded:.2f}"
+    text = f"{rounded:+.4f}" if signed else f"{rounded:.4f}"
+    return text.rstrip("0").rstrip(".")
+
+
+def _build_coating_alignment_metadata_payload(plan: _CoatingLayerPlan) -> dict[str, Any]:
+    deviations = list(dict.fromkeys(round(c.deviation_mm, 4) for c in plan.conflicts))
+    return {
+        "schema_version": 1,
+        "warning_code": COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE,
+        "requested_thickness_mm": round(plan.requested_thickness_mm, 4),
+        "deviations_mm": deviations,
+        "recommended_thicknesses_mm": [round(v, 4) for v in plan.recommended_thicknesses_mm],
+        "conflicts": [
+            {
+                "roof_start_z_mm": c.roof_start_z_mm,
+                "target_end_z_mm": c.target_end_z_mm,
+                "scheduled_end_z_mm": c.scheduled_end_z_mm,
+                "deviation_mm": c.deviation_mm,
+            }
+            for c in plan.conflicts
+        ],
+    }
+
+
+def _attach_coating_alignment_metadata_part(
+    model_metadata: dict[str, Any], content: str,
+) -> None:
+    model_metadata.setdefault("parts", []).append({
+        "path": f"/{COATING_ALIGNMENT_METADATA_PATH}",
+        "media_type": "application/json",
+        "content": content,
+    })
+    content_types = model_metadata.setdefault("content_types", [])
+    if not any(
+        isinstance(item, Mapping) and item.get("extension") == "json"
+        for item in content_types
+    ):
+        content_types.append({"extension": "json", "media_type": "application/json"})
+
+
+def _register_material_identity(
+    registry: dict[str, MaterialExportIdentity],
+    material_name: str,
+    identity: MaterialExportIdentity,
+) -> None:
+    """Register one material identity per exported name and reject revision or content conflicts.
+
+    - Same exported name with different ``(material_id, revision_id, content_hash)``
+      (or different profile from different sources) raises ``MaterialIdentityConflictError``.
+    - Any two slots (even with different names) declaring the same ``(material_id, revision_id)``
+      but different ``content_hash`` raise ``MaterialIdentityConflictError``.
+    - Repackaging identical content (same ``content_hash``, different ``package_sha256``)
+      across distinct slot names is allowed without false conflict.
+    """
+    if identity.material_id and identity.revision_id:
+        for other_name, other_identity in registry.items():
+            if (
+                other_identity.material_id == identity.material_id
+                and other_identity.revision_id == identity.revision_id
+                and other_identity.content_hash is not None
+                and identity.content_hash is not None
+                and other_identity.content_hash != identity.content_hash
+            ):
+                raise MaterialIdentityConflictError(
+                    f"Conflicting content_hash for material revision "
+                    f"({identity.material_id!r}, {identity.revision_id!r}) "
+                    f"between slots {other_name!r} and {material_name!r}: "
+                    f"{other_identity.content_hash} vs {identity.content_hash}"
+                )
+
+    existing = registry.get(material_name)
+    if existing is None:
+        registry[material_name] = identity
+        return
+
+    same_revision_and_content = (
+        existing.material_id == identity.material_id
+        and existing.revision_id == identity.revision_id
+        and existing.content_hash == identity.content_hash
+    )
+    same_profile = existing.profile == identity.profile
+    same_source = (
+        existing.source_slot_key is None
+        or identity.source_slot_key is None
+        or existing.source_slot_key == identity.source_slot_key
+    )
+    if not same_revision_and_content or (not same_source and not same_profile):
+        raise MaterialIdentityConflictError(
+            f"Conflicting material revisions share exported slot name {material_name!r}: "
+            f"{existing.identity_fingerprint()} vs {identity.identity_fingerprint()}"
+        )
+
+    merged_denied = bool(existing.profile_export_denied or identity.profile_export_denied)
+    merged_allow = bool(
+        not merged_denied
+        and existing.allow_profile_export
+        and identity.allow_profile_export
+    )
+    if merged_denied or existing.profile is None or identity.profile is None:
+        merged_profile = None
+    else:
+        merged_profile = existing.profile
+    registry[material_name] = replace(
+        existing,
+        profile=merged_profile,
+        allow_profile_export=merged_allow,
+        profile_export_denied=merged_denied,
+        profile_disabled_reason=(
+            existing.profile_disabled_reason or identity.profile_disabled_reason
+        ),
+    )
+
+
+def _material_identity_match_keys(
+    identity: MaterialExportIdentity,
+) -> set[tuple[str, ...]]:
+    """Return canonical non-empty identity keys used for cross-slot denial aggregation."""
+    keys: set[tuple[str, ...]] = set()
+    mid = str(identity.material_id or "").strip()
+    rev = str(identity.revision_id or "").strip()
+    ch = str(identity.content_hash or "").strip().lower()
+    pkg = str(identity.package_sha256 or "").strip().lower()
+    src = str(identity.source_slot_key or "").strip()
+    if mid and rev:
+        keys.add(("material_revision", mid, rev))
+    if ch:
+        keys.add(("content_hash", ch))
+    if pkg:
+        keys.add(("package_sha256", pkg))
+    if src:
+        keys.add(("source_slot_key", src))
+    return keys
+
+
+def _apply_cross_slot_monotonic_denials(
+    identities: Mapping[str, MaterialExportIdentity],
+) -> dict[str, MaterialExportIdentity]:
+    """Propagate explicit profile_export_denied monotonically across all slots sharing a material identity."""
+    denied_keys: set[tuple[str, ...]] = set()
+    for identity in identities.values():
+        if identity.profile_export_denied:
+            denied_keys.update(_material_identity_match_keys(identity))
+    if not denied_keys:
+        return dict(identities)
+
+    resolved: dict[str, MaterialExportIdentity] = dict(identities)
+    changed = True
+    while changed:
+        changed = False
+        for slot_name, identity in list(resolved.items()):
+            slot_keys = _material_identity_match_keys(identity)
+            if slot_keys & denied_keys:
+                if (
+                    not identity.profile_export_denied
+                    or identity.allow_profile_export
+                    or identity.profile is not None
+                ):
+                    resolved[slot_name] = replace(
+                        identity,
+                        profile=None,
+                        allow_profile_export=False,
+                        profile_export_denied=True,
+                        profile_disabled_reason=(
+                            identity.profile_disabled_reason
+                            or "cross_slot_profile_export_denied"
+                        ),
+                    )
+                    changed = True
+                before = len(denied_keys)
+                denied_keys.update(slot_keys)
+                if len(denied_keys) > before:
+                    changed = True
+    return resolved
+
+
+def _determine_native_slot_count(project_settings: Mapping[str, Any]) -> int:
+    """Return the final native slot count from finalized project_settings arrays."""
+    count = 0
+    for key in ("filament_colour", "filament_type", "filament_settings_id", "filament_ids"):
+        raw_array = project_settings.get(key)
+        if isinstance(raw_array, list):
+            count = max(count, len(raw_array))
+    return count
+
+
+def _extract_native_slot_fields(
+    project_settings: Mapping[str, Any],
+    slot_index_0based: int,
+) -> NativeSlotFields:
+    """Copy all populated native fields for one 0-based slot from finalized project_settings."""
+    def _clean_text(key: str) -> str | None:
+        raw_array = project_settings.get(key)
+        if not isinstance(raw_array, list) or slot_index_0based >= len(raw_array):
+            return None
+        raw_val = raw_array[slot_index_0based]
+        if not isinstance(raw_val, str):
+            return None
+        cleaned = normalize_nfc(raw_val).strip()
+        return cleaned if cleaned else None
+
+    raw_colour = _clean_text("filament_colour")
+    normalized_colour = normalize_hex_colour(raw_colour) if raw_colour is not None else None
+    return NativeSlotFields(
+        filament_type=_clean_text("filament_type"),
+        filament_settings_id=_clean_text("filament_settings_id"),
+        filament_ids=_clean_text("filament_ids"),
+        filament_colour=normalized_colour,
+    )
+
+
+def _attach_lumina_materials_metadata_part(
+    model_metadata: dict[str, Any],
+    content: str,
+) -> None:
+    """Attach Metadata/lumina_materials.json once and ensure valid .json content type."""
+    parts = model_metadata.setdefault("parts", [])
+    if any(
+        isinstance(part, Mapping)
+        and str(part.get("path") or "").lstrip("/").lower() == LUMINA_MATERIALS_PART_PATH.lower()
+        for part in parts
+    ):
+        raise ValueError(f"Duplicate 3MF metadata part: {LUMINA_MATERIALS_PART_PATH}")
+
+    parts.append({
+        "path": LUMINA_MATERIALS_INTERNAL_PATH,
+        "media_type": LUMINA_MATERIALS_MEDIA_TYPE,
+        "content": content,
+    })
+
+    content_types = model_metadata.setdefault("content_types", [])
+    found_valid_json = False
+    for item in content_types:
+        if isinstance(item, Mapping) and str(item.get("extension") or "").strip().lower() == "json":
+            existing_media_type = str(item.get("media_type") or "").strip().lower()
+            if existing_media_type != LUMINA_MATERIALS_MEDIA_TYPE:
+                raise ValueError(
+                    "Conflicting [Content_Types].xml registration for .json: "
+                    f"expected {LUMINA_MATERIALS_MEDIA_TYPE!r}, got {item.get('media_type')!r}"
+                )
+            found_valid_json = True
+    if not found_valid_json:
+        content_types.append({"extension": "json", "media_type": LUMINA_MATERIALS_MEDIA_TYPE})
+
+
+def _extract_coating_alignment_entries(raw: object) -> list[dict[str, Any]]:
+    if not isinstance(raw, Mapping):
+        return []
+    raw_entries = raw.get("entries")
+    if isinstance(raw_entries, list):
+        return [dict(item) for item in raw_entries if isinstance(item, Mapping)]
+    if raw.get("warning_code") == COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE or raw.get("conflicts"):
+        return [dict(raw)]
+    return []
+
+
+def merge_coating_alignment_metadata_payloads(
+    raw_payloads: list[bytes | str] | tuple[bytes | str, ...],
+) -> str | None:
+    """Combine coating alignment conflict metadata across merged source 3MFs."""
+    entries: list[dict[str, Any]] = []
+    for raw_item in raw_payloads:
+        try:
+            text = raw_item.decode("utf-8") if isinstance(raw_item, (bytes, bytearray)) else str(raw_item)
+            parsed = json.loads(text)
+        except (UnicodeDecodeError, ValueError):
+            continue
+        for entry in _extract_coating_alignment_entries(parsed):
+            if _format_coating_alignment_entry_warning(entry) is None:
+                continue
+            entries.append(entry)
+    if not entries:
+        return None
+    if len(entries) == 1:
+        return json.dumps(entries[0], ensure_ascii=False)
+    return json.dumps(
+        {
+            "schema_version": 1,
+            "warning_code": COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE,
+            "entries": entries,
+        },
+        ensure_ascii=False,
+    )
+
+
+def _format_coating_alignment_entry_warning(entry: Mapping[str, Any]) -> str | None:
+    conflicts = entry.get("conflicts")
+    deviations_raw = entry.get("deviations_mm")
+    deviations: list[float] = []
+    if isinstance(deviations_raw, list):
+        for val in deviations_raw:
+            try:
+                num = float(val)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(num):
+                deviations.append(num)
+    elif isinstance(conflicts, list):
+        for item in conflicts:
+            if not isinstance(item, Mapping):
+                continue
+            try:
+                num = float(item.get("deviation_mm"))
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(num):
+                deviations.append(num)
+    if not deviations and not (isinstance(conflicts, list) and conflicts):
+        return None
+    parts: list[str] = []
+    target_raw = entry.get("requested_thickness_mm")
+    try:
+        target = float(target_raw) if target_raw is not None else None
+    except (TypeError, ValueError):
+        target = None
+    if target is not None and math.isfinite(target) and target > 0:
+        parts.append(f"target={_format_coating_mm(target)}")
+    if deviations:
+        unique_devs = list(dict.fromkeys(_format_coating_mm(d, signed=True) for d in deviations))
+        parts.append("deviation=" + ",".join(unique_devs))
+    rec_raw = entry.get("recommended_thicknesses_mm")
+    if isinstance(rec_raw, list):
+        recs: list[str] = []
+        for val in rec_raw:
+            try:
+                num = float(val)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(num) and num > 0:
+                formatted = _format_coating_mm(num)
+                if formatted not in recs:
+                    recs.append(formatted)
+            if len(recs) >= 2:
+                break
+        if recs:
+            parts.append("recommended=" + ",".join(recs))
+    if not parts:
+        return COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE
+    return f"{COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE}:{';'.join(parts)}"
+
+
+def read_coating_alignment_warnings(payload: str | None) -> list[str]:
+    """Read stepped-roof coating alignment warning codes from metadata JSON."""
+    if not payload:
+        return []
+    try:
+        parsed = json.loads(payload)
+    except ValueError:
+        return []
+    warnings: list[str] = []
+    for entry in _extract_coating_alignment_entries(parsed):
+        warning = _format_coating_alignment_entry_warning(entry)
+        if warning is not None:
+            warnings.append(warning)
+    return list(dict.fromkeys(warnings))
+
+
+def format_coating_alignment_warning_message(warning: str) -> str:
+    """Format a human-readable bilingual notice from a coating alignment warning code."""
+    fields: dict[str, str] = {}
+    prefix = f"{COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE}:"
+    if warning.startswith(prefix):
+        for token in warning[len(prefix):].split(";"):
+            key, sep, value = token.partition("=")
+            if sep and key:
+                fields[key] = value
+    target = f"{fields['target']} mm" if fields.get("target") else ""
+    deviation = " / ".join(f"{v} mm" for v in fields.get("deviation", "").split(",") if v)
+    recommended = " / ".join(f"{v} mm" for v in fields.get("recommended", "").split(",") if v)
+    if target and deviation and recommended:
+        return (
+            f"文件已生成，但部分阶梯顶面镀层无法与切片层高精确对齐（目标厚度 {target}，实际偏差 {deviation}）。"
+            f"建议改用 {recommended} 以获得精确对齐。 / "
+            f"The file is ready, but some stepped top-surface coating roofs cannot align exactly with slicer layers "
+            f"(target {target}, actual deviation {deviation}). Consider using {recommended} for exact alignment."
+        )
+    if target and deviation:
+        return (
+            f"文件已生成，但部分阶梯顶面镀层无法与切片层高精确对齐（目标厚度 {target}，实际偏差 {deviation}）。"
+            f"请调整镀层厚度或主层高以获得精确对齐。 / "
+            f"The file is ready, but some stepped top-surface coating roofs cannot align exactly with slicer layers "
+            f"(target {target}, actual deviation {deviation}). Adjust the coating thickness or main layer height for exact alignment."
+        )
+    return (
+        "文件已生成，但部分阶梯顶面镀层无法与切片层高精确对齐。请调整镀层厚度或主层高。 / "
+        "The file is ready, but some stepped top-surface coating roofs cannot align exactly with slicer layers. "
+        "Adjust the coating thickness or main layer height."
+    )
 
 
 def read_export_warnings(threemf_path: str | os.PathLike[str]) -> list[str]:
@@ -2076,28 +2914,46 @@ def read_export_warnings(threemf_path: str | os.PathLike[str]) -> list[str]:
             try:
                 settings = json.loads(package.read(paths["project_settings"]))
             except (ValueError, UnicodeDecodeError):
-                return warnings
+                settings = None
             if isinstance(settings, dict) and has_machine_layer_minimum(settings, slicer_id=slicer):
                 warnings.append(ANYCUBIC_FINE_LAYER_NOTICE)
+        if COATING_ALIGNMENT_METADATA_PATH in members:
+            try:
+                coating_payload = package.read(COATING_ALIGNMENT_METADATA_PATH).decode("utf-8")
+            except UnicodeDecodeError:
+                coating_payload = None
+            if coating_payload:
+                warnings.extend(read_coating_alignment_warnings(coating_payload))
         return warnings
 
+    warnings: list[str] = []
     try:
         with zipfile.ZipFile(os.fspath(threemf_path), "r") as package:
-            warnings = package_warnings(package)
+            try:
+                warnings.extend(package_warnings(package))
+            except (zipfile.BadZipFile, KeyError, UnicodeDecodeError, ValueError):
+                pass
             # Independent plate downloads carry complete native 3MF projects.
             # Surface warnings from each project through the same API contract.
             for name in package.namelist():
                 if name.lower().endswith(".3mf"):
-                    with zipfile.ZipFile(io.BytesIO(package.read(name))) as project:
-                        warnings.extend(package_warnings(project))
-    except (OSError, zipfile.BadZipFile, KeyError, UnicodeDecodeError, ValueError):
+                    try:
+                        with zipfile.ZipFile(io.BytesIO(package.read(name))) as project:
+                            warnings.extend(package_warnings(project))
+                    except (OSError, zipfile.BadZipFile, KeyError, UnicodeDecodeError, ValueError):
+                        continue
+    except (OSError, zipfile.BadZipFile):
         return []
     return list(dict.fromkeys(warnings))
 
 
 def read_wipe_tower_placement_warnings(threemf_path: str | os.PathLike[str]) -> list[str]:
     """Keep the placement-only contract for calibration and legacy callers."""
-    return [code for code in read_export_warnings(threemf_path) if code != ANYCUBIC_FINE_LAYER_NOTICE]
+    return [
+        code for code in read_export_warnings(threemf_path)
+        if code != ANYCUBIC_FINE_LAYER_NOTICE
+        and not code.startswith(COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE)
+    ]
 
 
 def export_scene_with_slicer_metadata(
@@ -2133,7 +2989,13 @@ def export_scene_with_slicer_metadata(
     coating_height_mm: float = 0.0,
     backing_planes_mm: tuple[float, ...] = (),
     plate_z_boundaries_um: Sequence[int] | None = None,
-):
+    material_export_identities: Mapping[str, MaterialExportIdentity] | Sequence[tuple[str, MaterialExportIdentity]] | None = None,
+    embed_lumina_materials_metadata: bool = True,
+    include_private_material_profiles: bool = False,
+    lumina_materials_mode: str = "planar_single_plate",
+    lumina_materials_dir: str | None = None,
+    lumina_materials_live_verify: bool = False,
+) -> str:
     """Export a Trimesh scene as the selected slicer's native 3MF project.
     将 Trimesh 场景导出为所选切片软件的原生 3MF 工程。
 
@@ -2289,6 +3151,18 @@ def export_scene_with_slicer_metadata(
         face_orientation=face_orientation,
         backing_infill_density_percent=backing_infill_density_percent,
         plate_z_boundaries_um=plate_z_boundaries_um,
+        material_export_identities=(
+            material_export_identities
+            if bool(embed_lumina_materials_metadata and not enable_relief and backing_output != "separate_project")
+            else None
+        ),
+        embed_lumina_materials_metadata=bool(
+            embed_lumina_materials_metadata and not enable_relief and backing_output != "separate_project"
+        ),
+        include_private_material_profiles=include_private_material_profiles,
+        lumina_materials_mode=lumina_materials_mode,
+        lumina_materials_dir=lumina_materials_dir,
+        lumina_materials_live_verify=lumina_materials_live_verify,
     )
     if resolved_project_slot_names:
         writer._set_project_palette(resolved_project_slot_names, preview_colors, source_slot_indices)

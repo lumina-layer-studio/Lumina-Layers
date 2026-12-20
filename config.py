@@ -9,6 +9,8 @@ import sys
 from decimal import Decimal, InvalidOperation
 from enum import Enum
 
+from core.resource_paths import resource_path
+
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 OUTPUT_DIR = os.path.join(_BASE_DIR, "output")
@@ -16,6 +18,9 @@ os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 TEMP_DIR = os.path.join(OUTPUT_DIR, "temp")
 os.makedirs(TEMP_DIR, exist_ok=True)
+
+SLICER_WORKING_COPY_DIR = os.path.join(OUTPUT_DIR, "slicer_working_copies")
+os.makedirs(SLICER_WORKING_COPY_DIR, exist_ok=True)
 
 # Bounded image previews used by workflows that must not return full-size
 # source images to the browser.
@@ -97,18 +102,11 @@ def get_asset_path(relative_path: str) -> str:
     Raises:
         FileNotFoundError: If the asset file cannot be found. (找不到资源文件时抛出)
     """
-    asset_rel = os.path.join("assets", relative_path)
-    candidates = [
-        os.path.join(_BASE_DIR, asset_rel),
-        os.path.join(os.getcwd(), asset_rel),
-        os.path.join("..", asset_rel),
-    ]
-
-    for path in candidates:
-        if os.path.exists(path):
-            return path
-
-    raise FileNotFoundError(f"Asset not found: {relative_path}\n" f"Searched: {candidates}")
+    asset = resource_path("assets")
+    path = (asset / relative_path).resolve()
+    if os.path.isabs(relative_path) or not path.is_relative_to(asset) or not path.exists():
+        raise FileNotFoundError(f"Asset not found: {relative_path}")
+    return str(path)
 
 
 class PrinterConfig:

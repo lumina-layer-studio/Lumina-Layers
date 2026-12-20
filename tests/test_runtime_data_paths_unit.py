@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 
 import pytest
+from helpers_fs import try_symlink
 
 from api.routers.system import resolve_settings_file
 from api.services import lut_registry_sync
@@ -137,9 +138,7 @@ def test_custom_luts_are_available_in_details_catalog(
     outside_lut = tmp_path / "outside.json"
     _write_lut(outside_lut, manufacturer="Outside")
     escaped_link = custom_root / "escaped.json"
-    try:
-        escaped_link.symlink_to(outside_lut)
-    except OSError:
+    if not try_symlink(escaped_link, outside_lut):
         escaped_link = None
 
     monkeypatch.setattr(LUTManager, "LUT_PRESET_DIR", str(preset_root))

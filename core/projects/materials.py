@@ -44,8 +44,9 @@ def _solver_files(material: dict, stage: dict) -> dict[str, bytes]:
     # Project only the solver's inputs. Calibration runs can contain paths,
     # embedded images and arbitrary machine-specific metadata at any depth.
     E, k, white = validate_stage_a_solver_parameters(stage, material_label="project")
+    bundle._validate_archive_explicit_ids(material)
     metadata = {key: material[key] for key in (
-        "material_name", "material_type", "material_id", "brand", "color_name", "schema_version",
+        "material_name", "material_type", "material_id", "revision_id", "brand", "color_name", "schema_version",
     ) if isinstance(material.get(key), str)}
     summary = material.get("material_summary")
     if isinstance(summary, dict) and isinstance(summary.get("estimated_rgb"), list):
@@ -129,8 +130,7 @@ def _file_key(path: str) -> tuple[str, str]:
 
 def _verify_package(package: dict, prefix: str, member: Callable[[str], bytes]) -> None:
     for key in ("material_id", "revision_id"):
-        if not isinstance(package.get(key), str) or not package[key].strip():
-            raise ValueError("Invalid package identity")
+        bundle._validate_material_package_id(package.get(key), field_name=key)
     records = package.get("files")
     if not isinstance(records, list) or not records:
         raise MaterialSourceError("missing_material_file")

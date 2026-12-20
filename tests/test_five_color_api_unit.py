@@ -2166,6 +2166,26 @@ def test_query_no_match():
     assert body["found"] is False
 
 
+@pytest.mark.parametrize("bad_index", [-1, 5])
+def test_query_rejects_index_outside_base_colors_before_lookup(bad_index: int):
+    """Each selected index must name one of the LUT's base colours."""
+    stack_lut, rgb_data = _make_npz_data()
+    engine = ColorQueryEngine(stack_lut=stack_lut, lut_rgb=rgb_data, color_count=5)
+
+    with (
+        patch("api.routers.five_color._load_engine", return_value=(engine, "test_lut")),
+        patch.object(engine, "query", wraps=engine.query) as query_spy,
+    ):
+        resp = client.post(
+            "/api/five-color/query",
+            json={"lut_name": "test_lut", "selected_indices": [0, 1, bad_index, 3, 4]},
+        )
+
+    assert resp.status_code == 400
+    assert resp.json()["detail"] == f"Index {bad_index} out of range [0, 5)"
+    query_spy.assert_not_called()
+
+
 # ---------------------------------------------------------------------------
 # POST /api/five-color/match-color
 # ---------------------------------------------------------------------------

@@ -1,6 +1,13 @@
+import { normalizeCoatingHeightMm } from "../../constants/coating";
 import { generatedSceneInputsChanged } from "./document";
+import { evaluateWorkshopFormExportGuard } from "../../workshop/v3/workflowBridge";
 import { create, type StateCreator } from "zustand";
 import { invalidatePreviewRequest } from "../previewRequestCoordinator";
+import { useProjectSessionStore } from "../projectSessionStore";
+import {
+  readProjectUiProvenance,
+  registerConverterArtifactSourceReader,
+} from "../generatedArtifactInvalidation";
 import { boundProjectResources, captureProjectSettings, resolveConverterSettings, withCurrentConverterCatalogs } from "./project";
 import { previewResultState } from "./previewResult";
 import { installConverterDocumentHistory } from "./documentHistory";
@@ -40,6 +47,7 @@ import {
   replaceColorsBatch as apiReplaceColorsBatch,
   replacementHistory as apiReplacementHistory,
   resetReplacements as apiResetReplacements,
+  recomputeModelSurfaceCandidates as apiRecomputeModelSurfaceCandidates,
   selectModelSurface as apiSelectModelSurface,
   uploadHeightmap as apiUploadHeightmap,
   uploadCloisonneWireMap as apiUploadWireMap,
@@ -159,7 +167,7 @@ import {
   type PreviewCommitGuard,
   type PreviewCommitOwner,
 } from "./previewCommitGuard";
-import { buildMissingAutoReliefHeightMap,buildPreviewParams } from "./requests";
+import { buildMissingAutoReliefHeightMap, buildPreviewParams, buildPreviewParamsWithWorkshopForm } from "./requests";
 import {
   effectiveConverterLayerHeight,
   converterWireProcess,
@@ -1972,6 +1980,12 @@ function persistMaterialBackingMaterialDirName(name: string | null): void {
 // ========== Default State ==========
 
 const DEFAULT_LUT_NAME = loadLutName();
+let modelSurfaceModelGeneration = 0;
+let modelSurfaceToleranceGeneration = 0;
+let modelSurfaceSelectionGeneration = 0;
+let modelSurfaceCommittedAngleToleranceDeg = 5;
+let modelSurfaceCommittedPlaneToleranceMm = 0.25;
+let modelSurfaceOwnedGlobalError: string | null = null;
 
 export const DEFAULT_STATE: ConverterState = {
   projectSettings: null,
@@ -1985,6 +1999,7 @@ export const DEFAULT_STATE: ConverterState = {
   preferredSizeAxis: "width",
   conversionParameterContext: "defaults",
   workshopSource: null,
+  workshopForm: null,
   modelSurfaceEnabled: false,
   modelSurfaceFile: null,
   modelSurfacePreviewUrl: null,
@@ -1994,10 +2009,13 @@ export const DEFAULT_STATE: ConverterState = {
   modelSurfaceSelection: null,
   modelSurfaceFootprint: null,
   modelSurfaceCandidates: [],
+  modelSurfaceAngleToleranceDeg: 5,
+  modelSurfacePlaneToleranceMm: 0.25,
   modelSurfacePlacement: { ...DEFAULT_MODEL_SURFACE_PLACEMENT },
   modelSurfaceModelRotation: { ...DEFAULT_MODEL_SURFACE_MODEL_ROTATION },
   modelSurfaceLoading: false,
   modelSurfaceSelecting: false,
+  modelSurfaceRecomputingCandidates: false,
   modelSurfaceError: null,
   modelSurfaceWarnings: [],
   sessionId: null,
@@ -2064,6 +2082,7 @@ export const DEFAULT_STATE: ConverterState = {
   heightmap_max_height: 3.0,
   enable_outline: false,
   outline_width: 2.0,
+  outline_through_backing: false,
   enable_cloisonne: false,
   cloisonne_wire_source: "structural",
   cloisonne_fill_mode: "printed",
@@ -2186,6 +2205,7 @@ export const DEFAULT_STATE: ConverterState = {
   previewBaseImageUrl: null,
   threemfDiskPath: null,
   downloadUrl: null,
+  generatedArtifactSource: null,
   ...DEFAULT_LAYER_IMAGES_STATE,
   downloadFormat: null,
   selectionMode: "multi-select" as SelectionMode,
@@ -2458,11 +2478,60 @@ const documentCommand = createDocumentCommandWrapper((action, blocked, options) 
 
 type ConverterStore = ConverterState & ConverterActions;
 
+function captureGeneratedArtifactSource(
+  artifactSource: string,
+  state: ConverterStore,
+): NonNullable<ConverterState["generatedArtifactSource"]> {
+  const projectSession = useProjectSessionStore.getState();
+  const projectUi = readProjectUiProvenance();
+  const projectTitle = projectSession.snapshot?.manifest?.name?.trim() || projectUi.name?.trim();
+  const resolvedTitle = projectTitle && projectTitle !== "Untitled" ? projectTitle : undefined;
+  const resolvedWorkId = projectUi.activeWorkId || undefined;
+  const projectId = projectSession.activeProjectId ?? undefined;
+  const dirtyDraft = projectId ? Boolean(projectSession.dirty) : undefined;
+  const revisionId =
+    projectId && !dirtyDraft
+      ? (projectSession.savedRevisionId ?? projectSession.snapshot?.project?.revisionId ?? undefined)
+      : undefined;
+  const baseRevisionId =
+    projectId && dirtyDraft
+      ? (projectSession.savedRevisionId ?? projectSession.snapshot?.project?.revisionId ?? undefined)
+      : undefined;
+  const mode = state.enable_cloisonne ? "cloisonne" : String(state.modeling_mode || "flat");
+  const taskId = state.sessionId || undefined;
+  return {
+    artifactSource,
+    ...(resolvedTitle ? { title: resolvedTitle } : {}),
+    ...(mode ? { mode } : {}),
+    ...(resolvedWorkId ? { workId: resolvedWorkId } : {}),
+    ...(taskId ? { taskId } : {}),
+    ...(projectId ? { projectId } : {}),
+    ...(revisionId ? { revisionId } : {}),
+    ...(baseRevisionId ? { baseRevisionId } : {}),
+    ...(dirtyDraft !== undefined ? { dirtyDraft } : {}),
+  };
+}
+
 function normalizeStatePatch<T extends Partial<ConverterStore>>(state: ConverterStore, updates: T): T {
   let patch = updates;
   if ("downloadUrl" in updates && (!updates.downloadUrl ||
     (updates.downloadUrl !== state.downloadUrl && !("downloadFormat" in updates)))) {
     patch = { ...patch, downloadFormat: null };
+  }
+  if (("downloadUrl" in updates || "threemfDiskPath" in updates) && !("generatedArtifactSource" in updates)) {
+    const nextState = { ...state, ...patch };
+    const prevSource = (state.downloadUrl || state.threemfDiskPath)?.trim() || null;
+    const nextSource = (nextState.downloadUrl || nextState.threemfDiskPath)?.trim() || null;
+    if (!nextSource) {
+      if (state.generatedArtifactSource !== null) {
+        patch = { ...patch, generatedArtifactSource: null };
+      }
+    } else if (nextSource !== prevSource || state.generatedArtifactSource?.artifactSource !== nextSource) {
+      patch = {
+        ...patch,
+        generatedArtifactSource: captureGeneratedArtifactSource(nextSource, nextState),
+      };
+    }
   }
   const enabled = updates.enable_cloisonne ?? state.enable_cloisonne;
   const hasDimensions = "wire_width_mm" in updates || "wire_height_mm" in updates;
@@ -2627,6 +2696,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           imagePreviewUrl: null,
           aspectRatio: null,
           workshopSource: null,
+  workshopForm: null,
           ...modelSurfaceArtworkReset,
           modeling_mode: currentMode === ModelingModeEnum.VECTOR
             ? ModelingModeEnum.HIGH_FIDELITY
@@ -2643,6 +2713,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           imagePreviewUrl: null,
           aspectRatio: null,
           workshopSource: null,
+  workshopForm: null,
           ...modelSurfaceArtworkReset,
           modeling_mode: currentState.modeling_mode === ModelingModeEnum.VECTOR
             ? ModelingModeEnum.HIGH_FIDELITY
@@ -2700,6 +2771,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         imagePreviewUrl: previewUrl,
         aspectRatio: null,
         workshopSource: null,
+  workshopForm: null,
         ...(isSvg ? loadSvgHoleCompensationSettings() : { svg_hole_compensation_enabled: false }),
         ...modelSurfaceArtworkReset,
         modeling_mode: modelingMode,
@@ -2785,6 +2857,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         imagePreviewUrl: previewUrl,
         aspectRatio: null,
         workshopSource: null,
+  workshopForm: null,
         ...modelSurfaceArtworkReset,
         ...buildPreviewSessionResetState(currentState),
         modeling_mode: ModelingModeEnum.VECTOR,
@@ -2890,6 +2963,12 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
       if (prev && prev.startsWith("blob:")) {
         URL.revokeObjectURL(prev);
       }
+      modelSurfaceModelGeneration += 1;
+      modelSurfaceToleranceGeneration += 1;
+      modelSurfaceSelectionGeneration += 1;
+      modelSurfaceCommittedAngleToleranceDeg = 5;
+      modelSurfaceCommittedPlaneToleranceMm = 0.25;
+      const uploadGeneration = modelSurfaceModelGeneration;
       const previewUrl = URL.createObjectURL(file);
       set({
         modelSurfaceEnabled: true,
@@ -2905,21 +2984,28 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         modelSurfaceSelection: null,
         modelSurfaceFootprint: null,
         modelSurfaceCandidates: [],
+        modelSurfaceAngleToleranceDeg: 5,
+        modelSurfacePlaneToleranceMm: 0.25,
         modelSurfacePlacement: { ...DEFAULT_MODEL_SURFACE_PLACEMENT },
         modelSurfaceModelRotation: { ...DEFAULT_MODEL_SURFACE_MODEL_ROTATION },
         modelSurfaceLoading: true,
         modelSurfaceSelecting: false,
+        modelSurfaceRecomputingCandidates: false,
         modelSurfaceError: null,
         modelSurfaceWarnings: [],
         ...buildPreviewSessionResetState(currentState),
       });
       try {
         const response = await apiUploadModelSurface(file);
-        if (_get().modelSurfaceFile !== file) {
+        if (
+          modelSurfaceModelGeneration !== uploadGeneration ||
+          _get().modelSurfaceFile !== file
+        ) {
           return;
         }
         set({
           modelSurfaceLoading: false,
+          modelSurfaceRecomputingCandidates: false,
           modelSurfaceModelFileId: response.model_file_id,
           modelSurfaceSummary: response.summary,
           modelSurfaceCandidates: response.surface_candidates ?? [],
@@ -2927,12 +3013,16 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           modelSurfaceError: null,
         });
       } catch (err) {
-        if (_get().modelSurfaceFile !== file) {
+        if (
+          modelSurfaceModelGeneration !== uploadGeneration ||
+          _get().modelSurfaceFile !== file
+        ) {
           return;
         }
         const message = visibleConverterError(err, tRuntime("model_surface_upload_failed"));
         set({
           modelSurfaceLoading: false,
+          modelSurfaceRecomputingCandidates: false,
           modelSurfaceModelFileId: null,
           modelSurfaceError: message,
           error: message,
@@ -2947,6 +3037,11 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
       if (prev && prev.startsWith("blob:")) {
         URL.revokeObjectURL(prev);
       }
+      modelSurfaceModelGeneration += 1;
+      modelSurfaceToleranceGeneration += 1;
+      modelSurfaceSelectionGeneration += 1;
+      modelSurfaceCommittedAngleToleranceDeg = 5;
+      modelSurfaceCommittedPlaneToleranceMm = 0.25;
       set({
         modelSurfaceEnabled: false,
         modelSurfaceFile: null,
@@ -2957,10 +3052,13 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         modelSurfaceSelection: null,
         modelSurfaceFootprint: null,
         modelSurfaceCandidates: [],
+        modelSurfaceAngleToleranceDeg: 5,
+        modelSurfacePlaneToleranceMm: 0.25,
         modelSurfacePlacement: { ...DEFAULT_MODEL_SURFACE_PLACEMENT },
         modelSurfaceModelRotation: { ...DEFAULT_MODEL_SURFACE_MODEL_ROTATION },
         modelSurfaceLoading: false,
         modelSurfaceSelecting: false,
+        modelSurfaceRecomputingCandidates: false,
         modelSurfaceError: null,
         modelSurfaceWarnings: [],
         ...buildPreviewSessionResetState(currentState),
@@ -2969,7 +3067,11 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
 
     selectModelSurfaceFace: documentCommand(async (faceIndex: number, candidateId?: string) => {
       const state = _get();
-      if (state.modelSurfaceLoading || state.modelSurfaceSelecting) {
+      if (
+        state.modelSurfaceLoading ||
+        state.modelSurfaceSelecting ||
+        (state.modelSurfaceRecomputingCandidates && Boolean(candidateId))
+      ) {
         return;
       }
       if (!state.modelSurfaceModelFileId || !Number.isFinite(faceIndex)) {
@@ -2978,12 +3080,24 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         return;
       }
       const modelFileId = state.modelSurfaceModelFileId;
+      const modelGen = modelSurfaceModelGeneration;
+      const tolGen = modelSurfaceToleranceGeneration;
+      modelSurfaceSelectionGeneration += 1;
+      const selectionGen = modelSurfaceSelectionGeneration;
       set({
         modelSurfaceSelecting: true,
         modelSurfaceError: null,
         error: null,
       });
       try {
+        const customTolerancePayload =
+          state.modelSurfaceAngleToleranceDeg !== 5 ||
+          state.modelSurfacePlaneToleranceMm !== 0.25
+            ? {
+                angle_tolerance_deg: state.modelSurfaceAngleToleranceDeg,
+                plane_tolerance_mm: state.modelSurfacePlaneToleranceMm,
+              }
+            : {};
         const response: ModelSurfaceSelectResponse = await apiSelectModelSurface(
           modelFileId,
           {
@@ -2996,9 +3110,16 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
                 z: state.modelSurfaceModelRotation.z_deg,
               },
             },
+            ...customTolerancePayload,
           },
         );
-        if (_get().modelSurfaceModelFileId !== modelFileId) {
+        const latest = _get();
+        if (
+          modelSurfaceModelGeneration !== modelGen ||
+          modelSurfaceToleranceGeneration !== tolGen ||
+          modelSurfaceSelectionGeneration !== selectionGen ||
+          latest.modelSurfaceModelFileId !== modelFileId
+        ) {
           return;
         }
         set((currentState) => ({
@@ -3012,7 +3133,13 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           ...buildPreviewSessionResetState(currentState),
         }));
       } catch (err) {
-        if (_get().modelSurfaceModelFileId !== modelFileId) {
+        const latest = _get();
+        if (
+          modelSurfaceModelGeneration !== modelGen ||
+          modelSurfaceToleranceGeneration !== tolGen ||
+          modelSurfaceSelectionGeneration !== selectionGen ||
+          latest.modelSurfaceModelFileId !== modelFileId
+        ) {
           return;
         }
         const message = visibleConverterError(err, tRuntime("model_surface_select_failed"));
@@ -3057,6 +3184,104 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         ...buildPreviewSessionResetState(state),
       }));
     }),
+
+    setModelSurfaceTolerances: documentCommand(async (updates: {
+      angleToleranceDeg?: number;
+      planeToleranceMm?: number;
+    }) => {
+      const current = _get();
+      const nextAngle = Math.round(
+        clampValue(
+          updates.angleToleranceDeg ?? current.modelSurfaceAngleToleranceDeg,
+          0.5,
+          35,
+        ) * 10000,
+      ) / 10000;
+      const nextPlane = Math.round(
+        clampValue(
+          updates.planeToleranceMm ?? current.modelSurfacePlaneToleranceMm,
+          0.02,
+          5,
+        ) * 10000,
+      ) / 10000;
+
+      const modelFileId = current.modelSurfaceModelFileId;
+      if (!current.modelSurfaceRecomputingCandidates) {
+        modelSurfaceCommittedAngleToleranceDeg = current.modelSurfaceAngleToleranceDeg;
+        modelSurfaceCommittedPlaneToleranceMm = current.modelSurfacePlaneToleranceMm;
+      }
+      const modelGen = modelSurfaceModelGeneration;
+      modelSurfaceToleranceGeneration += 1;
+      modelSurfaceSelectionGeneration += 1;
+      const tolGen = modelSurfaceToleranceGeneration;
+
+      set((prev) => ({
+        modelSurfaceAngleToleranceDeg: nextAngle,
+        modelSurfacePlaneToleranceMm: nextPlane,
+        modelSurfaceSelecting: false,
+        modelSurfaceRecomputingCandidates: Boolean(modelFileId),
+        modelSurfaceError: null,
+        ...(modelSurfaceOwnedGlobalError !== null &&
+        prev.error === modelSurfaceOwnedGlobalError
+          ? { error: null, errorMeta: null }
+          : {}),
+      }));
+      if (modelSurfaceOwnedGlobalError !== null && _get().error === null) {
+        modelSurfaceOwnedGlobalError = null;
+      }
+      if (!modelFileId) {
+        modelSurfaceCommittedAngleToleranceDeg = nextAngle;
+        modelSurfaceCommittedPlaneToleranceMm = nextPlane;
+        return;
+      }
+      try {
+        const response = await apiRecomputeModelSurfaceCandidates(modelFileId, {
+          angle_tolerance_deg: nextAngle,
+          plane_tolerance_mm: nextPlane,
+        });
+        const latest = _get();
+        if (
+          modelSurfaceModelGeneration !== modelGen ||
+          modelSurfaceToleranceGeneration !== tolGen ||
+          latest.modelSurfaceModelFileId !== modelFileId
+        ) {
+          return;
+        }
+        modelSurfaceCommittedAngleToleranceDeg = nextAngle;
+        modelSurfaceCommittedPlaneToleranceMm = nextPlane;
+        const shouldClearOwnedError =
+          modelSurfaceOwnedGlobalError !== null &&
+          latest.error === modelSurfaceOwnedGlobalError;
+        if (shouldClearOwnedError) {
+          modelSurfaceOwnedGlobalError = null;
+        }
+        set({
+          modelSurfaceCandidates: response.surface_candidates ?? [],
+          modelSurfaceRecomputingCandidates: false,
+          modelSurfaceError: null,
+          ...(shouldClearOwnedError ? { error: null, errorMeta: null } : {}),
+        });
+      } catch (err) {
+        const latest = _get();
+        if (
+          modelSurfaceModelGeneration !== modelGen ||
+          modelSurfaceToleranceGeneration !== tolGen ||
+          latest.modelSurfaceModelFileId !== modelFileId
+        ) {
+          return;
+        }
+        const message = visibleConverterError(err, tRuntime("model_surface_select_failed"));
+        modelSurfaceOwnedGlobalError = message;
+        set({
+          modelSurfaceAngleToleranceDeg: modelSurfaceCommittedAngleToleranceDeg,
+          modelSurfacePlaneToleranceMm: modelSurfaceCommittedPlaneToleranceMm,
+          modelSurfaceRecomputingCandidates: false,
+          modelSurfaceError: message,
+          error: message,
+          errorMeta: extractApiErrorMeta(err),
+        });
+      }
+    }, { blocked: () => Promise.resolve() }),
 
     // --- 基础参数 ---
     setLutName: documentCommand((name: string) => {
@@ -4155,6 +4380,8 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         threemfDiskPath: null,
         downloadUrl: null,
       })),
+    setOutlineThroughBacking: documentCommand((enabled: boolean) =>
+      set({ outline_through_backing: enabled, threemfDiskPath: null, downloadUrl: null })),
     setOutlineWidth: documentCommand((width: number) =>
       set({ outline_width: clampValue(width, 0.5, 10.0) })),
 
@@ -4240,7 +4467,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
     }),
     setCoatingHeightMm: documentCommand((height: number) => {
       invalidateGeneratedArtifacts({ preservePreviews: true });
-      set({ coating_height_mm: clampValue(height, 0.04, 0.12),
+      set({ coating_height_mm: normalizeCoatingHeightMm(height),
         threemfDiskPath: null, downloadUrl: null });
     }),
 
@@ -7301,7 +7528,22 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           });
           return;
         }
-        const previewParams = buildPreviewParams(state, useSettingsStore.getState(), sourceParams, previewReplacementRegions);
+        const previewSettings = useSettingsStore.getState();
+        const previewParams = state.workshopForm
+          ? await buildPreviewParamsWithWorkshopForm(
+              state,
+              previewSettings,
+              sourceParams,
+              previewReplacementRegions,
+              signal,
+              () => _get(),
+            )
+          : buildPreviewParams(
+              state,
+              previewSettings,
+              sourceParams,
+              previewReplacementRegions,
+            );
         _logPreviewTimer("request sent");
         _previewClientLog("preview: request sent", {
           source_kind: sourceParams.source_kind,
@@ -7732,9 +7974,15 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
       const valid = files.filter((f) => isValidImageType(f.type, f.name));
       if (valid.length === 0) return;
       restoreConversionDefaultsForNewSource();
+      _cancelPreviewWork();
+      invalidateGeneratedArtifacts();
       set((state) => ({
         batchFiles: [...state.batchFiles, ...valid],
         workshopSource: null,
+        workshopForm: null,
+        hasManualPreview: false,
+        previewAutoRefreshPending: false,
+        previewRequestRevision: state.previewRequestRevision + 1,
       }));
     }),
 
@@ -7742,6 +7990,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
       const state = _get();
       const remaining = state.batchFiles.filter((_, i) => i !== index);
       _cancelPreviewWork();
+      invalidateGeneratedArtifacts();
       const nextPreviewRevision = state.previewRequestRevision + 1;
 
       if (remaining.length === 1) {
@@ -7756,6 +8005,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
             imagePreviewUrl: null,
             aspectRatio: null,
             workshopSource: null,
+  workshopForm: null,
             batchMode: false,
             hasManualPreview: false,
             previewAutoRefreshPending: false,
@@ -7801,6 +8051,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
             imagePreviewUrl: previewUrl,
             aspectRatio: null,
             workshopSource: null,
+  workshopForm: null,
             batchMode: false,
             hasManualPreview: false,
             previewAutoRefreshPending: false,
@@ -7818,22 +8069,17 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           imagePreviewUrl: null,
           aspectRatio: null,
           workshopSource: null,
-          previewImageUrl: null,
+          workshopForm: null,
           originalPreviewUrl: null,
-          previewBaseImageUrl: null,
           sessionId: null,
-          previewGlbUrl: null,
           isLoading: false,
           previewPerformanceTiming: null,
-          generatePerformanceTiming: null,
-          batchPreviewItems: [],
           ...EMPTY_LUT_MATCH_STATE,
           selectedColor: null,
           selectedColors: new Set<string>(),
           regionData: null,
           selectedRegions: [],
           batchMode: false,
-          batchResult: null,
           hasManualPreview: false,
           previewAutoRefreshPending: false,
           previewRequestRevision: nextPreviewRevision,
@@ -7843,7 +8089,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         set({
           batchFiles: remaining,
           workshopSource: null,
-          batchResult: null,
+          workshopForm: null,
           hasManualPreview: false,
           previewAutoRefreshPending: false,
           previewRequestRevision: nextPreviewRevision,
@@ -7854,22 +8100,15 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
     clearBatchFiles: documentCommand(() => {
       const state = _get();
       _cancelPreviewWork();
+      invalidateGeneratedArtifacts();
       set({
         batchFiles: [],
         workshopSource: null,
-        batchResult: null,
+        workshopForm: null,
         ...EMPTY_LUT_MATCH_STATE,
         puzzleEnabled: false,
-        threemfDiskPath: null,
-        downloadUrl: null,
-        batchPreviewItems: [],
-        modelUrl: null,
-        previewGlbUrl: null,
         previewPerformanceTiming: null,
-        generatePerformanceTiming: null,
         previewWarnings: [],
-        largeFormatWarnings: [],
-        largeFormatFailedTiles: [],
         hasManualPreview: false,
         previewAutoRefreshPending: false,
         previewRequestRevision: state.previewRequestRevision + 1,
@@ -7886,6 +8125,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
 
       const state = _get();
       _cancelPreviewWork();
+      invalidateGeneratedArtifacts();
       const inBatchMode = state.batchFiles.length > 0;
       const selectedFiles = [
         ...state.batchFiles,
@@ -7903,9 +8143,9 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         set({
           batchFiles: [...state.batchFiles, ...validFiles],
           workshopSource: null,
+  workshopForm: null,
           modeling_mode: compatibleModelingMode,
           batchMode: true,
-          batchResult: null,
           hasManualPreview: false,
           previewAutoRefreshPending: false,
           previewRequestRevision: state.previewRequestRevision + 1,
@@ -7930,6 +8170,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
             imagePreviewUrl: null,
             aspectRatio: null,
             workshopSource: null,
+  workshopForm: null,
             previewImageUrl: null,
             previewBaseImageUrl: null,
             sessionId: null,
@@ -7941,6 +8182,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
             batchPreviewItems: [],
             threemfDiskPath: null,
             downloadUrl: null,
+            generateWarnings: [],
             previewWarnings: [],
             largeFormatWarnings: [],
             largeFormatFailedTiles: [],
@@ -7968,6 +8210,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
             imagePreviewUrl: null,
             aspectRatio: null,
             workshopSource: null,
+  workshopForm: null,
             previewImageUrl: null,
             previewBaseImageUrl: null,
             sessionId: null,
@@ -7979,6 +8222,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
             batchPreviewItems: [],
             threemfDiskPath: null,
             downloadUrl: null,
+            generateWarnings: [],
             previewWarnings: [],
             largeFormatWarnings: [],
             largeFormatFailedTiles: [],
@@ -8036,6 +8280,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           imagePreviewUrl: previewUrl,
           aspectRatio: null,
           workshopSource: null,
+  workshopForm: null,
           previewImageUrl: null,
           previewBaseImageUrl: null,
           sessionId: null,
@@ -8047,6 +8292,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           batchPreviewItems: [],
           threemfDiskPath: null,
           downloadUrl: null,
+          generateWarnings: [],
           previewWarnings: [],
           largeFormatWarnings: [],
           largeFormatFailedTiles: [],
@@ -8085,6 +8331,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         imagePreviewUrl: null,
         aspectRatio: null,
         workshopSource: null,
+  workshopForm: null,
         previewImageUrl: null,
         previewBaseImageUrl: null,
         sessionId: null,
@@ -8096,6 +8343,7 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
         batchPreviewItems: [],
         threemfDiskPath: null,
         downloadUrl: null,
+        generateWarnings: [],
         previewWarnings: [],
         largeFormatWarnings: [],
         largeFormatFailedTiles: [],
@@ -8218,6 +8466,15 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
       if (state.largeFormatEnabled && state.modelSurfaceEnabled) {
         set({ error: CONVERTER_ERROR_KEYS.largeFormatModelSurfaceConflict });
         return null;
+      }
+
+      // P1-10: Block missing Workshop creative-form plugin BEFORE firing any preview request.
+      if (state.workshopForm) {
+        const formGuard = evaluateWorkshopFormExportGuard(state.workshopForm);
+        if (!formGuard.allowed) {
+          set({ error: formGuard.message });
+          return null;
+        }
       }
 
       // 步骤 1：如果没有 sessionId，先执行预览
@@ -8513,7 +8770,7 @@ export const converterDocumentHistory = installConverterDocumentHistory(useConve
     isLoading: false, isGenerating: false, isCropping: false, batchLoading: false, batchResult: null, batchPreviewItems: [],
     cropModalOpen: false, historyBusy: false, replacePreviewLoading: false,
     contentCommitStatus: "idle", contentCommitOperationId: null, pendingSelectionMutations: [], pendingReplacement: null,
-    modelSurfaceLoading: false, modelSurfaceSelecting: false, modelSurfaceError: null,
+    modelSurfaceLoading: false, modelSurfaceSelecting: false, modelSurfaceRecomputingCandidates: false, modelSurfaceError: null,
     nativeMaterialSelection: null, nativeMaterialSelectionLoading: false, nativeMaterialSelectionAction: null, nativeMaterialSelectionError: null,
     materialSuggestions: null, materialSuggestionsLoading: false, materialSuggestionsTargetHex: null, materialSuggestionsError: null,
     gradientGroupsLoading: false, gradientGroupsError: null, layerImagesLoading: false,
@@ -8638,6 +8895,8 @@ useConverterStore.subscribe(
     });
   },
 );
+
+registerConverterArtifactSourceReader(() => useConverterStore.getState().generatedArtifactSource);
 
 registerPreviewArtifactInvalidator(() => {
   if (useConverterStore.getState().projectSettings) return;

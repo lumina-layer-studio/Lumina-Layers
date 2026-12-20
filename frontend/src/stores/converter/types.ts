@@ -47,6 +47,7 @@ import type {
 } from "../../api/types";
 import { type ImageRotationDegrees } from "../../utils/imageRotation";
 import type { WorkshopRecipeSource } from "../../workshop/types";
+import type { WorkshopFormSelection } from "../../workshop/v3/workflowTypes";
 
 // ========== Selection Mode Types ==========
 
@@ -162,6 +163,7 @@ export interface ConverterDocumentState {
   nativeFilamentProfileScope: NativeFilamentProfileScope | null;
   imageFile: File | null;
   workshopSource: WorkshopRecipeSource | null;
+  workshopForm: WorkshopFormSelection | null;
   modelSurfaceEnabled: boolean;
   modelSurfaceFile: File | null;
   modelSurfaceSelection: Record<string, unknown> | null;
@@ -225,6 +227,7 @@ export interface ConverterDocumentState {
   heightmap_max_height: number;
   enable_outline: boolean;
   outline_width: number;
+  outline_through_backing: boolean;
   enable_cloisonne: boolean;
   cloisonne_wire_source: CloisonneWireSource;
   cloisonne_fill_mode: CloisonneFillMode;
@@ -272,6 +275,8 @@ export interface ConverterSourceRuntimeState {
   modelSurfaceSelectionId: string | null;
   modelSurfaceFootprint: Record<string, unknown> | null;
   modelSurfaceCandidates: ModelSurfaceCandidate[];
+  modelSurfaceAngleToleranceDeg: number;
+  modelSurfacePlaneToleranceMm: number;
   selectedLutInfo: LutInfoResponse | null;
   heightmapThumbnailUrl: string | null;
   heightmapUploadSessionId: string | null;
@@ -309,6 +314,7 @@ export interface ConverterRuntimeState {
   // 模型覆面
   modelSurfaceLoading: boolean;
   modelSurfaceSelecting: boolean;
+  modelSurfaceRecomputingCandidates: boolean;
   modelSurfaceError: string | null;
   modelSurfaceWarnings: string[];
 
@@ -494,10 +500,21 @@ export interface ConverterRuntimeState {
   originalPreviewUrl: string | null;
   previewBaseImageUrl: string | null;
 
-  // 切片集成：3MF 路径
+  // 切片集成：3MF 路径与产物冻结来源
   threemfDiskPath: string | null;
   downloadUrl: string | null;
   downloadFormat: GeneratedArtifactFormat | null;
+  generatedArtifactSource: {
+    artifactSource: string;
+    title?: string;
+    mode?: string;
+    workId?: string;
+    taskId?: string;
+    projectId?: string;
+    revisionId?: string;
+    baseRevisionId?: string;
+    dirtyDraft?: boolean;
+  } | null;
 
   // 分层预览
   layerImages: { layer_index: number; name: string; url: string }[];
@@ -568,6 +585,10 @@ export interface ConverterActions {
   uploadModelSurfaceFile: (file: File) => Promise<void>;
   clearModelSurface: () => void;
   selectModelSurfaceFace: (faceIndex: number, candidateId?: string) => Promise<void>;
+  setModelSurfaceTolerances: (updates: {
+    angleToleranceDeg?: number;
+    planeToleranceMm?: number;
+  }) => Promise<void>;
   updateModelSurfacePlacement: (updates: Partial<ModelSurfacePlacement>) => void;
   updateModelSurfaceModelRotation: (updates: Partial<ModelSurfaceModelRotation>) => void;
   fitModelSurfaceArtwork: () => void;
@@ -631,6 +652,7 @@ export interface ConverterActions {
   setColorHeightMap: (map: Record<string, number>) => void;
   setHeightmapMaxHeight: (height: number) => void;
   setEnableOutline: (enabled: boolean) => void;
+  setOutlineThroughBacking: (enabled: boolean) => void;
   setOutlineWidth: (width: number) => void;
   setEnableCloisonne: (enabled: boolean) => void;
   setCloisonneWireSource: (source: CloisonneWireSource) => void;

@@ -1,12 +1,39 @@
+import errno
+import logging
 import os
+import stat
 import threading
 import time
 import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Iterator, Optional, Tuple
 
-from api.file_paths import physical_file_key
+from api.file_paths import compute_fd_sha256, compute_file_sha256, physical_file_key
 from config import MATERIALS_DIR, TEMP_DIR
+from core.library.paths import is_protected_library_path
+
+_log = logging.getLogger(__name__)
+_TRASH_DIR_LOCK = threading.Lock()
+
+
+class FileIdentityMismatchError(FileNotFoundError):
+    """Raised when a registered file path was replaced or modified in place."""
+
+
+class SourceFileUnreadableError(PermissionError):
+    """Raised when a registered source file cannot be opened due to permissions."""
+
+
+@dataclass(frozen=True)
+class BoundReadLease:
+    """Verified read-lease handle bound to the opened file descriptor, physical key, and content digest."""
+
+    path: str
+    physical_key: str
+    fd: int | None = None
+    content_sha256: str | None = None
 
 
 def _write_all(fd: int, data: bytes) -> None:
@@ -55,10 +82,15 @@ class FileRegistry:
         key = self._path_key(path)
         with self._path_lock(key), self._lock:
             self._require_current_file(path, key)
+            try:
+                content_sha256: str | None = compute_file_sha256(path, expected_key=key)
+            except FileNotFoundError:
+                content_sha256 = None
             self._path_references[key] = self._path_references.get(key, 0) + 1
             self._registry[file_id] = {
                 "path": path,
                 "_path_key": key,
+                "content_sha256": content_sha256,
                 "filename": filename,
                 "session_id": session_id,
                 "created_at": now,
@@ -207,13 +239,15 @@ class FileRegistry:
             }
 
     def cleanup_expired(self) -> int:
-        """删除所有已过期条目及磁盘文件，返回清理数量。"""
+        """删除所有已过期条目及磁盘文件，返回清理数量（保留状态未知的 slicer_working_copy）。"""
         now = time.time()
         with self._lock:
             expired_ids = [
                 fid
                 for fid, entry in self._registry.items()
-                if entry.get("expires_at") is not None and now >= entry["expires_at"]
+                if entry.get("purpose") != "slicer_working_copy"
+                and entry.get("expires_at") is not None
+                and now >= entry["expires_at"]
             ]
         return self._cleanup_entries(expired_ids, expired_only=True)
 
@@ -247,10 +281,27 @@ class FileRegistry:
         """
         return self._cleanup_entries([file_id], expire_failed_session_bound=True)
 
-    def clear_all(self) -> int:
-        """清除所有注册文件并删除磁盘文件，返回清理数量。"""
+    def clear_all(self, *, include_slicer_working_copies: bool = False) -> int:
+        """清除所有注册文件并删除磁盘文件，返回清理数量。
+
+        默认保留状态未知的 ``slicer_working_copy`` 待显式整理（不按 TTL 静默清除）。
+        """
         with self._lock:
-            file_ids = list(self._registry.keys())
+            file_ids = [
+                fid
+                for fid, entry in self._registry.items()
+                if include_slicer_working_copies or entry.get("purpose") != "slicer_working_copy"
+            ]
+        return self._cleanup_entries(file_ids)
+
+    def cleanup_slicer_working_copies(self) -> int:
+        """显式整理无活租约的切片器工作副本（仅由用户或归档维护显式触发）。"""
+        with self._lock:
+            file_ids = [
+                fid
+                for fid, entry in self._registry.items()
+                if entry.get("purpose") == "slicer_working_copy"
+            ]
         return self._cleanup_entries(file_ids)
 
     _path_key = staticmethod(physical_file_key)
@@ -275,11 +326,188 @@ class FileRegistry:
         for path in sorted(paths, key=lambda name: not os.path.islink(name)):
             if not self._should_delete_path(path):
                 continue
-            if os.path.exists(path) and self._path_key(path) != key:
-                continue  # A different file has since taken this name.
-            if not self._delete_path(path):
+            if not self._delete_path_with_key(path, key):
                 return False
         return True
+
+    def _delete_path_with_key(self, path: str, expected_key: str) -> bool:
+        """Atomically stage-rename inside the parent dir_fd, verify inode identity, and unlink.
+
+        P0-3: Never call ``os.remove(name)`` directly after ``stat(name)`` because a
+        concurrent writer can swap ``name`` to a replacement file B in between.
+        Instead, atomically rename ``name`` to a private same-directory trash name,
+        verify ``(st_dev, st_ino)`` on the private name, unlink ONLY if it matches
+        ``expected_key``, and otherwise restore B without overwriting any newer entry.
+        """
+        if not os.path.lexists(path):
+            return True
+        if "_delete_path" in self.__dict__ or type(self)._delete_path is not FileRegistry._delete_path:
+            if os.path.exists(path) and self._path_key(path) != expected_key:
+                return True
+            return self._delete_path(path)
+        supported = getattr(os, "supports_dir_fd", set())
+        if (
+            os.name != "nt"
+            and hasattr(os, "O_DIRECTORY")
+            and os.open in supported
+            and os.stat in supported
+            and os.rename in supported
+            and os.unlink in supported
+        ):
+            parent = os.path.dirname(os.path.abspath(path))
+            name = os.path.basename(os.path.abspath(path))
+            if not name or name in {".", ".."}:
+                return False
+            dir_flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
+            try:
+                dir_fd = os.open(parent, dir_flags)
+            except FileNotFoundError:
+                return True
+            except OSError:
+                return not os.path.lexists(path)
+            try:
+                parent_st = os.fstat(dir_fd)
+                try:
+                    st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    return True
+                if expected_key.startswith("inode:") and not stat.S_ISLNK(st.st_mode):
+                    if f"inode:{st.st_dev}:{st.st_ino}" != expected_key:
+                        return True  # A different file has already taken this name.
+
+                # P0-3: Isolate pending unlinks inside a same-volume 0700 private trash subdirectory
+                # bound by trash_fd (O_DIRECTORY | O_NOFOLLOW + uid/device/0700 verification).
+                # Security contract & POSIX single-UID boundary:
+                # - Protects against concurrent parent-directory writers (renaming/replacing files in
+                #   the shared parent dir, pre-placing a same-named file in the parent dir, or planting
+                #   a symlink at `.lumina-registry-trash`) and isolates cross-OS-user writers via 0700.
+                # - POSIX provides no atomic `unlink-if-inode-matches` syscall; therefore, a malicious
+                #   or out-of-protocol process running under the SAME OS UID with direct write access
+                #   inside the private 0700 trash directory lies outside the single-UID OS boundary
+                #   (same boundary as managed object commit and slicer handoff).
+                trash_dir_name = ".lumina-registry-trash"
+                with _TRASH_DIR_LOCK:
+                    for _attempt in range(2):
+                        trash_fd: int | None = None
+                        try:
+                            try:
+                                os.mkdir(trash_dir_name, 0o700, dir_fd=dir_fd)
+                            except FileExistsError:
+                                pass
+                            trash_fd = os.open(
+                                trash_dir_name,
+                                os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0),
+                                dir_fd=dir_fd,
+                            )
+                            trash_dir_st = os.fstat(trash_fd)
+                            if (
+                                not stat.S_ISDIR(trash_dir_st.st_mode)
+                                or trash_dir_st.st_dev != parent_st.st_dev
+                                or (hasattr(os, "geteuid") and trash_dir_st.st_uid != os.geteuid())
+                            ):
+                                raise OSError("Private trash directory failed ownership/device verification")
+                            if stat.S_IMODE(trash_dir_st.st_mode) != 0o700:
+                                if hasattr(os, "fchmod"):
+                                    os.fchmod(trash_fd, 0o700)
+                                    trash_dir_st = os.fstat(trash_fd)
+                                if stat.S_IMODE(trash_dir_st.st_mode) != 0o700:
+                                    raise OSError("Private trash directory does not have exclusive 0700 permissions")
+                        except OSError as exc:
+                            if trash_fd is not None:
+                                os.close(trash_fd)
+                                trash_fd = None
+                            _log.warning(
+                                "Same-volume 0700 private trash directory unavailable under %s (%s); "
+                                "preserving %s for housekeeping instead of blind unlink",
+                                parent,
+                                exc,
+                                path,
+                            )
+                            return False
+
+                        retry_trash_dir = False
+                        try:
+                            trash_name = f".lumina-unlink-{uuid.uuid4().hex}"
+                            try:
+                                os.rename(name, trash_name, src_dir_fd=dir_fd, dst_dir_fd=trash_fd)
+                            except FileNotFoundError:
+                                try:
+                                    if os.fstat(trash_fd).st_nlink == 0 and _attempt == 0:
+                                        retry_trash_dir = True
+                                        continue
+                                except OSError:
+                                    pass
+                                return True
+                            except (PermissionError, OSError):
+                                return not os.path.lexists(path)
+
+                            try:
+                                trash_st = os.stat(trash_name, dir_fd=trash_fd, follow_symlinks=False)
+                            except FileNotFoundError:
+                                return True
+
+                            matches_expected = False
+                            if expected_key.startswith("inode:"):
+                                if stat.S_ISLNK(trash_st.st_mode):
+                                    trash_full = os.path.join(parent, trash_dir_name, trash_name)
+                                    matches_expected = (not os.path.exists(trash_full)) or self._path_key(trash_full) == expected_key
+                                else:
+                                    matches_expected = f"inode:{trash_st.st_dev}:{trash_st.st_ino}" == expected_key
+                            else:
+                                trash_full = os.path.join(parent, trash_dir_name, trash_name)
+                                matches_expected = (not os.path.exists(trash_full)) or self._path_key(trash_full) == expected_key
+
+                            if matches_expected:
+                                try:
+                                    os.remove(trash_name, dir_fd=trash_fd)
+                                    return True
+                                except FileNotFoundError:
+                                    return True
+                                except (PermissionError, OSError):
+                                    if os.link in supported:
+                                        try:
+                                            os.link(trash_name, name, src_dir_fd=trash_fd, dst_dir_fd=dir_fd)
+                                            os.unlink(trash_name, dir_fd=trash_fd)
+                                        except OSError:
+                                            pass
+                                    return False
+
+                            # Mismatch: a concurrent replacement file B occupied `name` right before rename!
+                            # NEVER unlink B; attempt non-overwriting atomic restore via link+unlink.
+                            restored = False
+                            if os.link in supported:
+                                try:
+                                    os.link(trash_name, name, src_dir_fd=trash_fd, dst_dir_fd=dir_fd)
+                                    try:
+                                        os.unlink(trash_name, dir_fd=trash_fd)
+                                    except OSError:
+                                        pass
+                                    restored = True
+                                except FileExistsError:
+                                    restored = False
+                                except OSError:
+                                    restored = False
+                            if not restored:
+                                _log.warning(
+                                    "Preserved concurrent replacement file at private trash %s (original %s occupied)",
+                                    os.path.join(parent, trash_dir_name, trash_name),
+                                    path,
+                                )
+                            return True
+                        finally:
+                            os.close(trash_fd)
+                            if not retry_trash_dir and os.rmdir in supported:
+                                try:
+                                    os.rmdir(trash_dir_name, dir_fd=dir_fd)
+                                except OSError:
+                                    pass
+                    return False
+            finally:
+                os.close(dir_fd)
+
+        if os.path.exists(path) and self._path_key(path) != expected_key:
+            return True
+        return self._delete_path(path)
 
     def _path_lock(self, key: str) -> threading.Lock:
         return self._path_locks[hash(key) % len(self._path_locks)]
@@ -290,9 +518,164 @@ class FileRegistry:
         if self._path_references[key] == 0:
             del self._path_references[key]
 
+    def try_delete_unreferenced(self, path: str) -> bool:
+        """Delete *path* only when it is not protected and has no active lease or reference."""
+        if not self._should_delete_path(path):
+            return False
+        key = self._path_key(path)
+        with self._path_lock(key):
+            with self._lock:
+                if key in self._path_references:
+                    self._pending_unlinks.setdefault(key, set()).add(path)
+                    return False
+            if os.path.exists(path) and self._path_key(path) != key:
+                return False
+            return self._delete_path_with_key(path, key)
+
     def referenced_paths(self, candidates: set[str]) -> set[str]:
         with self._lock:
             return {path for path in candidates if self._path_key(path) in self._path_references}
+
+    @contextmanager
+    def read_lease(
+        self,
+        path: str,
+        *,
+        file_id: str | None = None,
+        expected_key: str | None = None,
+        expected_sha256: str | None = None,
+    ) -> Iterator[BoundReadLease]:
+        """Hold a transient read lease on *path* so concurrent cleanups defer unlinking.
+
+        When *file_id*, *expected_key*, or *expected_sha256* is supplied, binds the lease
+        to the originally registered physical identity, content digest, and an opened
+        read-only file descriptor so a same-name replacement, in-place overwrite, or
+        concurrent cleanup cannot silently swap the payload.
+        """
+        effective_sha256 = expected_sha256
+        if file_id is not None:
+            with self._lock:
+                entry = self._registry.get(file_id)
+                if entry is None:
+                    raise FileNotFoundError(f"Registered file {file_id} is no longer available")
+                registered_key = entry["_path_key"]
+                registered_sha256 = entry.get("content_sha256")
+            if expected_key is not None and registered_key != expected_key:
+                raise FileIdentityMismatchError(
+                    f"Registered file {file_id} physical identity mismatch"
+                )
+            if (
+                expected_sha256 is not None
+                and registered_sha256 is not None
+                and registered_sha256 != expected_sha256
+            ):
+                raise FileIdentityMismatchError(
+                    f"Registered file {file_id} content digest mismatch"
+                )
+            key = registered_key
+            effective_sha256 = registered_sha256 or expected_sha256
+            if not isinstance(effective_sha256, str) or not effective_sha256.strip():
+                raise FileIdentityMismatchError(
+                    f"Registered file {file_id} is missing a verified content digest; regenerate and retry"
+                )
+        elif expected_key is not None:
+            key = expected_key
+        else:
+            key = self._path_key(path)
+
+        bound_fd: int | None = None
+        with self._path_lock(key), self._lock:
+            if file_id is not None:
+                current = self._registry.get(file_id)
+                if current is None:
+                    raise FileNotFoundError(f"Registered file {file_id} was removed before read lease")
+                if current.get("_path_key") != key:
+                    raise FileIdentityMismatchError(
+                        f"Registered file {file_id} changed identity before read lease"
+                    )
+                current_sha256 = current.get("content_sha256")
+                if effective_sha256 is not None and current_sha256 is not None and current_sha256 != effective_sha256:
+                    raise FileIdentityMismatchError(
+                        f"Registered file {file_id} changed digest before read lease"
+                    )
+                if effective_sha256 is None:
+                    effective_sha256 = current_sha256
+                if not isinstance(effective_sha256, str) or not effective_sha256.strip():
+                    raise FileIdentityMismatchError(
+                        f"Registered file {file_id} is missing a verified content digest; regenerate and retry"
+                    )
+            open_flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+            try:
+                bound_fd = os.open(path, open_flags)
+            except FileNotFoundError:
+                raise
+            except OSError as exc:
+                if isinstance(exc, PermissionError) or exc.errno in (errno.EACCES, errno.EPERM):
+                    if key.startswith("inode:") and self._path_key(path) != key:
+                        raise FileIdentityMismatchError(
+                            f"Source file at {path} was replaced by an unreadable file"
+                        ) from exc
+                    raise SourceFileUnreadableError(
+                        f"Source file at {path} is not readable"
+                    ) from exc
+                raise
+            try:
+                st = os.fstat(bound_fd)
+                if not stat.S_ISREG(st.st_mode):
+                    raise FileIdentityMismatchError(f"Source path {path} is not a regular file")
+                if key.startswith("inode:") and f"inode:{st.st_dev}:{st.st_ino}" != key:
+                    raise FileIdentityMismatchError(
+                        f"Source file at {path} was replaced before read lease"
+                    )
+                self._require_current_file(path, key)
+                if effective_sha256 is not None:
+                    try:
+                        actual_sha256 = compute_fd_sha256(bound_fd)
+                    except ValueError as exc:
+                        raise FileIdentityMismatchError(
+                            f"Source file at {path} changed while verifying digest"
+                        ) from exc
+                    if actual_sha256 != effective_sha256:
+                        raise FileIdentityMismatchError(
+                            f"Source file at {path} was modified in place before read lease"
+                        )
+                    post_st = os.fstat(bound_fd)
+                    if key.startswith("inode:") and f"inode:{post_st.st_dev}:{post_st.st_ino}" != key:
+                        raise FileIdentityMismatchError(
+                            f"Source file at {path} physical identity changed after digest check"
+                        )
+            except BaseException:
+                try:
+                    os.close(bound_fd)
+                except OSError:
+                    pass
+                bound_fd = None
+                raise
+            self._path_references[key] = self._path_references.get(key, 0) + 1
+        try:
+            yield BoundReadLease(
+                path=path,
+                physical_key=key,
+                fd=bound_fd,
+                content_sha256=effective_sha256,
+            )
+        finally:
+            if bound_fd is not None:
+                try:
+                    os.close(bound_fd)
+                except OSError:
+                    pass
+            pending_to_unlink: set[str] | None = None
+            with self._path_lock(key):
+                with self._lock:
+                    count = self._path_references.get(key, 0)
+                    if count <= 1:
+                        self._path_references.pop(key, None)
+                        pending_to_unlink = self._pending_unlinks.pop(key, None)
+                    else:
+                        self._path_references[key] = count - 1
+                if pending_to_unlink:
+                    self._unlink_registered_names(pending_to_unlink, key)
 
     def _cleanup_entries(
         self, file_ids: list[str], expire_failed_session_bound: bool = False, expired_only: bool = False,
@@ -328,6 +711,8 @@ class FileRegistry:
 
     def _should_delete_path(self, path: str) -> bool:
         try:
+            if is_protected_library_path(path):
+                return False
             # Unlink removes the directory entry itself, including when it is a symlink.
             name = Path(path).absolute()
             entry = name.parent.resolve() / name.name

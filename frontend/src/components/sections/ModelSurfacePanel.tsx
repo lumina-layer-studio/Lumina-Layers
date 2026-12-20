@@ -9,13 +9,26 @@
  * 基础设置中的背衬填充密度滑条与结构模式选择器随之隐藏。
  */
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { isValidImageType, useConverterStore } from "../../stores/converter";
 import Checkbox from "../ui/Checkbox";
-import { StatusBanner } from "../ui/panelPrimitives";
+import DisclosureSummary from "../ui/DisclosureSummary";
+import Slider from "../ui/Slider";
+import { StatusBanner, wellClass } from "../ui/panelPrimitives";
 import { useI18n } from "../../i18n/context";
 import { isSupportedModelSurfaceFile } from "../../hooks/useConverterDropRouting";
+
+const MODEL_SURFACE_WARNING_I18N: Record<
+  string,
+  | "model_surface_warning_dimensions_look_like_inches"
+  | "model_surface_warning_dimensions_look_too_large_for_mm"
+> = {
+  model_dimensions_look_like_inches:
+    "model_surface_warning_dimensions_look_like_inches",
+  model_dimensions_look_too_large_for_mm:
+    "model_surface_warning_dimensions_look_too_large_for_mm",
+};
 
 export default function ModelSurfacePanel() {
   const { t } = useI18n();
@@ -32,11 +45,15 @@ export default function ModelSurfacePanel() {
     modelSurfaceFootprint,
     modelSurfaceLoading,
     modelSurfaceSelecting,
+    modelSurfaceRecomputingCandidates,
     modelSurfaceError,
     modelSurfaceWarnings,
+    modelSurfaceAngleToleranceDeg,
+    modelSurfacePlaneToleranceMm,
     setModelSurfaceEnabled,
     uploadModelSurfaceFile,
     clearModelSurface,
+    setModelSurfaceTolerances,
     handleFilesSelect,
   } = useConverterStore(useShallow((s) => ({
     modelSurfaceEnabled: s.modelSurfaceEnabled,
@@ -48,13 +65,88 @@ export default function ModelSurfacePanel() {
     modelSurfaceFootprint: s.modelSurfaceFootprint,
     modelSurfaceLoading: s.modelSurfaceLoading,
     modelSurfaceSelecting: s.modelSurfaceSelecting,
+    modelSurfaceRecomputingCandidates: s.modelSurfaceRecomputingCandidates,
     modelSurfaceError: s.modelSurfaceError,
     modelSurfaceWarnings: s.modelSurfaceWarnings,
+    modelSurfaceAngleToleranceDeg: s.modelSurfaceAngleToleranceDeg,
+    modelSurfacePlaneToleranceMm: s.modelSurfacePlaneToleranceMm,
     setModelSurfaceEnabled: s.setModelSurfaceEnabled,
     uploadModelSurfaceFile: s.uploadModelSurfaceFile,
     clearModelSurface: s.clearModelSurface,
+    setModelSurfaceTolerances: s.setModelSurfaceTolerances,
     handleFilesSelect: s.handleFilesSelect,
   })));
+
+  const [draftAngleDeg, setDraftAngleDeg] = useState(modelSurfaceAngleToleranceDeg);
+  const [draftPlaneMm, setDraftPlaneMm] = useState(modelSurfacePlaneToleranceMm);
+  const toleranceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingToleranceRef = useRef<{
+    modelFileId: string | null;
+    angleToleranceDeg?: number;
+    planeToleranceMm?: number;
+  } | null>(null);
+  const activeModelFileIdRef = useRef<string | null>(modelSurfaceModelFileId);
+  activeModelFileIdRef.current = modelSurfaceModelFileId;
+
+  useEffect(() => {
+    setDraftAngleDeg(modelSurfaceAngleToleranceDeg);
+  }, [modelSurfaceAngleToleranceDeg]);
+
+  useEffect(() => {
+    setDraftPlaneMm(modelSurfacePlaneToleranceMm);
+  }, [modelSurfacePlaneToleranceMm]);
+
+  // Cancel any pending debounced tolerance commit whenever the active model changes or unmounts.
+  useEffect(() => {
+    if (toleranceTimerRef.current !== null) {
+      clearTimeout(toleranceTimerRef.current);
+      toleranceTimerRef.current = null;
+    }
+    pendingToleranceRef.current = null;
+    return () => {
+      if (toleranceTimerRef.current !== null) {
+        clearTimeout(toleranceTimerRef.current);
+        toleranceTimerRef.current = null;
+      }
+      pendingToleranceRef.current = null;
+    };
+  }, [modelSurfaceModelFileId]);
+
+  const scheduleToleranceUpdate = useCallback(
+    (updates: { angleToleranceDeg?: number; planeToleranceMm?: number }) => {
+      const targetModelId = activeModelFileIdRef.current;
+      const previous =
+        pendingToleranceRef.current &&
+        pendingToleranceRef.current.modelFileId === targetModelId
+          ? pendingToleranceRef.current
+          : { modelFileId: targetModelId };
+      pendingToleranceRef.current = {
+        ...previous,
+        ...updates,
+        modelFileId: targetModelId,
+      };
+      if (toleranceTimerRef.current !== null) {
+        clearTimeout(toleranceTimerRef.current);
+      }
+      toleranceTimerRef.current = setTimeout(() => {
+        toleranceTimerRef.current = null;
+        const pending = pendingToleranceRef.current;
+        pendingToleranceRef.current = null;
+        if (!pending || pending.modelFileId !== activeModelFileIdRef.current) {
+          return;
+        }
+        void setModelSurfaceTolerances({
+          ...(pending.angleToleranceDeg !== undefined
+            ? { angleToleranceDeg: pending.angleToleranceDeg }
+            : {}),
+          ...(pending.planeToleranceMm !== undefined
+            ? { planeToleranceMm: pending.planeToleranceMm }
+            : {}),
+        });
+      }, 150);
+    },
+    [setModelSurfaceTolerances],
+  );
 
   const extentsLabel = useMemo(() => {
     const extents = modelSurfaceSummary?.extents_mm;
@@ -243,11 +335,86 @@ export default function ModelSurfacePanel() {
           {modelSurfaceError && (
             <StatusBanner tone="error">{modelSurfaceError}</StatusBanner>
           )}
-          {modelSurfaceWarnings.map((warning) => (
-            <StatusBanner key={warning} tone="warning">
-              {warning}
+          {modelSurfaceWarnings.map((warning) => {
+            const key = MODEL_SURFACE_WARNING_I18N[warning];
+            return (
+              <StatusBanner key={warning} tone="warning">
+                {key ? t(key) : warning}
+              </StatusBanner>
+            );
+          })}
+
+          {modelSurfaceFile && modelSurfaceModelFileId && (
+            <details className={`${wellClass} px-3 py-2 text-xs`}>
+              <DisclosureSummary className="font-medium text-[var(--text-primary)]">
+                <span>{t("model_surface_tolerance_section")}</span>
+              </DisclosureSummary>
+              <div className="mt-2.5 flex flex-col gap-2.5">
+                <Slider
+                  label={t("model_surface_angle_tolerance")}
+                  tooltip={t("model_surface_angle_tolerance_hint")}
+                  value={draftAngleDeg}
+                  min={0.5}
+                  max={35}
+                  step={0.5}
+                  unit="°"
+                  displayDecimals={1}
+                  data-testid="model-surface-angle-tolerance-slider"
+                  onChange={(next) => {
+                    setDraftAngleDeg(next);
+                    scheduleToleranceUpdate({ angleToleranceDeg: next });
+                  }}
+                />
+                <Slider
+                  label={t("model_surface_plane_tolerance")}
+                  tooltip={t("model_surface_plane_tolerance_hint")}
+                  value={draftPlaneMm}
+                  min={0.02}
+                  max={5}
+                  step={0.02}
+                  unit={t("common_unit_mm_symbol")}
+                  displayDecimals={2}
+                  data-testid="model-surface-plane-tolerance-slider"
+                  onChange={(next) => {
+                    setDraftPlaneMm(next);
+                    scheduleToleranceUpdate({ planeToleranceMm: next });
+                  }}
+                />
+                {modelSurfaceRecomputingCandidates && (
+                  <p role="status" className="text-[11px] text-[var(--text-muted)]">
+                    {t("model_surface_recomputing_candidates")}
+                  </p>
+                )}
+                {(draftAngleDeg !== 5 || draftPlaneMm !== 0.25) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (toleranceTimerRef.current !== null) {
+                        clearTimeout(toleranceTimerRef.current);
+                        toleranceTimerRef.current = null;
+                      }
+                      pendingToleranceRef.current = null;
+                      setDraftAngleDeg(5);
+                      setDraftPlaneMm(0.25);
+                      void setModelSurfaceTolerances({
+                        angleToleranceDeg: 5,
+                        planeToleranceMm: 0.25,
+                      });
+                    }}
+                    className="action-control self-start rounded-lg border px-2.5 py-1 text-[11px] font-medium"
+                  >
+                    {t("model_surface_tolerance_reset")}
+                  </button>
+                )}
+              </div>
+            </details>
+          )}
+
+          {modelSurfaceSummary?.cleanup && (
+            <StatusBanner tone="info">
+              {t("model_surface_cleanup_repaired")}
             </StatusBanner>
-          ))}
+          )}
 
           {modelSurfaceFile && modelSurfaceModelFileId && (
             <StatusBanner tone="info">

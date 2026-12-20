@@ -17,6 +17,7 @@ from config import MODELS_DIR, get_printer_profile
 from core.errors import CoreError, is_allocation_error
 from core.naming import generate_model_filename, model_storage_filename
 from core.print_layers import resolve_export_plan
+from core.pipeline.workshop_form_assembly import assemble_workshop_form_scene
 from utils.slicer_3mf_writer import (
     export_scene_with_slicer_metadata as export_scene_with_bambu_metadata,
 )
@@ -91,11 +92,22 @@ def run(ctx: dict) -> dict:
     """
     scene = ctx["scene"]
     plan = resolve_export_plan(ctx)
+    valid_slot_names = list(ctx["valid_slot_names"])
+    slot_names = list(ctx.get("slot_names", valid_slot_names))
+    preview_colors = ctx["preview_colors"]
+    if ctx.get("workshop_form_plan") is not None:
+        _printer_profile = get_printer_profile(ctx.get("printer_id", "bambu-h2d"))
+        assemble_workshop_form_scene(
+            scene,
+            ctx,
+            valid_slot_names=slot_names,
+            export_slot_names=valid_slot_names,
+            preview_colors=preview_colors,
+            bed_bounds_mm=(float(_printer_profile.bed_width), float(_printer_profile.bed_depth)),
+        )
+        ctx["valid_slot_names"] = valid_slot_names
     if ctx.get("add_loop"):
         validate_keychain_export(scene, separate_backing=plan.split_backing)
-    valid_slot_names = ctx["valid_slot_names"]
-    slot_names = ctx.get("slot_names", valid_slot_names)
-    preview_colors = ctx["preview_colors"]
     color_mode = ctx["color_mode"]
     image_path = ctx["image_path"]
     modeling_mode = ctx["modeling_mode"]
@@ -209,6 +221,29 @@ def run(ctx: dict) -> dict:
             },
         )
 
+        from core.material_lut_synthesis import refresh_material_export_identities_for_export
+        from core.pipeline._input_validation_common import is_lumina_materials_metadata_eligible
+
+        _lumina_metadata_eligible = is_lumina_materials_metadata_eligible(
+            ctx,
+            plan=plan,
+            piece_path=piece_path,
+        )
+        _lumina_metadata_kwargs = {}
+        if ctx.get("material_export_identities"):
+            if _lumina_metadata_eligible:
+                _lumina_metadata_kwargs["material_export_identities"] = (
+                    refresh_material_export_identities_for_export(
+                        ctx["material_export_identities"],
+                        materials_dir=ctx.get("materials_dir"),
+                    )
+                )
+                _lumina_metadata_kwargs["embed_lumina_materials_metadata"] = True
+                _lumina_metadata_kwargs["lumina_materials_dir"] = ctx.get("materials_dir")
+                _lumina_metadata_kwargs["lumina_materials_live_verify"] = True
+            else:
+                _lumina_metadata_kwargs["embed_lumina_materials_metadata"] = False
+
         exported_path = export_scene_with_bambu_metadata(
             scene=scene,
             output_path=out_path,
@@ -219,6 +254,7 @@ def run(ctx: dict) -> dict:
             backing_output="separate_project" if plan.split_backing else "same_project",
             external_spool_material=ctx.get("external_spool_material"),
             native_filament_profiles=ctx.get("native_filament_profiles"),
+            **_lumina_metadata_kwargs,
             settings=print_settings,
             color_mode=color_mode,
             printer_id=ctx.get("printer_id", "bambu-h2d"),

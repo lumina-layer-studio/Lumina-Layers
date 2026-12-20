@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { flushDocumentGesture } from "../stores/converter/documentGestures";
 import { useConverterStore, converterDocumentHistory } from "../stores/converter";
 import { useProjectSessionStore, type ProjectSavePoint } from "../stores/projectSessionStore";
+import { registerProjectUiProvenanceReader } from "../stores/generatedArtifactInvalidation";
 import { useWidgetStore } from "../stores/widgetStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { captureProjectSettings } from "../stores/converter/project";
@@ -15,6 +16,7 @@ import { createProjectRevision, createProjectSnapshot, forkProjectSnapshot, newP
 import { createOpenRequestCoordinator } from "./openRequestCoordinator";
 import { listRecoverySnapshots, removeRecoverySnapshot, saveRecoverySnapshot, type RecoveryRecord } from "./recoveryStore";
 import type { ProjectSnapshot } from "./types";
+import type { NativeImageImportPayload } from "./launcherBridge";
 import { suggestedProjectName } from "./recentProjects";
 import { attachProjectThumbnail } from "./thumbnail";
 import { createRecoveryScheduler, isRecoveryRetryable } from "./recoveryScheduler";
@@ -31,8 +33,12 @@ export function activeWorkflow(): string {
 }
 export const useProjectUi = create<{
   centerOpen: boolean; name: string; entry: ProjectFileEntry | null; entries: ProjectFileEntry[]; recoveries: RecoveryRecord[];
-  notice: string | null; recoveryError: string | null; limited: string[]; draftId: string;
-}>(() => ({ centerOpen: false, name: "Untitled", entry: null, entries: [], recoveries: [], notice: null, recoveryError: null, limited: [], draftId: newProjectIdentity() }));
+  notice: string | null; recoveryError: string | null; limited: string[]; draftId: string; activeWorkId: string | null;
+}>(() => ({ centerOpen: false, name: "Untitled", entry: null, entries: [], recoveries: [], notice: null, recoveryError: null, limited: [], draftId: newProjectIdentity(), activeWorkId: null }));
+registerProjectUiProvenanceReader(() => {
+  const ui = useProjectUi.getState();
+  return { activeWorkId: ui.activeWorkId, name: ui.name };
+});
 const touched = new Set<string>();
 const coordinator = createOpenRequestCoordinator();
 let suppressed = false;
@@ -145,17 +151,44 @@ export async function saveCurrentProject(saveAs = false): Promise<boolean> {
   recovery.request();
   const result = await run("saving", async () => {
     if (activeWorkflow() === "converter") suggestCurrentProjectName();
-    const destination = await prepareProjectSave(useProjectUi.getState().entry, saveAs, useProjectUi.getState().name);
+    const initialSession = useProjectSessionStore.getState();
+    const initialUi = useProjectUi.getState();
+    const lockedActiveProjectId = initialSession.activeProjectId;
+    const lockedProjectId = initialSession.activeProjectId ?? initialUi.draftId;
+    const lockedRuntimeEpoch = initialSession.runtimeEpoch;
+    const lockedEntry = initialUi.entry;
+    const lockedName = initialUi.name;
+    const isOwnershipIntact = () => {
+      const currentSession = useProjectSessionStore.getState();
+      const currentUi = useProjectUi.getState();
+      const currentProjectId = currentSession.activeProjectId ?? currentUi.draftId;
+      return (
+        currentSession.runtimeEpoch === lockedRuntimeEpoch
+        && currentSession.activeProjectId === lockedActiveProjectId
+        && currentProjectId === lockedProjectId
+        && currentUi.entry === lockedEntry
+      );
+    };
+
+    const destination = await prepareProjectSave(lockedEntry, saveAs, lockedName);
     if (destination === null) return false;
+    if (!isOwnershipIntact()) return false;
+
     const captured = await captureCurrentProject();
-    const originalId = useProjectSessionStore.getState().activeProjectId;
-    const snapshot = saveAs ? forkProjectSnapshot(captured.snapshot, useProjectUi.getState().name) : captured.snapshot;
+    if (!isOwnershipIntact()) return false;
+
+    const snapshot = saveAs ? forkProjectSnapshot(captured.snapshot, lockedName) : captured.snapshot;
+    if (!saveAs && snapshot.project.projectId !== lockedProjectId) return false;
+
     converterDocumentHistory.checkpoint();
-    const result = await saveProjectFile(snapshot, useProjectUi.getState().entry, saveAs, destination);
+    if (!isOwnershipIntact()) return false;
+
+    const result = await saveProjectFile(snapshot, lockedEntry, saveAs, destination, useProjectUi.getState().activeWorkId);
     if (!result) return false;
     let committed = false;
     if (result.persisted) {
-      if (saveAs) committed = useProjectSessionStore.getState().commitSavedFork(snapshot, captured.sequence, originalId, captured.savePoint);
+      if (!isOwnershipIntact()) return false;
+      if (saveAs) committed = useProjectSessionStore.getState().commitSavedFork(snapshot, captured.sequence, lockedActiveProjectId, captured.savePoint);
       else committed = useProjectSessionStore.getState().commitSavedSnapshot(snapshot, captured.sequence, captured.savePoint);
     }
     const clean = committed && !useProjectSessionStore.getState().dirty;
@@ -181,8 +214,9 @@ async function restoreProjectSnapshot(snapshot: ProjectSnapshot, options: {
   dirty?: boolean;
   entry?: ProjectFileEntry | null;
   limited?: string[];
+  activeWorkId?: string | null;
 } = {}): Promise<void> {
-  const { dirty = false, entry = null, limited = [] } = options;
+  const { dirty = false, entry = null, limited = [], activeWorkId = null } = options;
   const epoch = useProjectSessionStore.getState().beginRuntimeEpoch();
   suppressed = true;
   try {
@@ -195,7 +229,7 @@ async function restoreProjectSnapshot(snapshot: ProjectSnapshot, options: {
     });
     establishDocumentBaseline();
     touched.clear();
-    useProjectUi.setState({ name: snapshot.manifest.name, entry, draftId: snapshot.project.projectId, limited, centerOpen: false });
+    useProjectUi.setState({ name: snapshot.manifest.name, entry, draftId: snapshot.project.projectId, activeWorkId, limited, centerOpen: false });
     const preferred = snapshot.documents[snapshot.project.entryDocumentId];
     const document = limited.includes(preferred?.kind)
       ? Object.values(snapshot.documents).find(doc => !limited.includes(doc.kind)) : preferred;
@@ -210,7 +244,11 @@ export async function openProjectFile(opened: OpenedProjectFile, allowLimited = 
     const snapshot = await parseProject(opened.bytes);
     const unknown = (await projectAdapterRegistry.unavailable(snapshot)).map((doc) => doc.kind);
     if (unknown.length && !allowLimited) throw new Error(`Unsupported project workspaces: ${unknown.join(", ")}`);
-    await restoreProjectSnapshot(snapshot, { entry: opened.entry, limited: unknown });
+    await restoreProjectSnapshot(snapshot, {
+      entry: opened.entry,
+      limited: unknown,
+      activeWorkId: opened.workId ?? null,
+    });
     try {
       const entry = await rememberProject(snapshot, opened, unknown.length ? "limited" : "opened");
       useProjectUi.setState({ entry });
@@ -231,8 +269,259 @@ export function newProject(kind: string, name: string) {
     useProjectSessionStore.getState().reset();
     establishDocumentBaseline();
     touched.clear(); touched.add(kind);
-    useProjectUi.setState({ name: name.trim() || "Untitled", draftId: newProjectIdentity(), entry: null, limited: [], centerOpen: false });
+    useProjectUi.setState({ name: name.trim() || "Untitled", draftId: newProjectIdentity(), activeWorkId: null, entry: null, limited: [], centerOpen: false });
     useWidgetStore.getState().setActiveTab(PROJECT_TABS[kind] ?? "converter");
+  } finally { suppressed = false; }
+}
+async function validateAndDecodeImageImport(
+  file: File,
+  payload: NativeImageImportPayload,
+): Promise<void> {
+  const bytes = payload.bytes;
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength < 12) {
+    throw new Error("Image file is empty or truncated");
+  }
+  const fmt = payload.format.toLowerCase();
+  if (fmt === "svg") {
+    const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+    if (typeof DOMParser !== "undefined") {
+      const doc = new DOMParser().parseFromString(text, "image/svg+xml");
+      const rootTag = doc.documentElement?.localName?.toLowerCase();
+      if (doc.querySelector("parsererror") || rootTag !== "svg") {
+        throw new Error("Invalid or malformed SVG document");
+      }
+    } else if (!/<svg(?=[\s/>])/i.test(text)) {
+      throw new Error("Invalid SVG document");
+    }
+    return;
+  }
+
+  if (fmt === "png") {
+    // Valid PNG requires 8-byte signature + at least 25-byte IHDR chunk (length+type+13-byte data+crc)
+    if (
+      bytes.byteLength < 33 ||
+      bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47 ||
+      bytes[4] !== 0x0d || bytes[5] !== 0x0a || bytes[6] !== 0x1a || bytes[7] !== 0x0a ||
+      bytes[12] !== 0x49 || bytes[13] !== 0x48 || bytes[14] !== 0x44 || bytes[15] !== 0x52
+    ) {
+      throw new Error("Corrupted or truncated PNG image");
+    }
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const width = view.getUint32(16, false);
+    const height = view.getUint32(20, false);
+    if (width === 0 || height === 0) {
+      throw new Error("PNG image has invalid zero dimensions");
+    }
+  } else if (fmt === "jpeg" || fmt === "jpg") {
+    if (bytes.byteLength < 16 || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) {
+      throw new Error("Corrupted or truncated JPEG image");
+    }
+  } else if (fmt === "webp") {
+    if (
+      bytes.byteLength < 20 ||
+      bytes[0] !== 0x52 || bytes[1] !== 0x49 || bytes[2] !== 0x46 || bytes[3] !== 0x46 ||
+      bytes[8] !== 0x57 || bytes[9] !== 0x45 || bytes[10] !== 0x42 || bytes[11] !== 0x50
+    ) {
+      throw new Error("Corrupted or truncated WebP image");
+    }
+  } else {
+    throw new Error(`Unsupported image format: ${payload.format}`);
+  }
+
+  if (typeof createImageBitmap === "function") {
+    const bitmap = await createImageBitmap(file);
+    try {
+      if (!bitmap.width || !bitmap.height) {
+        throw new Error("Decoded image has zero dimensions");
+      }
+    } finally {
+      bitmap.close?.();
+    }
+  }
+}
+
+export async function openDraftFromImage(payload: NativeImageImportPayload): Promise<{ workId: string }> {
+  return run("opening", async () => {
+    if (!coordinator.claim(payload.requestId)) {
+      throw new Error(`Duplicate image import request ${payload.requestId} already claimed`);
+    }
+    for (const adapter of projectAdapterRegistry.all()) adapter.assertReadyToReplace?.();
+
+    // P1-5: Decode & verify image BEFORE resetting workspace so bad images never wipe current canvas!
+    const bytesCopy = new Uint8Array(payload.bytes.byteLength);
+    bytesCopy.set(payload.bytes);
+    const file = new File([bytesCopy], payload.filename, { type: payload.mimeType });
+    await validateAndDecodeImageImport(file, payload);
+
+    const baseName = payload.filename.replace(/\.[^.]+$/, "").trim() || "Untitled";
+    const prevUiState = useProjectUi.getState();
+    const prevUiSnapshot = {
+      name: prevUiState.name,
+      draftId: prevUiState.draftId,
+      activeWorkId: prevUiState.activeWorkId,
+      entry: prevUiState.entry,
+      limited: prevUiState.limited,
+      centerOpen: prevUiState.centerOpen,
+    };
+    const prevTab = useWidgetStore.getState().activeTab;
+    const prevTouched = new Set(touched);
+    const prevSessionState = { ...useProjectSessionStore.getState() };
+    // P1-5: Snapshot full converter canvas & closure history state before touching anything.
+    // Delay clearing history/session until setImageFile succeeds so any failure leaves
+    // past/future undo stack, dirty flag, revisionId, and canvas 100% intact.
+    const prevConverterState = { ...useConverterStore.getState() };
+    const prevHistorySnapshot = converterDocumentHistory.captureSnapshot();
+
+    suppressed = true;
+    try {
+      const adapters = projectAdapterRegistry.all();
+      const converterAdapter = adapters.find((adapter) => adapter.kind === "converter");
+      const otherAdapters = adapters.filter((adapter) => adapter.kind !== "converter");
+      converterDocumentHistory.replaceRuntime(() => {
+        converterAdapter?.reset?.();
+        const converter = useConverterStore.getState();
+        converter.setImageFile(file);
+        if (typeof converter.setEnableCloisonne === "function") {
+          converter.setEnableCloisonne(payload.mode === "cloisonne");
+        }
+      });
+      // Defer destructive reset of other workspaces until converter image load succeeds,
+      // so a failed setImageFile leaves vectorize/other workspace state completely intact.
+      for (const adapter of otherAdapters) adapter.reset?.();
+      useProjectSessionStore.getState().reset();
+      establishDocumentBaseline();
+      touched.clear();
+      touched.add("converter");
+      useProjectUi.setState({
+        name: baseName,
+        draftId: newProjectIdentity(),
+        activeWorkId: payload.workId,
+        entry: null,
+        limited: [],
+        centerOpen: false,
+      });
+      useWidgetStore.getState().setActiveTab("converter");
+    } catch (error) {
+      // P1-5: Complete rollback of canvas, mode switches, real undo/redo closure stack,
+      // full session state (including unsaved drafts with snapshot === null), and UI!
+      converterDocumentHistory.replaceRuntime(() => {
+        const currentConverter = useConverterStore.getState();
+        if (typeof currentConverter.commitProjectRestore === "function") {
+          currentConverter.commitProjectRestore(prevConverterState);
+        } else {
+          useConverterStore.setState(prevConverterState);
+        }
+      });
+      converterDocumentHistory.restoreSnapshot(prevHistorySnapshot);
+      useProjectSessionStore.setState(prevSessionState);
+      touched.clear();
+      for (const item of prevTouched) touched.add(item);
+      useProjectUi.setState(prevUiSnapshot);
+      useWidgetStore.getState().setActiveTab(prevTab);
+      throw error;
+    } finally {
+      suppressed = false;
+    }
+    markProjectChanged("converter");
+    return { workId: payload.workId };
+  });
+}
+/** Activate an independent forked flat-copy project, unbinding any original file handle. */
+export function activateForkedProjectCopy(forkedSnapshot: ProjectSnapshot): boolean {
+  const status = useProjectSessionStore.getState().status;
+  if (operation || status === "saving" || status === "opening" || status === "recovering") {
+    return false;
+  }
+  for (const adapter of projectAdapterRegistry.all()) adapter.assertReadyToReplace?.();
+  suppressed = true;
+  try {
+    useProjectSessionStore.getState().activate(forkedSnapshot, {
+      savedRevisionId: null,
+      dirty: true,
+    });
+    useConverterStore.setState({
+      workshopForm: null,
+      sessionId: null,
+      modelUrl: null,
+      previewGlbUrl: null,
+      downloadUrl: null,
+      threemfDiskPath: null,
+    });
+    converterDocumentHistory.reset();
+    establishDocumentBaseline();
+    touched.clear();
+    touched.add("converter");
+    useProjectUi.setState({
+      name: forkedSnapshot.manifest.name,
+      entry: null,
+      draftId: forkedSnapshot.project.projectId,
+      activeWorkId: null,
+      limited: [],
+      centerOpen: false,
+    });
+    useWidgetStore.getState().setActiveTab("converter");
+    return true;
+  } finally { suppressed = false; }
+}
+/** Reopen a previously preserved original project, restoring its workflow state, save point, and file binding. */
+export function reopenPreservedProject(
+  projectId: string,
+  options?: { confirmDiscard?: () => boolean },
+): ProjectSnapshot | null {
+  const sessionState = useProjectSessionStore.getState();
+  const status = sessionState.status;
+  if (operation || status === "saving" || status === "opening" || status === "recovering") {
+    return null;
+  }
+  if (sessionState.dirty && options?.confirmDiscard && !options.confirmDiscard()) {
+    return null;
+  }
+  for (const adapter of projectAdapterRegistry.all()) adapter.assertReadyToReplace?.();
+  suppressed = true;
+  try {
+    // Snapshot the current active (flat copy) project before switching so dirty edits remain recoverable.
+    if (sessionState.snapshot && sessionState.activeProjectId && sessionState.activeProjectId !== projectId) {
+      const liveConverter = useConverterStore.getState();
+      const preservedFlatConverter: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(liveConverter)) {
+        if (typeof v !== "function") preservedFlatConverter[k] = v;
+      }
+      const liveUi = useProjectUi.getState();
+      const preservedFlatUi = {
+        entry: liveUi.entry,
+        name: liveUi.name,
+        draftId: liveUi.draftId,
+        activeWorkId: liveUi.activeWorkId,
+        limited: [...liveUi.limited],
+      };
+      const currentId = sessionState.activeProjectId;
+      useProjectSessionStore.setState((s) => ({
+        preservedSnapshots: {
+          ...s.preservedSnapshots,
+          [currentId]: structuredClone(sessionState.snapshot!),
+        },
+        preservedMeta: {
+          ...s.preservedMeta,
+          [currentId]: {
+            dirty: s.dirty,
+            savedRevisionId: s.savedRevisionId,
+            documentVersions: { ...s.documentVersions },
+            savedDocumentVersions: s.savedDocumentVersions ? { ...s.savedDocumentVersions } : null,
+            restoreWorkflow: () => {
+              useConverterStore.setState(preservedFlatConverter as Partial<typeof liveConverter>);
+              useProjectUi.setState(preservedFlatUi);
+            },
+          },
+        },
+      }));
+    }
+    const restored = useProjectSessionStore.getState().reopenPreservedProject(projectId);
+    if (restored) {
+      converterDocumentHistory.reset();
+      touched.clear();
+      useWidgetStore.getState().setActiveTab("converter");
+    }
+    return restored;
   } finally { suppressed = false; }
 }
 export async function recoverProject(record: RecoveryRecord) {

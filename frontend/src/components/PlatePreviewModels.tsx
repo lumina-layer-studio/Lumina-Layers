@@ -21,6 +21,7 @@ import {
 import type { ObjectDocument, PlatePlan } from "../plate/types";
 import { getProjectWorkspace } from "../plate/workspace";
 import { useConverterStore } from "../stores/converter";
+import { extendOutlineThroughBacking } from "../stores/converter/sources";
 import { computeScaleFactor } from "../utils/scaleUtils";
 import { createPreviewSpace } from "../utils/previewSpace";
 import { resolveLargeFormatTotalHeightMm } from "../utils/largeFormatTileLayout";
@@ -368,6 +369,7 @@ const PlateObject3DItem = memo(function PlateObject3DItem({
   const livePreviewBaseImageUrl = useConverterStore((s) => (isSelected ? s.previewBaseImageUrl : null));
   const liveStructureMode = useConverterStore((s) => (isSelected ? s.structure_mode : "Double-sided"));
   const liveEnableOutline = useConverterStore((s) => (isSelected ? s.enable_outline : false));
+  const liveOutlineThroughBacking = useConverterStore((s) => isSelected && extendOutlineThroughBacking(s));
   const liveOutlineWidth = useConverterStore((s) => (isSelected ? s.outline_width : 2.0));
   const liveEnableCloisonne = useConverterStore((s) => (isSelected ? s.enable_cloisonne : false));
   const liveWireWidthMm = useConverterStore((s) => (isSelected ? s.wire_width_mm : 0.4));
@@ -757,6 +759,7 @@ const PlateObject3DItem = memo(function PlateObject3DItem({
               structureMode={structureMode}
               enableOutline={enableOutline}
               outlineWidth={outlineWidth}
+              outlineThroughBacking={isSelected ? liveOutlineThroughBacking : entry?.outlineThroughBacking === true}
               enableCloisonne={enableCloisonne}
               wireWidthMm={wireWidthMm}
               wireHeightMm={wireHeightMm}

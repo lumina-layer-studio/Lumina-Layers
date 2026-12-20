@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import wraps
 from pathlib import Path
-from typing import Any, Callable, Iterator, ParamSpec, Sequence, TypeVar
+from typing import Any, Callable, Iterator, Mapping, ParamSpec, Sequence, TypeVar
 
 from api.structured_logging import get_logger
 from core.errors import MaterialSyncBusyError
@@ -772,7 +772,10 @@ class PreparedMaterialArchive:
         self, *, materials_dir: str | None = None,
         selected_display: dict[str, Any] | None = None,
         selected_channel: str | None = None,
+        selected_policy: Mapping[str, Any] | None = None,
         preserve_internal_paths: bool = False,
+        verified_public_catalog: bool = False,
+        verified_package_sha256: str | None = None,
     ) -> MaterialArchiveImportResult:
         from core.material_lut_synthesis import load_material_params, validate_stage_a_solver_parameters
         target_root = Path(materials_dir or material_files.MATERIALS_DIR)
@@ -796,6 +799,13 @@ class PreparedMaterialArchive:
                 )
                 package = package_by_directory.get(relative_directory_name)
                 if package is not None:
+                    incoming_policy = (
+                        dict(selected_policy)
+                        if isinstance(selected_policy, Mapping)
+                        else {}
+                    )
+                    if selected_channel and "channel" not in incoming_policy:
+                        incoming_policy["channel"] = selected_channel
                     installed_dir = material_sync._installed_material_bundle_revision_path(
                         target_root=target_root,
                         package=package,
@@ -806,6 +816,19 @@ class PreparedMaterialArchive:
                             material_files._relative_directory_name(target_root, installed_dir),
                         )
                     ):
+                        merged_for_sync = (
+                            material_sync._merge_profile_export_policy_monotonic(
+                                package,
+                                incoming_policy,
+                            )
+                            if incoming_policy
+                            else package
+                        )
+                        material_sync._sync_installed_revision_policy(
+                            target_root=target_root,
+                            package=merged_for_sync,
+                            material_dir=installed_dir,
+                        )
                         continue
                 material_archive_path = staged_material_dir / "material.json"
                 if not material_archive_path.is_file():
@@ -816,6 +839,7 @@ class PreparedMaterialArchive:
                     material_archive_path,
                     "Saved material archive is not valid UTF-8 JSON",
                 )
+                material_package._validate_archive_explicit_ids(archive_payload)
                 stage_a_params_path = material_files._resolve_stage_a_params_path(
                     staged_material_dir,
                     archive_payload,
@@ -851,11 +875,20 @@ class PreparedMaterialArchive:
                 material_access.publish_material(publication_dir, destination_dir)
                 created_material_dirs.append(destination_dir)
                 if package is not None:
-                    if selected_material_id:
-                        if selected_display:
-                            package = {**package, "display": {**filament_display(package.get("display")), **filament_display(selected_display)}}
-                        if selected_channel:
-                            package = {**package, "channel": selected_channel}
+                    if selected_material_id and selected_display:
+                        package = {**package, "display": {**filament_display(package.get("display")), **filament_display(selected_display)}}
+                    incoming_policy = (
+                        dict(selected_policy)
+                        if isinstance(selected_policy, Mapping)
+                        else {}
+                    )
+                    if selected_channel and "channel" not in incoming_policy:
+                        incoming_policy["channel"] = selected_channel
+                    if incoming_policy:
+                        package = material_sync._merge_profile_export_policy_monotonic(
+                            package,
+                            incoming_policy,
+                        )
                     installed_packages.append((package, destination_dir))
                 imported_materials.append(
                     _material_summary_from_saved_archive(
@@ -868,6 +901,8 @@ class PreparedMaterialArchive:
                 target_root=target_root,
                 installed_packages=installed_packages,
                 source="catalog" if selected_material_id else "package",
+                verified_public_catalog=bool(verified_public_catalog),
+                verified_package_sha256=verified_package_sha256,
             )
             material_files._invalidate_material_library_cache(target_root)
         except Exception:
@@ -927,11 +962,13 @@ def prepare_material_archive(
             for raw_package in raw_packages:
                 if not isinstance(raw_package, dict):
                     raise ValueError("Material bundle manifest contains invalid package")
-                raw_material_id = str(raw_package.get("material_id") or "").strip()
-                raw_revision_id = str(raw_package.get("revision_id") or "").strip()
+                raw_material_id = raw_package.get("material_id")
+                raw_revision_id = raw_package.get("revision_id")
                 if selected_material_id:
                     if (
-                        raw_material_id != selected_material_id
+                        not isinstance(raw_material_id, str)
+                        or not isinstance(raw_revision_id, str)
+                        or raw_material_id != selected_material_id
                         or raw_revision_id != selected_revision_id
                     ):
                         continue
@@ -1009,7 +1046,10 @@ def import_saved_stage_a_material_archives(
     selected_revision_id: str | None = None,
     selected_display: dict[str, Any] | None = None,
     selected_channel: str | None = None,
+    selected_policy: Mapping[str, Any] | None = None,
     preserve_internal_paths: bool = False,
+    verified_public_catalog: bool = False,
+    verified_package_sha256: str | None = None,
 ) -> MaterialArchiveImportResult:
     """Import a validated, staged archive into the local library."""
     target_root = Path(materials_dir or material_files.MATERIALS_DIR)
@@ -1020,7 +1060,11 @@ def import_saved_stage_a_material_archives(
     ) as prepared:
         return prepared.install(
             materials_dir=str(target_root), selected_display=selected_display,
-            selected_channel=selected_channel, preserve_internal_paths=preserve_internal_paths,
+            selected_channel=selected_channel,
+            selected_policy=selected_policy,
+            preserve_internal_paths=preserve_internal_paths,
+            verified_public_catalog=verified_public_catalog,
+            verified_package_sha256=verified_package_sha256,
         )
 
 

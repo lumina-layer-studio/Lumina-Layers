@@ -29,22 +29,26 @@ import { computeSnap, computeStackPositions, resolveResponsiveWidgetWidth, resol
 import { WidgetPanel } from './WidgetPanel';
 import { SnapGuides } from './SnapGuides';
 import BasicSettingsWidgetContent from './BasicSettingsWidgetContent';
-import ModelSurfaceSettingsWidgetContent from './ModelSurfaceSettingsWidgetContent';
 import AdvancedSettingsWidgetContent from './AdvancedSettingsWidgetContent';
-import ReliefSettingsWidgetContent from './ReliefSettingsWidgetContent';
-import OutlineSettingsWidgetContent from './OutlineSettingsWidgetContent';
-import CloisonneSettingsWidgetContent from './CloisonneSettingsWidgetContent';
-import CoatingSettingsWidgetContent from './CoatingSettingsWidgetContent';
-import KeychainLoopWidgetContent from './KeychainLoopWidgetContent';
-import FridgeMagnetSettingsWidgetContent from './FridgeMagnetSettingsWidgetContent';
-import PuzzleSettingsWidgetContent from './PuzzleSettingsWidgetContent';
 import ActionBarWidgetContent from './ActionBarWidgetContent';
-import CalibrationWidgetContent from './CalibrationWidgetContent';
-import ExtractorWidgetContent from './ExtractorWidgetContent';
-import LutManagerWidgetContent from './LutManagerWidgetContent';
-import FiveColorWidgetContent from './FiveColorWidgetContent';
-import Color2DOverlay from './Color2DOverlay';
+import { LazyDomainBoundary } from '../LazyDomainBoundary';
 import { ConverterDropIntentBanner, useConverterDropRouting } from '../../hooks/useConverterDropRouting';
+import {
+  LazyCalibrationWidgetContent,
+  LazyCloisonneSettingsWidgetContent,
+  LazyCoatingSettingsWidgetContent,
+  LazyColor2DOverlay,
+  LazyExtractorWidgetContent,
+  LazyFiveColorWidgetContent,
+  LazyFridgeMagnetSettingsWidgetContent,
+  LazyKeychainLoopWidgetContent,
+  LazyLutManagerWidgetContent,
+  LazyModelSurfaceSettingsWidgetContent,
+  LazyOutlineSettingsWidgetContent,
+  LazyPuzzleSettingsWidgetContent,
+  LazyReliefSettingsWidgetContent,
+} from '../lazyDomains';
+import type { DomainId } from '../../domains/loaderRegistry';
 import { useConverterDataInit } from '../../hooks/useConverterDataInit';
 import { useWorkspaceMode } from '../../hooks/useWorkspaceMode';
 import { useI18n } from '../../i18n/context';
@@ -58,20 +62,35 @@ import { useShallow } from 'zustand/react/shallow';
  */
 const WIDGET_CONTENT_MAP: Record<WidgetId, ComponentType> = {
   'basic-settings': BasicSettingsWidgetContent,
-  'model-surface-settings': ModelSurfaceSettingsWidgetContent,
+  'model-surface-settings': LazyModelSurfaceSettingsWidgetContent,
   'advanced-settings': AdvancedSettingsWidgetContent,
-  'relief-settings': ReliefSettingsWidgetContent,
-  'outline-settings': OutlineSettingsWidgetContent,
-  'cloisonne-settings': CloisonneSettingsWidgetContent,
-  'coating-settings': CoatingSettingsWidgetContent,
-  'keychain-loop': KeychainLoopWidgetContent,
-  'fridge-magnet-settings': FridgeMagnetSettingsWidgetContent,
-  'puzzle-settings': PuzzleSettingsWidgetContent,
+  'relief-settings': LazyReliefSettingsWidgetContent,
+  'outline-settings': LazyOutlineSettingsWidgetContent,
+  'cloisonne-settings': LazyCloisonneSettingsWidgetContent,
+  'coating-settings': LazyCoatingSettingsWidgetContent,
+  'keychain-loop': LazyKeychainLoopWidgetContent,
+  'fridge-magnet-settings': LazyFridgeMagnetSettingsWidgetContent,
+  'puzzle-settings': LazyPuzzleSettingsWidgetContent,
   'action-bar': ActionBarWidgetContent,
-  'calibration': CalibrationWidgetContent,
-  'extractor': ExtractorWidgetContent,
-  'lut-manager': LutManagerWidgetContent,
-  'five-color': FiveColorWidgetContent,
+  'calibration': LazyCalibrationWidgetContent,
+  'extractor': LazyExtractorWidgetContent,
+  'lut-manager': LazyLutManagerWidgetContent,
+  'five-color': LazyFiveColorWidgetContent,
+};
+
+const WIDGET_DOMAIN_MAP: Partial<Record<WidgetId, DomainId>> = {
+  'model-surface-settings': 'converterAdvanced',
+  'relief-settings': 'converterAdvanced',
+  'outline-settings': 'converterAdvanced',
+  'cloisonne-settings': 'converterAdvanced',
+  'coating-settings': 'converterAdvanced',
+  'keychain-loop': 'converterAdvanced',
+  'fridge-magnet-settings': 'converterAdvanced',
+  'puzzle-settings': 'converterAdvanced',
+  'calibration': 'calibration',
+  'extractor': 'calibration',
+  'lut-manager': 'lut',
+  'five-color': 'lut',
 };
 
 interface InsertPreviewState {
@@ -97,6 +116,7 @@ export function WidgetWorkspace({ children }: WidgetWorkspaceProps) {
   const activeTab = useWidgetStore((s) => s.activeTab);
   const activeConverterSubTab = useWidgetStore((s) => s.activeConverterSubTab);
   const color2DOverlayOpen = useWidgetStore((s) => s.color2DOverlayOpen);
+  const closeColor2DOverlay = useWidgetStore((s) => s.closeColor2DOverlay);
 
   // Always render converter widgets only; other tabs have their own
   // page-level rendering and do not use the widget dock system.
@@ -589,7 +609,17 @@ export function WidgetWorkspace({ children }: WidgetWorkspaceProps) {
 
           {/* 2D Color Overlay — z-[45], above docks, covers 3D scene */}
           <AnimatePresence>
-            {color2DOverlayOpen && <Color2DOverlay />}
+            {color2DOverlayOpen && (
+              <LazyDomainBoundary
+                domain="converterAdvanced"
+                resetKey="color-2d-overlay"
+                variant="overlay"
+                onDismiss={closeColor2DOverlay}
+                dismissLabel={t("common_close")}
+              >
+                <LazyColor2DOverlay />
+              </LazyDomainBoundary>
+            )}
           </AnimatePresence>
 
           {/* Snap Guides — z-20 */}
@@ -629,7 +659,13 @@ export function WidgetWorkspace({ children }: WidgetWorkspaceProps) {
                     dockOffsetX={0}
                     width={widgetWidth}
                   >
-                    <ContentComponent />
+                    <LazyDomainBoundary
+                      domain={WIDGET_DOMAIN_MAP[config.id]}
+                      resetKey={config.id}
+                      variant="widget"
+                    >
+                      <ContentComponent />
+                    </LazyDomainBoundary>
                   </WidgetPanel>
                 );
               })}
@@ -663,7 +699,13 @@ export function WidgetWorkspace({ children }: WidgetWorkspaceProps) {
                     dockOffsetX={rightDockOffset}
                     width={widgetWidth}
                   >
-                    <ContentComponent />
+                    <LazyDomainBoundary
+                      domain={WIDGET_DOMAIN_MAP[config.id]}
+                      resetKey={config.id}
+                      variant="widget"
+                    >
+                      <ContentComponent />
+                    </LazyDomainBoundary>
                   </WidgetPanel>
                 );
               })}

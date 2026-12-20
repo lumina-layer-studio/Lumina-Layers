@@ -24,6 +24,7 @@ from core.material_color_solver import (
     _compute_material_affines,
     _enumerate_cumulative_affines,
     forward_model,
+    predict_material_recipe_srgb,
     rgb_to_lab,
     solve_image_colors,
     solve_image_colors_optimal,
@@ -327,27 +328,44 @@ class TestOptimalityVsBeamSearch:
             f"Optimal found at least one worse target than beam: worst diff = {worst:.4f}"
         )
 
-    def test_optimal_strictly_better_on_hard_targets(self):
-        """On at least one hard target, optimal should beat beam search.
+    @pytest.mark.parametrize(
+        "recipe_names",
+        [
+            # Black base, three white reflector layers, two translucent tops.
+            ("Black", "Black", "White", "White", "White", "Blue", "Green"),
+            # Single white layer sandwiched between black base and colour tops.
+            ("Black", "Black", "Black", "Black", "White", "Green", "Blue"),
+        ],
+    )
+    def test_optimal_recovers_white_reflector_recipe_that_beam_misses(self, recipe_names):
+        """A colour printed from a white-reflector stack is exactly reachable.
 
-        This targets the leading-white-layer regression the solver was built
-        to fix. We pick a target that requires several white base layers.
+        The target is synthesised with the solver's own forward model, so a
+        zero-ΔE recipe exists. Beam search prunes the white-layer prefix and
+        settles more than 2 ΔE away; the optimal solver must find an exact match.
+        目标色由正向模型从“黑底 + 白色反射层 + 半透明顶色”配方合成，必有 ΔE=0 解；
+        束搜索会剪掉白层前缀，最优求解器必须精确复现。
         """
-        rng = np.random.default_rng(123)
-        # Generate 50 random targets to find a case where beam is suboptimal
-        targets = rng.integers(0, 256, size=(50, 3), dtype=np.uint8)
-        _, _, beam_de = solve_image_colors(
-            targets, MEDIUM_PALETTE, layer_count=7, layer_height_mm=0.08,
+        by_name = {material.name: index for index, material in enumerate(MEDIUM_PALETTE)}
+        recipe = np.asarray([by_name[name] for name in recipe_names], dtype=np.int32)
+        target = predict_material_recipe_srgb(recipe, MEDIUM_PALETTE, 0.08).reshape(1, 3)
+
+        beam_rgb, _, beam_de = solve_image_colors(
+            target, MEDIUM_PALETTE, layer_count=7, layer_height_mm=0.08,
         )
-        _, _, optimal_de = solve_image_colors_optimal(
-            targets, MEDIUM_PALETTE, layer_count=7, layer_height_mm=0.08,
+        optimal_rgb, optimal_recipes, optimal_de = solve_image_colors_optimal(
+            target, MEDIUM_PALETTE, layer_count=7, layer_height_mm=0.08,
         )
-        # Count cases where optimal improved over beam
-        improved_count = int(np.sum(optimal_de < beam_de - 0.01))
-        assert improved_count >= 1, (
-            "Expected optimal to strictly beat beam on at least one target; "
-            f"got zero improvements across 50 random targets (beam mean={beam_de.mean():.3f}, "
-            f"optimal mean={optimal_de.mean():.3f})"
+
+        assert optimal_de[0] == pytest.approx(0.0, abs=1e-9)
+        np.testing.assert_array_equal(optimal_rgb[0], target[0])
+        np.testing.assert_array_equal(
+            predict_material_recipe_srgb(optimal_recipes[0], MEDIUM_PALETTE, 0.08),
+            target[0],
+        )
+        assert beam_de[0] > optimal_de[0] + 2.0, (
+            f"beam search unexpectedly matched the white-reflector target: "
+            f"beam ΔE={beam_de[0]:.3f}, beam RGB={beam_rgb[0].tolist()}"
         )
 
 

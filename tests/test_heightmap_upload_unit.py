@@ -300,8 +300,9 @@ class TestValidHeightmapUpload:
 
         assert response.status_code == 409
         detail = response.json()["detail"]
+        assert detail["code"] == "preview_session_expired"
         assert detail["action"] == "rerun_preview"
-        assert "Re-run preview" in detail["message"]
+        assert detail["recoverable"] is True
         assert str(stale_path) not in str(detail)
         session_data = _test_store.get(session_id)
         assert "heightmap_grayscale" not in session_data
@@ -438,4 +439,8 @@ class TestDependencyOverrideIsolation:
             data={"session_id": session_id},
         )
 
-        assert response.status_code == 200
+        assert response.status_code == 200, response.text
+        # The result landed in this module's store, not the tampered one.
+        assert _test_store.get(session_id)["heightmap_color_height_map"] == (
+            response.json()["color_height_map"]
+        )

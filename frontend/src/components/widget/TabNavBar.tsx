@@ -12,6 +12,7 @@ import type { Ref } from 'react';
 import { useI18n } from '../../i18n/context';
 import type { TabId } from '../../types/widget';
 import { motion } from 'framer-motion';
+import { prefetchTab } from '../lazyDomains';
 import NavTabStrip from './NavTabStrip';
 import {
   NAV_TAB_INDICATOR_CLASS,
@@ -119,23 +120,22 @@ export default function TabNavBar({ activeTab, onTabChange, onIndicatorAnimation
     <NavTabStrip navRef={navRef} tutorialAnchor="primary-tabs" className="desktop-titlebar-controls">
       {PRIMARY_TAB_LIST.map(({ id, titleKey }) => {
         const isActive = id === activePrimaryTab;
+        const targetTab: TabId =
+          id === 'lut-management'
+            ? (isLutSubTab(activeTab) ? activeTab : 'lut-library')
+            : id === 'material-management'
+              ? (isMaterialSubTab(activeTab) ? activeTab : 'material-library')
+              : id;
+        const warmTarget = () => prefetchTab(targetTab);
         return (
           <button
             key={id}
             aria-label={t(titleKey)}
             data-testid={`tab-${id}`}
             data-tutorial={`nav-${id}`}
-            onClick={() => {
-              if (id === 'lut-management') {
-                onTabChange(isLutSubTab(activeTab) ? activeTab : 'lut-library');
-                return;
-              }
-              if (id === 'material-management') {
-                onTabChange(isMaterialSubTab(activeTab) ? activeTab : 'material-library');
-                return;
-              }
-              onTabChange(id);
-            }}
+            onMouseEnter={warmTarget}
+            onFocus={warmTarget}
+            onClick={() => onTabChange(targetTab)}
             className={primaryNavTabClass(isActive, compact)}
             style={{ WebkitTapHighlightColor: 'transparent' }}
           >

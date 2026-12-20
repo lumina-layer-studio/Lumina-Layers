@@ -21,7 +21,8 @@ import zipfile
 from dataclasses import replace
 from pathlib import Path
 
-from hypothesis import given, settings
+import pytest
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -101,7 +102,7 @@ _material_name_strategy = st.text(
 @st.composite
 def _merged_items_strategy(draw: st.DrawFn) -> list[dict]:
     """Generate pure input data; file creation belongs in the test body."""
-    n = draw(st.integers(min_value=2, max_value=5))
+    n = draw(st.integers(min_value=2, max_value=4))
     palette_ids = draw(st.lists(
         st.integers(min_value=0, max_value=16), min_size=1, max_size=8, unique=True,
     ))
@@ -307,7 +308,28 @@ def _parse_merged_3mf(path: Path) -> dict:
 # ---------------------------------------------------------------------------
 
 
-@settings(max_examples=50, deadline=None)
+# One slot shared by both items at different source indices, with a non-ASCII
+# name and negative source offsets: the remap case most likely to regress.
+_SHARED_WHITE = MaterialSlot(slot_id=3, slot_name="白 White", preview_color="#F0F0F0", material_id="pla-white")
+_RED = MaterialSlot(slot_id=0, slot_name="Red_1", preview_color="#c00000", material_id="pla-red")
+_SHARED_SLOT_EXAMPLE = [
+    {
+        "slots": (replace(_SHARED_WHITE, source_slot_index=0), replace(_RED, source_slot_index=1)),
+        "offset_x": -20.0, "offset_y": -5.5, "z_height": 1.0, "tx": 0.0, "ty": 0.0,
+    },
+    {
+        "slots": (replace(_RED, source_slot_index=0), replace(_SHARED_WHITE, source_slot_index=1)),
+        "offset_x": 12.25, "offset_y": 50.0, "z_height": 10.0, "tx": 200.0, "ty": 150.5,
+    },
+]
+
+
+# Each example writes two to four real source 3MFs plus the merge, so a few
+# generated cases and one pinned remap case keep the cost bounded; the fixed
+# structural contracts also run in test_merged_3mf_writer_integration.py.
+@pytest.mark.slow
+@settings(max_examples=10, deadline=None)
+@example(items_data=_SHARED_SLOT_EXAMPLE)
 @given(items_data=_merged_items_strategy())
 def test_merged_3mf_preserves_structure_materials_and_geometry(items_data: list[dict]) -> None:
     """Check all five contracts on each real source and merged package."""

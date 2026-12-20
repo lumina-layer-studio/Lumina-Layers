@@ -3,6 +3,7 @@
  * 配方导出适配器：从 converter store 状态中提取稳定参数。
  */
 
+import { normalizeCoatingHeightMm } from "../constants/coating";
 import { normalizeReliefHeightMap } from "../utils/colorUtils";
 import type {
   ConverterRecipe,
@@ -248,6 +249,7 @@ export function exportConverterRecipe(
     outline: {
       enable_outline: state.enable_outline,
       outline_width: state.outline_width,
+      outline_through_backing: state.outline_through_backing,
     },
     cloisonne: {
       enable_cloisonne: state.enable_cloisonne,
@@ -265,7 +267,7 @@ export function exportConverterRecipe(
     },
     coating: {
       enable_coating: state.enable_coating,
-      coating_height_mm: state.coating_height_mm,
+      coating_height_mm: normalizeCoatingHeightMm(state.coating_height_mm),
     },
     color_ops: {
       replacement_regions: normalizedReplacements,

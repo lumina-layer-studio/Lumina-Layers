@@ -52,7 +52,8 @@ def _calculate_loop_info(
     offset_x: float = 0.0,
     offset_y: float = 0.0,
     position_preset: str = "top-center",
-    backing_mask: np.ndarray | None = None,
+    envelope: np.ndarray | None = None,
+    framed: bool = False,
 ) -> Optional[Dict]:
     """Calculate keychain loop information including position and angle.
     计算钥匙扣挂孔信息，包括位置和旋转角度。
@@ -77,7 +78,8 @@ def _calculate_loop_info(
         offset_y (float): Y offset in mm, default 0. (Y 偏移量，mm，默认 0)
         position_preset (str): Position preset name, default "top-center".
             (位置预设名称，默认 "top-center")
-        backing_mask: Optional physical backing footprint. (可选的实体底板掩码)
+        envelope: Physical footprint including the padded outline.
+        framed: Manual coordinates refer to the original canvas.
 
     Returns:
         Optional[Dict]: Loop info dict with keys attach_x_mm, attach_y_mm,
@@ -88,7 +90,11 @@ def _calculate_loop_info(
     if not np.any(solid_rows):
         return None
 
-    if loop_pos is not None:
+    if loop_pos is not None and framed:
+        # A manual foot is in the original canvas, even when the frame is padded.
+        attach_x_mm = float(loop_pos[0]) * pixel_scale + offset_x
+        attach_y_mm = (target_h - 1 - float(loop_pos[1])) * pixel_scale + offset_y
+    elif loop_pos is not None:
         # Original click-based position logic
         click_x, click_y = loop_pos
         attach_col = int(click_x)
@@ -117,9 +123,10 @@ def _calculate_loop_info(
         attach_x_mm = attach_col * pixel_scale + offset_x
         attach_y_mm = (target_h - 1 - top_row) * pixel_scale + offset_y
     else:
-        footprint_mask = mask_solid if backing_mask is None else mask_solid | backing_mask
+        footprint = mask_solid if envelope is None else envelope
+        pad_mm = (footprint.shape[1] - target_w) * pixel_scale / 2
         attach_x_mm, attach_y_mm = _calculate_loop_position(
-            position_preset, offset_x, offset_y, footprint_mask, target_w, target_h, pixel_scale,
+            position_preset, offset_x - pad_mm, offset_y - pad_mm, footprint, target_w, target_h, pixel_scale,
             LoopProfile(loop_width, loop_length, loop_hole, angle_deg),
         )
 
@@ -237,6 +244,18 @@ def run(ctx: dict) -> dict:
     loop_info = None
     add_loop = ctx.get('add_loop', False)
     if add_loop:
+        envelope = mask_solid
+        if ctx.get("backing_mask") is not None:
+            envelope = envelope | ctx["backing_mask"]
+        if ctx.get("enable_outline") and ctx.get("loop_pos") is None:
+            from core.raster_frame import expanded_mask
+
+            radius = max(1, round(ctx.get("outline_width", 2.) / pixel_scale))
+            body, envelope = expanded_mask(envelope, radius)
+            # S06 reshapes cloisonné artwork for the nozzle. Only ordinary
+            # raster jobs keep the exact same footprint through meshing.
+            if not ctx.get("enable_cloisonne"):
+                ctx["outline_ring"] = envelope & ~body
         loop_info = _calculate_loop_info(
             ctx.get('loop_pos'),
             ctx.get('loop_width', 5.0),
@@ -249,7 +268,8 @@ def run(ctx: dict) -> dict:
             offset_x=ctx.get('loop_offset_x', 0.0),
             offset_y=ctx.get('loop_offset_y', 0.0),
             position_preset=ctx.get('loop_position_preset') or "top-center",
-            backing_mask=ctx.get("backing_mask"),
+            envelope=envelope,
+            framed=bool(ctx.get("enable_outline")),
         )
 
         if loop_info:

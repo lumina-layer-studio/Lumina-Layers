@@ -18,6 +18,7 @@ from core.export_material_selection import resolve_export_material_selection
 from types import SimpleNamespace
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("machine", ["p2s", "x2d"])
 def test_export_with_unrelated_machine_sources_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, machine: str,

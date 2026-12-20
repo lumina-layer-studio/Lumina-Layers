@@ -30,7 +30,7 @@ describe("view navigator across the Html root boundary", () => {
     const previous = useSettingsStore.getState().language;
     useSettingsStore.setState({ language });
     const parent = render(<I18nProvider><ModelViewNavigator
-      display={{ navigator: true, axes: true, labels: true, zoomButton: false, gridLines: false }}
+      display={{ featureEdges: true, navigator: true, axes: true, labels: true, zoomButton: false, gridLines: false }}
       commandedView={null} onView={vi.fn()}
     /></I18nProvider>);
     const host = document.createElement("div");

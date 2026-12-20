@@ -54,6 +54,23 @@ Async tests use `asyncio_mode=auto` from `pytest.ini`. Isolate filesystem/proces
 
 If behavior intentionally changes, update affected callers, regression tests, and current documentation. A separate ADR, governance report, or tracking form is not required.
 
+## Test suite hygiene
+
+`.github/workflows/test-suite.yml` runs every collected test, split into the marker tiers from `pytest.ini`:
+
+- fast: `python -m pytest -n auto -m "not slow and not integration and not release"`. `-n` uses `pytest-xdist` from `requirements-dev.txt`, so write files under `tmp_path`, not shared names.
+- slow: `-m "slow and not integration and not release"`. Use it for exhaustive matrices and single cases over about 10 s. Mark one heavy case with `pytest.param(..., marks=pytest.mark.slow)` rather than shrinking its coverage.
+- integration: needs Postgres (`LUMINA_INTEGRATION_DB_URL`) or an external asset tree, and skips when absent.
+- release: perf timing, run only by `scripts/run_full_tests.py`.
+
+`scripts/repo_architecture_check.py` rejects these in `tests/` (fixtures in `tests/test_repo_architecture_rules.py`):
+
+- `app.dependency_overrides` mutations or `setup_module(...)` calls at import time. Use a fixture that restores the state.
+- Unseeded randomness: legacy `np.random.*` calls, `os.urandom`, and bare `default_rng()` or `random.Random()`.
+- `try: from core|api|utils ... except ImportError: pytest.skip(...)`. A broken application import must fail.
+- `monkeypatch.setattr(..., raising=False)`, except for the attributes in `RAISING_FALSE_ALLOWLIST` that are genuinely absent.
+- `tests/test_*.py` files over 2,500 lines. Older larger files are capped at their baseline size. Split by domain and share fixtures through a `tests/helpers_*.py` module.
+
 ## When a check fails
 
 Re-run the failing command printed by the runner, preferably narrowing it to the failing file or case. Inspect the actual input, error, and environment before changing code.

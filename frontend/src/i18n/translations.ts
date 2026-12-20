@@ -1,11 +1,14 @@
 /**
- * Lumina Studio - Translation Dictionary
- * Migrated from core/i18n.py TEXTS dictionary
- * Contains all zh/en translation key-value pairs
+ * Lumina Studio - Core Translation Dictionary & Domain Registry
+ * Core keys load eagerly with the app shell; domain-exclusive dictionaries
+ * live in `./domains/*.ts` and register on demand when their domain loads.
  */
-import splashTranslations from '../../../electron/splash-text.json';
-import { projectTranslations } from './projects';
-export const translations: Record<string, Record<"zh" | "en", string>> = {
+import splashTranslations from "../../../electron/splash-text.json";
+import { projectTranslations } from "./projects";
+
+export type TranslationEntry = Record<"zh" | "en", string>;
+
+export const translations: Record<string, TranslationEntry> = {
   common_axis_x: { zh: "X", en: "X" },
   common_axis_y: { zh: "Y", en: "Y" },
   common_axis_z: { zh: "Z", en: "Z" },
@@ -13,6 +16,24 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   model_surface_rotation_tooltip: { zh: "旋转角度提示", en: "Rotation angle" },
   ...splashTranslations,
   common_loading: { zh: "正在加载…", en: "Loading…" },
+  lazy_domain_reload_app: { zh: "刷新版本", en: "Reload app" },
+  lazy_domain_stale_hint: {
+    zh: "应用资源可能已更新，请先保留当前草稿后刷新页面。",
+    en: "App assets may have been updated. Keep your draft and reload if retrying fails.",
+  },
+  lazy_domain_3d_load_failed: {
+    zh: "3D 预览模块加载失败，请重试。",
+    en: "Failed to load the 3D preview module. Please retry.",
+  },
+  lazy_domain_surface_load_failed: {
+    zh: "模型贴图选面模块加载失败，请重试。",
+    en: "Failed to load the 3D surface selector. Please retry.",
+  },
+  tutorial_load_failed: {
+    zh: "新手引导加载失败，已保留当前工作区。",
+    en: "Failed to load the tutorial. Your workspace is preserved.",
+  },
+  tutorial_exit_restore: { zh: "退出引导", en: "Exit tutorial" },
   resources_materials: { zh: "耗材档案", en: "Material profiles" },
   resource_feedback_open: { zh: "反馈", en: "Feedback" },
   resource_feedback_title: { zh: "资源反馈", en: "Resource feedback" },
@@ -305,14 +326,9 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   material_guide_use: { zh: "使用这些耗材", en: "Use selected filaments" },
   material_guide_select_required: { zh: "请至少勾选一份耗材档案。", en: "Select at least one material profile." },
   material_guide_create_missing: { zh: "没有同款？去建档", en: "No match? Calibrate one" },
-  material_guide_next_extract: { zh: "拍好照片后去提取", en: "Next: Extract from photo" },
   material_guide_add_to_palette: { zh: "加入当前配色", en: "Add to current palette" },
   material_guide_return_lut: { zh: "切回原 LUT", en: "Back to previous LUT" },
-  material_guide_name_placeholder: { zh: "系列、颜色或色号（可稍后补充）", en: "Series, color, or code (optional)" },
   "settings.filament_market": { zh: "耗材包装名称", en: "Filament naming region" },
-  "settings.filament_market_auto": { zh: "跟随界面语言", en: "Match UI language" },
-  "settings.filament_market_cn": { zh: "中国大陆包装", en: "Mainland China" },
-  "settings.filament_market_international": { zh: "国际包装", en: "International" },
   resources_original_name: { zh: "原始档案名", en: "Original profile name" },
   resources_lut_original_name: { zh: "原始文件名", en: "Original LUT name" },
   resources_color_name: { zh: "颜色名称", en: "Color name" },
@@ -412,7 +428,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "会话已过期，请重新预览。图片和参数已保留。",
     en: "The session expired. Your image and settings are preserved; run preview again.",
   },
-  cloud_library_update: { zh: "更新", en: "Update" },
   resources_redownload: { zh: "重新下载", en: "Redownload" },
   resources_install_filter: { zh: "安装状态", en: "Install status" },
   resources_updated_named: { zh: "已更新「{name}」", en: "Updated “{name}”" },
@@ -422,9 +437,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   resources_history_unavailable: { zh: "本地备份文件缺失或已改动，无法恢复", en: "Backup file missing or modified; cannot restore" },
   resources_history_preserve: { zh: "切换版本不会影响已打开项目正在使用的文件。", en: "Open projects keep using their current file." },
   resources_history_failed: { zh: "恢复失败，请刷新版本记录后重试。", en: "Restore failed. Refresh history and retry." },
-  cloud_library_results: { zh: "匹配结果", en: "Results" },
-  cloud_library_results_count: { zh: "共 {count} 项", en: "{count} items" },
-  cloud_library_loading_index: { zh: "正在加载剩余目录…", en: "Loading remaining catalog…" },
   desktop_menu_about: { zh: "关于 Lumina Studio", en: "About Lumina Studio" },
   desktop_menu_settings: { zh: "设置…", en: "Settings…" },
   desktop_menu_services: { zh: "服务", en: "Services" },
@@ -578,7 +590,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   file_save_download_started: { zh: "已开始下载", en: "Download started" },
   file_save_failed: { zh: "保存失败，请检查文件名、目标目录权限和可用空间后重试。", en: "Save failed. Check the filename, folder permissions and available space, then retry." },
   file_save_too_large: { zh: "文件超过 128 MiB 保存上限，请减小图像后重试。", en: "The file exceeds the 128 MiB save limit. Reduce the image size and retry." },
-  // ==================== Application Title and Header ====================
   app_starting: { zh: "正在启动 Lumina", en: "Starting Lumina" },
   app_starting_detail: {
     zh: "正在等待本机服务就绪，首次启动可能需要更久。连接成功后会自动进入，无需刷新；如果一直停留在此处，请检查启动器或终端中的错误。",
@@ -616,7 +627,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   credits_canvas_label: { zh: "致谢气泡墙", en: "Credits bubble garden" },
   credits_source: { zh: "来自 {{source}}", en: "From {{source}}" },
   credits_found: { zh: "找到了：{{name}}", en: "Found: {{name}}" },
-  // Name of the language the toggle switches to, written in that language.
   header_menu_language_target: {
     zh: "English",
     en: "中文",
@@ -670,73 +680,9 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "反馈问题",
     en: "Report a bug",
   },
-  bug_report_modal_description_label: {
-    zh: "问题描述",
-    en: "Describe the problem",
-  },
-  bug_report_modal_description_placeholder: {
-    zh: "请详细描述发生了什么、你期望发生什么、复现步骤……",
-    en: "What happened, what did you expect, and how can I reproduce it?",
-  },
-  bug_report_modal_needs_reply: {
-    zh: "需要人工回复 / 修复后通知我",
-    en: "Need a reply / notify me when fixed",
-  },
-  bug_report_modal_contact_label: {
-    zh: "联系方式（邮箱、QQ 或微信）",
-    en: "Contact (email, QQ, or WeChat)",
-  },
-  bug_report_modal_diagnostics_only: {
-    zh: "仅上报诊断信息，无需回复",
-    en: "Send diagnostics only, no reply needed",
-  },
-  bug_report_modal_screenshot_label: {
-    zh: "截图（可选）",
-    en: "Screenshot (optional)",
-  },
-  bug_report_modal_screenshot_hint: {
-    zh: "支持 PNG、JPG、WebP 或 GIF。",
-    en: "PNG, JPG, WebP, or GIF.",
-  },
-  bug_report_modal_screenshot_attached_label: {
-    zh: "已附加截图",
-    en: "Attached screenshot",
-  },
-  bug_report_modal_screenshot_remove: {
-    zh: "移除截图",
-    en: "Remove screenshot",
-  },
-  bug_report_modal_context_disclosure: {
-    zh: "已自动收集的信息（点击展开）",
-    en: "Automatically collected info (click to expand)",
-  },
   bug_report_modal_context_summary_heading: {
     zh: "上下文摘要",
     en: "Context summary",
-  },
-  bug_report_modal_context_summary_none: {
-    zh: "当前没有可用的上下文信息。",
-    en: "No context information available right now.",
-  },
-  bug_report_modal_context_active_tab: {
-    zh: "标签",
-    en: "Tab",
-  },
-  bug_report_modal_context_color_mode: {
-    zh: "颜色模式",
-    en: "Color mode",
-  },
-  bug_report_modal_context_lut: {
-    zh: "LUT",
-    en: "LUT",
-  },
-  bug_report_modal_context_recent_actions: {
-    zh: "近期操作",
-    en: "Recent actions",
-  },
-  bug_report_modal_context_recent_errors: {
-    zh: "近期接口错误",
-    en: "Recent API errors",
   },
   api_error_http_400: {
     zh: "请求数据无效，请检查填写的值。",
@@ -1061,6 +1007,50 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "图案没有覆盖选中的模型表面。请把图案移到表面上，再预览一次。",
     en: "The artwork does not cover the selected model surface. Move it onto the surface and preview again.",
   },
+  api_error_model_surface_no_planar_region: {
+    zh: "该点击位置无法形成平整或微曲覆面区域。请调大角度/平整度容差，或改点相邻较平的面。",
+    en: "No flat or gently curved patch could be formed at this click point. Increase angle/flatness tolerance or click an adjacent flatter face.",
+  },
+  api_error_model_surface_area_too_small: {
+    zh: "选中的覆面区域面积过小，不足以贴图打印。请调大容差或选择更大的表面。",
+    en: "The selected patch is too small for surface overlay. Increase tolerance or select a larger face.",
+  },
+  api_error_model_surface_invalid_face_index: {
+    zh: "点击的面片编号超出当前模型范围。请重新载入模型后再点击可见表面。",
+    en: "The clicked face index is out of range for this model. Reload the model and click a visible surface again.",
+  },
+  api_error_model_surface_multi_island_unsupported: {
+    zh: "当前单表面覆面暂不支持同时选中多个不连通的同面岛屿，请一次选择一个连通表面。",
+    en: "Disconnected multi-island surface selection is not supported in single-surface mode. Select one connected surface at a time.",
+  },
+  api_error_model_surface_concavity_unsupported: {
+    zh: "所选表面凹陷过深，图案将悬空而无法稳固嵌入。请调小角度/平整度容差，或重新选择更平整的表面。",
+    en: "The selected surface is too concave for the pattern to embed securely without floating. Reduce the angle/flatness tolerance or select a flatter surface.",
+  },
+  api_error_model_surface_selection_too_complex: {
+    zh: "选区或模型面片过多，超出处理预算。请缩小选区、收紧容差或降低模型网格密度。",
+    en: "The selected surface or model exceeds the processing complexity budget. Reduce the selection area, tighten the tolerance, or simplify the mesh.",
+  },
+  model_surface_restore_reselect_required: {
+    zh: "已载入项目模型，但原选区无法唯一对应当前网格，请重新点击选择覆面。",
+    en: "The project model was loaded, but the saved surface selection could not be matched safely. Click the model to select a surface again.",
+  },
+  model_surface_warning_dimensions_look_like_inches: {
+    zh: "模型尺寸偏小（可能以英寸为单位导出），请确认毫米比例是否符合预期。",
+    en: "Model dimensions look very small and may have been exported in inches. Verify the millimeter scale before printing.",
+  },
+  model_surface_warning_dimensions_look_too_large_for_mm: {
+    zh: "模型尺寸过大（超过 1200 mm），请确认导出单位是否为毫米。",
+    en: "Model dimensions exceed 1200 mm and may be scaled incorrectly. Verify that the model was exported in millimeters.",
+  },
+  model_surface_edges_disabled_high_poly: {
+    zh: "模型面数超过 350,000，已自动停用轮廓线以保证交互流畅",
+    en: "Feature edges auto-disabled above 350,000 triangles to keep viewport responsive",
+  },
+  model_surface_recomputing_candidates: {
+    zh: "正在按新容差重新分析可选表面...",
+    en: "Recomputing selectable surfaces with new tolerance...",
+  },
   api_error_http_429: {
     zh: "请求过于频繁，请稍后再试。",
     en: "Too many requests were sent. Please wait and try again.",
@@ -1121,50 +1111,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   api_error_with_request_id: {
     zh: "{message}请求 ID：{requestId}。",
     en: "{message} Request ID: {requestId}.",
-  },
-  bug_report_modal_privacy_note: {
-    zh: "发送工单会上传完整诊断信息、错误记录、软件设置和工作流数据，以及已导入的原图、SVG、模型、批量文件、LUT、材料档案、生成文件和截图。数据会按原样保存并提交到 Lumina Studio 官方问题收集服务，用于复现和处理问题。",
-    en: "Sending a ticket uploads complete diagnostics, error logs, settings and workflow data, together with imported images, SVGs, models, batch files, LUTs, material archives, generated files and screenshots. The data is saved and sent unchanged to the official Lumina Studio bug collection service to reproduce and resolve the issue.",
-  },
-  bug_report_modal_submit: {
-    zh: "发送",
-    en: "Send",
-  },
-  bug_report_modal_cancel: {
-    zh: "取消",
-    en: "Cancel",
-  },
-  bug_report_toast_success: {
-    zh: "已收到，谢谢。工单号：{{ticket}}",
-    en: "Thanks, I got it. Ticket: {{ticket}}",
-  },
-  bug_report_toast_error: {
-    zh: "提交失败，请稍后再试。",
-    en: "Submission failed, please retry.",
-  },
-  bug_report_fallback_intro: {
-    zh: "如果多次失败，请复制下面的反馈内容，通过邮箱或即时通讯发给开发者。",
-    en: "If submission keeps failing, copy the report below and send it to the developer by email or chat.",
-  },
-  bug_report_fallback_copy: {
-    zh: "复制反馈内容",
-    en: "Copy report",
-  },
-  bug_report_fallback_copied: {
-    zh: "反馈内容已复制",
-    en: "Report copied",
-  },
-  bug_report_fallback_copy_failed: {
-    zh: "自动复制失败，请手动选中文本复制。",
-    en: "Automatic copy failed. Select the report text and copy it manually.",
-  },
-  bug_report_fallback_mailto: {
-    zh: "用默认邮箱发送",
-    en: "Send with default mail app",
-  },
-  bug_report_fallback_qq_mail: {
-    zh: "打开 QQ 邮箱",
-    en: "Open QQ Mail",
   },
   global_drop_import_aria: {
     zh: "拖拽导入文件",
@@ -1662,6 +1608,14 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "显示或隐藏视图立方体和坐标轴标签。",
     en: "Show or hide view cube and axis labels.",
   },
+  model_surface_display_feature_edges: {
+    zh: "特征轮廓线",
+    en: "Feature Edges",
+  },
+  model_surface_display_feature_edges_hint: {
+    zh: "显示或隐藏模型的棱边与面界轮廓线，便于分辨各个面片与倒角结构。",
+    en: "Show or hide crease and feature edge outlines to distinguish faces and chamfers.",
+  },
   model_surface_rotate_axis_x: {
     zh: "X 轴旋转",
     en: "Rotate around X",
@@ -1970,29 +1924,33 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "请在右侧 3D 预览中旋转模型、选择或重选面；选好后再移动、旋转或缩放贴图。",
     en: "Rotate the model and select or reselect a surface in the 3D preview, then move, rotate, or scale the artwork.",
   },
-  bug_report_toast_saved_locally: {
-    zh: "报告已保存在本机。工单号：{{ticket}}",
-    en: "The report was saved on this device. Ticket: {{ticket}}",
+  model_surface_tolerance_section: {
+    zh: "选面容差设置",
+    en: "Surface Selection Tolerance",
   },
-  bug_report_upload_pending: {
-    zh: "正在上传到官方问题收集服务，可以直接关闭此对话框，上传会在后台继续。",
-    en: "Uploading to the official bug collection service. You can close this dialog; the upload continues in the background.",
+  model_surface_angle_tolerance: {
+    zh: "角度容差",
+    en: "Angle tolerance",
   },
-  bug_report_upload_pending_slow: {
-    zh: "上传比平时慢，仍在后台继续。可以关闭对话框，稍后用工单号联系开发者确认。",
-    en: "The upload is slower than usual and continues in the background. You can close this dialog and quote the ticket id to the developers later.",
+  model_surface_angle_tolerance_hint: {
+    zh: "允许合并到同一覆面区域的最大法线夹角。调大可兼容带法线抖动或微曲面的模型。",
+    en: "Maximum normal angle difference merged into one surface patch. Increase for noisy or gently curved meshes.",
   },
-  bug_report_upload_submitted: {
-    zh: "已上传到官方问题收集服务，开发者会根据工单号跟进。",
-    en: "Uploaded to the official bug collection service. The developers will follow up using the ticket id.",
+  model_surface_plane_tolerance: {
+    zh: "平整度容差",
+    en: "Flatness tolerance",
   },
-  bug_report_upload_failed: {
-    zh: "上传到官方问题收集服务失败，报告仍保存在本机。可以稍后重试，或用下面的方式手动发送。",
-    en: "Uploading to the official bug collection service failed. The report is still saved on this device; retry later or send it manually below.",
+  model_surface_plane_tolerance_hint: {
+    zh: "允许顶点偏离拟合平面的最大距离（毫米）。调大可兼容轻微翘曲或导角过渡面。",
+    en: "Maximum vertex offset from the fitted plane in mm. Increase for slight camber or export noise.",
   },
-  bug_report_upload_disabled: {
-    zh: "反馈上传已关闭，完整报告仅保存在本地。请勿公开完整报告。",
-    en: "Uploads are disabled. The full report is stored locally. Keep it private.",
+  model_surface_tolerance_reset: {
+    zh: "恢复默认",
+    en: "Reset defaults",
+  },
+  model_surface_cleanup_repaired: {
+    zh: "已自动修复网格拓扑",
+    en: "Mesh topology auto-repaired",
   },
   bug_report_issue_guide: {
     zh: "先搜索相似问题。新建 Issue 时，请写明复现步骤、预期结果和实际情况。",
@@ -2009,97 +1967,17 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "下载失败，请重试或从预览中复制诊断信息。",
     en: "Download failed. Try again or copy the diagnostics from the preview.",
   },
-  bug_report_upload_held_back: {
-    zh: "以下文件太大或格式不支持，未上传，只保存在本机：{files}",
-    en: "These files were too large or unsupported and stay only on this device: {files}",
-  },
-  bug_report_upload_retry: {
-    zh: "重试上传",
-    en: "Retry upload",
-  },
-  bug_report_collection_incomplete: {
-    zh: "资料采集不完整：部分源文件或诊断数据未能保存。请检查本机文件和可用磁盘空间，再重新采集提交。",
-    en: "Data collection is incomplete: some source files or diagnostics could not be saved. Check the local files and available disk space, then collect and submit again.",
-  },
-  bug_report_recapture: {
-    zh: "重新采集并提交全部资料",
-    en: "Collect and submit all data again",
-  },
-  bug_report_upload_retrying: {
-    zh: "正在重试…",
-    en: "Retrying…",
-  },
-  bug_report_upload_retry_failed: {
-    zh: "仍然失败，请稍后再试。",
-    en: "Still failing. Please try again later.",
-  },
-  bug_report_success_ticket_label: {
-    zh: "工单号",
-    en: "Ticket ID",
-  },
-  bug_report_success_copy: {
-    zh: "复制",
-    en: "Copy",
-  },
-  bug_report_success_copied: {
-    zh: "已复制",
-    en: "Copied",
-  },
-  bug_report_success_copy_failed: {
-    zh: "自动复制失败，请手动选中工单号复制。",
-    en: "Automatic copy failed. Select the ticket id and copy it manually.",
-  },
-  bug_report_success_original_attached: {
-    zh: "转换原图已按原始字节随工单保存。",
-    en: "The converter source image was saved byte-for-byte with the ticket.",
-  },
-  bug_report_success_original_session_fallback: {
-    zh: "转换原图已从当前转换会话恢复并随工单保存。",
-    en: "The converter source image was recovered from the current session and saved with the ticket.",
-  },
-  bug_report_success_original_not_applicable: {
-    zh: "本次没有单独的转换原图；其他已上传源文件会随工单保存。",
-    en: "There is no separate converter image; other uploaded source files are saved with the report.",
-  },
-  bug_report_success_original_too_large: {
-    zh: "旧版本客户端因大小限制省略了原图；请更新后重新提交以附带完整源文件。",
-    en: "An older client omitted the original image because of its size limit. Update and resubmit to include every source file.",
-  },
-  bug_report_success_original_failed: {
-    zh: "原图保存失败；问题描述和其他诊断信息已提交。",
-    en: "The source image could not be saved; the description and other diagnostics were submitted.",
-  },
   bug_report_success_dump_path_label: {
     zh: "本地路径",
     en: "Local path",
-  },
-  bug_report_success_close: {
-    zh: "完成",
-    en: "Done",
-  },
-  bug_report_validation_description_required: {
-    zh: "请填写问题描述",
-    en: "Please describe the problem",
-  },
-  bug_report_validation_contact: {
-    zh: "请填写有效的邮箱、QQ 或微信（3 至 320 个字符）。",
-    en: "Enter an email address, QQ number, or WeChat ID (3 to 320 characters).",
   },
   bug_report_validation_description_truncated: {
     zh: "问题描述已截断到 10000 个字符。",
     en: "The description was truncated to 10,000 characters.",
   },
-  bug_report_validation_screenshot_type: {
-    zh: "请选择图片文件作为截图。",
-    en: "Choose an image file for the screenshot.",
-  },
   bug_report_validation_screenshot_size: {
     zh: "截图不能超过 5 MB。",
     en: "Screenshot must be no larger than 5 MB.",
-  },
-  bug_report_validation_screenshot_read_failed: {
-    zh: "读取截图失败，请重试。",
-    en: "Could not read the screenshot. Please try again.",
   },
   lang_btn_zh: {
     zh: "🌐 中文",
@@ -2109,8 +1987,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "🌐 English",
     en: "🌐 English",
   },
-
-  // ==================== Stats Bar ====================
   stats_calibrations: {
     zh: "校准板",
     en: "Calibrations",
@@ -2123,14 +1999,10 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "模型转换",
     en: "Conversions",
   },
-
-  // ==================== Tab Titles ====================
   tab_about: {
     zh: "ℹ️ 关于",
     en: "ℹ️ About",
   },
-
-  // ==================== Converter Tab ====================
   conv_title: {
     zh: "### 第一步：转换图像",
     en: "### Step 1: Convert Image",
@@ -2303,7 +2175,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "暂无自动配准",
     en: "No auto pairs",
   },
-  // ==================== Loop / Outline / Cloisonne / Coating ====================
   conv_loop_enable: {
     zh: "启用挂孔",
     en: "Enable Loop",
@@ -2392,50 +2263,10 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "3MF文件",
     en: "3MF File",
   },
-
-  // ==================== Calibration Tab ====================
   cal_title: {
     zh: "生成校准板",
     en: "Generate Calibration Board",
   },
-  cal_desc: {
-    zh: "生成1024种颜色的校准板，打印后用于提取打印机的实际色彩数据。",
-    en: "Generate a 1024-color calibration board to extract your printer's actual color data.",
-  },
-  cal_params: {
-    zh: "参数",
-    en: "Parameters",
-  },
-  cal_color_mode: {
-    zh: "色彩模式",
-    en: "Color Mode",
-  },
-  cal_block_size: {
-    zh: "色块尺寸 (mm)",
-    en: "Block Size (mm)",
-  },
-  cal_gap: {
-    zh: "间隙 (mm)",
-    en: "Gap (mm)",
-  },
-  cal_generate_btn: {
-    zh: "生成",
-    en: "Generate",
-  },
-  cal_status: {
-    zh: "状态",
-    en: "Status",
-  },
-  cal_preview: {
-    zh: "预览",
-    en: "Preview",
-  },
-  cal_download: {
-    zh: "下载 3MF",
-    en: "Download 3MF",
-  },
-
-  // ==================== Color Extractor Tab ====================
   ext_title: {
     zh: "提取颜色数据",
     en: "Extract Color Data",
@@ -2447,85 +2278,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   ext_photo: {
     zh: "校准板照片",
     en: "Calibration Photo",
-  },
-  ext_rotate_btn: {
-    zh: "↺ 旋转",
-    en: "↺ Rotate",
-  },
-  ext_correction_section: {
-    zh: "校正参数",
-    en: "Correction",
-  },
-  ext_nudge_section: {
-    zh: "角点位置微调",
-    en: "Corner Fine-Tune",
-  },
-  ext_nudge_step_label: {
-    zh: "微调步长 (像素)",
-    en: "Step (px)",
-  },
-  ext_nudge_step_hint: {
-    zh: "每次点击方向按钮时角点移动的像素数量。值越大移动越快，值越小移动越精细。",
-    en: "Number of pixels each directional button press moves the corner. Larger values move faster, smaller values allow finer adjustment.",
-  },
-  ext_nudge_active_corner_label: {
-    zh: "当前调整角点",
-    en: "Active Corner",
-  },
-  ext_nudge_hint_empty: {
-    zh: "请先在画布上放置角点",
-    en: "Place corners on the canvas first",
-  },
-  ext_nudge_up: {
-    zh: "上移",
-    en: "Up",
-  },
-  ext_nudge_down: {
-    zh: "下移",
-    en: "Down",
-  },
-  ext_nudge_left: {
-    zh: "左移",
-    en: "Left",
-  },
-  ext_nudge_right: {
-    zh: "右移",
-    en: "Right",
-  },
-  ext_nudge_keyboard_hint: {
-    zh: "提示：可使用键盘方向键进行微调",
-    en: "Tip: arrow keys also nudge the active corner",
-  },
-  ext_corner_pos_tl: { zh: "左上", en: "Top-Left" },
-  ext_corner_pos_tr: { zh: "右上", en: "Top-Right" },
-  ext_corner_pos_br: { zh: "右下", en: "Bottom-Right" },
-  ext_corner_pos_bl: { zh: "左下", en: "Bottom-Left" },
-  ext_color_white: { zh: "白色", en: "White" },
-  ext_color_black: { zh: "黑色", en: "Black" },
-  ext_color_cyan: { zh: "青色", en: "Cyan" },
-  ext_color_magenta: { zh: "品红", en: "Magenta" },
-  ext_color_yellow: { zh: "黄色", en: "Yellow" },
-  ext_color_red: { zh: "红色", en: "Red" },
-  ext_color_blue: { zh: "蓝色", en: "Blue" },
-  ext_vignette: {
-    zh: "暗角校正",
-    en: "Vignette",
-  },
-  ext_zoom: {
-    zh: "缩放",
-    en: "Zoom",
-  },
-  ext_distortion: {
-    zh: "畸变",
-    en: "Distortion",
-  },
-  ext_offset_x: {
-    zh: "X偏移",
-    en: "Offset X",
-  },
-  ext_offset_y: {
-    zh: "Y偏移",
-    en: "Offset Y",
   },
   ext_status: {
     zh: "状态",
@@ -2547,8 +2299,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "下载 .npy",
     en: "Download .npy",
   },
-
-  // ==================== 3D Viewer ====================
   viewer_fullscreen: {
     zh: "全屏",
     en: "Fullscreen",
@@ -2717,9 +2467,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "透明",
     en: "Transparent",
   },
-
-  // ==================== Footer ====================
-  // ==================== Status Messages ====================
   msg_click_to_place: {
     zh: "点击图片放置挂孔",
     en: "Click to place loop",
@@ -2736,8 +2483,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "ℹ️ 3D预览已简化",
     en: "ℹ️ 3D preview simplified",
   },
-
-  // ==================== Browser Completion Notifications ====================
   "completion_notification.preview.title": {
     zh: "预览已完成",
     en: "Preview complete",
@@ -2769,12 +2514,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   "completion_notification.calibration.body": {
     zh: "校准文件已准备好。",
     en: "Your calibration files are ready.",
-  },
-
-  // ==================== Palette / Replacement ====================
-  palette_empty: {
-    zh: "暂无颜色，请先生成预览。",
-    en: "No colors yet. Generate a preview first.",
   },
   palette_count: {
     zh: "共 {count} 种颜色",
@@ -2844,8 +2583,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "点击取消选择",
     en: "Click to deselect",
   },
-
-  // ==================== Color Merging ====================
   merge_enable_label: {
     zh: "启用自动颜色合并 Enable Auto Color Merging",
     en: "Enable Auto Color Merging",
@@ -2878,7 +2615,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "↩️ 已恢复到原始颜色",
     en: "↩️ Reverted to original colors",
   },
-  // ==================== LUT Grid ====================
   lut_grid_load_hint: {
     zh: "加载 LUT 后显示可用颜色",
     en: "Load LUT to see available colors",
@@ -2959,9 +2695,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "输入 Hex 或 RGB 搜索定位 (如 #FF0000 或 255,0,0)",
     en: "Search by Hex or RGB (e.g. #FF0000 or 255,0,0)",
   },
-
-  // ==================== Settings ====================
-  // ==================== LUT Merge Tab ====================
   merge_desc: {
     zh: "将不同色彩模式的LUT色卡合并为一个，获得更丰富的色彩。",
     en: "Merge LUT cards from different color modes into one for richer colors.",
@@ -3002,7 +2735,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "⏳ 合并中...",
     en: "⏳ Merging...",
   },
-  // ==================== Widget Titles ====================
   "widget.converter": {
     zh: "图像转换",
     en: "Converter",
@@ -3083,83 +2815,9 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "点击打开颜色工作站",
     en: "Click to open Color Workstation",
   },
-
-  // ==================== 2D Color Overlay ====================
-  fridge_magnet_enable: {
-    zh: "启用冰箱贴磁铁槽",
-    en: "Enable Fridge Magnet Mode",
-  },
-  fridge_magnet_mode_hint: {
-    zh: "冰箱贴模式会强制切换为单面结构，并禁用拼图、大画幅和挂件环。",
-    en: "Fridge magnet mode forces single-sided structure and disables puzzle, large-format, and keychain loop modes.",
-  },
-  fridge_magnet_mode_active_status: {
-    zh: "拼图、大画幅和挂件环已禁用。",
-    en: "Puzzle, large-format, and keychain loop modes are disabled.",
-  },
-  fridge_magnet_loop_disabled_status: {
-    zh: "冰箱贴模式下，挂件环不可用。",
-    en: "The keychain loop is unavailable in fridge magnet mode.",
-  },
-  fridge_magnet_summary_structure: {
-    zh: "当前结构",
-    en: "Structure",
-  },
-  fridge_magnet_summary_spacer: {
-    zh: "当前底板厚度",
-    en: "Spacer Thickness",
-  },
-  fridge_magnet_add: {
-    zh: "添加磁铁",
-    en: "Add Magnet",
-  },
-  fridge_magnet_reset_layout: {
-    zh: "自动布局",
-    en: "Auto Layout",
-  },
-  fridge_magnet_remove_selected: {
-    zh: "删除当前磁铁",
-    en: "Remove Selected",
-  },
-  fridge_magnet_list_title: {
-    zh: "磁铁列表",
-    en: "Magnet List",
-  },
-  fridge_magnet_item_label: {
-    zh: "磁铁 {index}",
-    en: "Magnet {index}",
-  },
-  fridge_magnet_empty_state: {
-    zh: "当前没有磁铁槽，请先添加一个磁铁。",
-    en: "No magnet cavities are configured yet. Add a magnet first.",
-  },
-  fridge_magnet_select_hint: {
-    zh: "从上方列表选择一个磁铁以编辑尺寸和位置。",
-    en: "Select a magnet above to edit its size and position.",
-  },
-  fridge_magnet_clear_selection: {
-    zh: "清除选中",
-    en: "Clear Selection",
-  },
-  fridge_magnet_shape: {
-    zh: "形状",
-    en: "Shape",
-  },
-  fridge_magnet_shape_round: {
-    zh: "圆形",
-    en: "Round",
-  },
-  fridge_magnet_shape_rect: {
-    zh: "矩形",
-    en: "Rectangular",
-  },
   fridge_magnet_preset: {
     zh: "官方预设",
     en: "Official Preset",
-  },
-  fridge_magnet_preset_custom: {
-    zh: "自定义",
-    en: "Custom",
   },
   fridge_magnet_preset_round_d6x2: {
     zh: "圆形 D6×2 mm",
@@ -3188,30 +2846,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   fridge_magnet_preset_rect_20x10x2: {
     zh: "矩形 20×10×2 mm",
     en: "Rect 20×10×2 mm",
-  },
-  fridge_magnet_diameter: {
-    zh: "直径",
-    en: "Diameter",
-  },
-  fridge_magnet_width: {
-    zh: "宽度",
-    en: "Width",
-  },
-  fridge_magnet_height: {
-    zh: "高度",
-    en: "Height",
-  },
-  fridge_magnet_thickness: {
-    zh: "厚度",
-    en: "Thickness",
-  },
-  fridge_magnet_center_x: {
-    zh: "中心 X",
-    en: "Center X",
-  },
-  fridge_magnet_center_y: {
-    zh: "中心 Y",
-    en: "Center Y",
   },
   color_2d_overlay_title: {
     zh: "颜色工作站",
@@ -3261,49 +2895,13 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "启用拼图模式",
     en: "Enable Puzzle Mode",
   },
-  puzzle_enable_hint: {
-    zh: "把作品拆分成可以分别打印、最后再拼合的拼图片。",
-    en: "Splits the design into pieces that can be printed separately and assembled afterward.",
-  },
-  puzzle_batch_disabled_hint: {
-    zh: "批量模式下暂不支持拼图模式。",
-    en: "Puzzle mode is unavailable while batch mode is active.",
-  },
   puzzle_style: {
     zh: "拼图风格",
     en: "Puzzle Style",
   },
-  puzzle_style_regular: {
-    zh: "规则拼图",
-    en: "Regular Puzzle",
-  },
-  puzzle_style_irregular: {
-    zh: "不规则拼图",
-    en: "Irregular Puzzle",
-  },
   puzzle_sizing_mode: {
     zh: "尺寸控制方式",
     en: "Sizing Mode",
-  },
-  puzzle_sizing_piece_size: {
-    zh: "按块尺寸",
-    en: "By Piece Size",
-  },
-  puzzle_sizing_grid: {
-    zh: "按行列",
-    en: "By Grid",
-  },
-  puzzle_sizing_piece_count: {
-    zh: "按总片数",
-    en: "By Piece Count",
-  },
-  puzzle_piece_width: {
-    zh: "平均块宽",
-    en: "Average Piece Width",
-  },
-  puzzle_piece_height: {
-    zh: "平均块高",
-    en: "Average Piece Height",
   },
   puzzle_rows: {
     zh: "行数",
@@ -3313,22 +2911,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "列数",
     en: "Columns",
   },
-  puzzle_target_piece_count: {
-    zh: "目标片数",
-    en: "Target Piece Count",
-  },
-  puzzle_connector_style: {
-    zh: "连接器风格",
-    en: "Connector Style",
-  },
-  puzzle_connector_classic: {
-    zh: "经典风格",
-    en: "Classic",
-  },
-  puzzle_connector_easy_cut: {
-    zh: "易切割风格",
-    en: "Easy Cut",
-  },
   puzzle_seed: {
     zh: "随机种子",
     en: "Seed",
@@ -3336,50 +2918,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   puzzle_randomize_seed: {
     zh: "重新随机",
     en: "Randomize",
-  },
-  puzzle_labels: {
-    zh: "显示编号",
-    en: "Show Piece Labels",
-  },
-  puzzle_engrave_back_labels: {
-    zh: "背面刻号",
-    en: "Engrave Back Labels",
-  },
-  puzzle_back_engrave_unavailable_hint: {
-    zh: "背面刻号尚未写入导出几何，当前版本暂不可用。",
-    en: "Back-label engraving is not embedded into exported geometry yet, so it is disabled for now.",
-  },
-  puzzle_irregularity_strength: {
-    zh: "不规则强度",
-    en: "Irregularity Strength",
-  },
-  puzzle_min_neck_width: {
-    zh: "最小脖颈宽度",
-    en: "Minimum Neck Width",
-  },
-  puzzle_summary_grid: {
-    zh: "解析网格",
-    en: "Resolved Grid",
-  },
-  puzzle_summary_requested_grid: {
-    zh: "目标网格",
-    en: "Requested Grid",
-  },
-  puzzle_summary_requested_piece_count: {
-    zh: "目标片数",
-    en: "Requested Piece Count",
-  },
-  puzzle_summary_piece_count: {
-    zh: "最终片数",
-    en: "Resolved Piece Count",
-  },
-  puzzle_summary_piece_size: {
-    zh: "平均块尺寸",
-    en: "Derived Piece Size",
-  },
-  puzzle_warnings: {
-    zh: "几何警告",
-    en: "Geometry Warnings",
   },
   puzzle_large_format_disabled_hint: {
     zh: "拼图模式开启时，大画幅模式会被禁用。",
@@ -3393,16 +2931,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "大画幅模式不支持模型贴图：切片只会按平面图片和普通尺寸生成，不包含上传的模型。请关闭大画幅模式或模型贴图后再生成。",
     en: "Large Format does not support model texture: tiles would be cut from the flat image at the ordinary size, without the uploaded model. Turn off Large Format or model texture, then generate again.",
   },
-  puzzle_loop_disabled_hint: {
-    zh: "拼图模式开启时，挂件环会被禁用。",
-    en: "Keychain Loop is disabled while puzzle mode is enabled.",
-  },
-  large_format_loop_disabled_hint: {
-    zh: "大画幅分块模式下不支持挂件环。",
-    en: "Large-format tiling does not support keychain loops.",
-  },
-
-  // ==================== TAB Navigation Titles ====================
   "tab.converter": {
     zh: "图像转换",
     en: "Converter",
@@ -3486,58 +3014,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   "tab.settings": {
     zh: "设置",
     en: "Settings",
-  },
-  "workshop.title": {
-    zh: "创意工坊",
-    en: "Creative Workshop",
-  },
-  "workshop.description": {
-    zh: "使用 Lumina 官方与受信任模块分析、编辑并准备特殊图像工作流。",
-    en: "Use official and trusted Lumina modules to analyze, edit, and prepare specialized image workflows.",
-  },
-  "workshop.official": {
-    zh: "官方",
-    en: "Official",
-  },
-  "workshop.moduleMeta": {
-    zh: "{author} · v{version}",
-    en: "{author} · v{version}",
-  },
-  "workshop.open": {
-    zh: "打开",
-    en: "Open",
-  },
-  "workshop.continue": {
-    zh: "继续",
-    en: "Continue",
-  },
-  "workshop.newProject": {
-    zh: "新建项目",
-    en: "New project",
-  },
-  "workshop.back": {
-    zh: "返回创意工坊",
-    en: "Back to Creative Workshop",
-  },
-  "workshop.localOnly": {
-    zh: "第一版仅加载随 Lumina 发布并列入白名单的模块，项目保存在本机。",
-    en: "This first release loads only modules shipped with and whitelisted by Lumina. Projects stay on this device.",
-  },
-  "workshop.capabilityManaged": {
-    zh: "模块权限由 Lumina 宿主管理。",
-    en: "Module capabilities are managed by the Lumina host.",
-  },
-  "workshop.persistenceUnavailable": {
-    zh: "浏览器无法使用持久化存储。本次项目仍可编辑，但关闭页面后不会保留。",
-    en: "Persistent browser storage is unavailable. You can keep editing this session, but the project will not survive closing the page.",
-  },
-  "workshop.moduleErrorTitle": {
-    zh: "模块暂时无法打开",
-    en: "The module could not open",
-  },
-  "workshop.moduleErrorDescription": {
-    zh: "项目数据仍然保留。请返回工坊后重试。",
-    en: "Your project data is still preserved. Return to the workshop and try again.",
   },
   "tab.colorEditor": {
     zh: "颜色编辑",
@@ -3707,8 +3183,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "创意中心",
     en: "Creative Center",
   },
-
-  // ==================== Settings Panel (Particle Loading) ====================
   "settings.title": {
     zh: "系统设置",
     en: "System Settings",
@@ -3717,78 +3191,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "设置会自动保存在当前设备。",
     en: "Settings are saved automatically on this device.",
   },
-  "settings.category_nav_label": {
-    zh: "设置分类",
-    en: "Settings categories",
-  },
-  "settings.category_device": {
-    zh: "打印与切片",
-    en: "Printer & Slicer",
-  },
-  "settings.category_device_desc": {
-    zh: "默认打印机、喷嘴与切片软件",
-    en: "Default printer, nozzle, and slicer",
-  },
-  "settings.category_general": {
-    zh: "常规",
-    en: "General",
-  },
-  "settings.language_label": {
-    zh: "界面语言 / Language",
-    en: "Language / 界面语言",
-  },
-  "settings.language_zh": {
-    zh: "简体中文",
-    en: "简体中文",
-  },
-  "settings.language_en": {
-    zh: "English",
-    en: "English",
-  },
-  "settings.interface_scale_label": {
-    zh: "界面缩放",
-    en: "Interface scale",
-  },
-  "settings.interface_scale_description": {
-    zh: "界面的排版尺寸固定，不随屏幕分辨率或系统缩放变化：100% 时各种屏幕上的面板占比一致。想更大或更小再逐档调整，也可以按 Ctrl 加号或减号切换，Ctrl 0 回到 100%（Mac 上用 Command 键）。",
-    en: "The layout has one fixed size and does not follow the screen resolution or the system scaling: at 100% the panels take the same share of the screen everywhere. Pick a larger or smaller step if you want, or press Ctrl with plus or minus; Ctrl+0 returns to 100% (use Command on a Mac).",
-  },
-  "settings.interface_scale_failed": {
-    zh: "无法读取或更改界面缩放，请重启软件后重试。",
-    en: "The interface scale could not be read or changed. Restart the app and try again.",
-  },
-  "settings.category_general_desc": {
-    zh: "通知、导出与界面体验偏好",
-    en: "Notifications, exports, and interface preferences",
-  },
-  "settings.category_conversion": {
-    zh: "转换与精度",
-    en: "Conversion & Quality",
-  },
-  "settings.category_conversion_desc": {
-    zh: "颜色、SVG 与渐变处理",
-    en: "Color, SVG, and gradient handling",
-  },
-  "settings.category_maintenance": {
-    zh: "存储与维护",
-    en: "Storage & Maintenance",
-  },
-  "settings.category_maintenance_desc": {
-    zh: "清理临时文件与缓存",
-    en: "Clean temporary files and caches",
-  },
-  "settings.current_device_heading": {
-    zh: "当前设备",
-    en: "Current Device",
-  },
-  "settings.current_device_description": {
-    zh: "生成 3MF 时默认使用这组切片软件、打印机与喷嘴配置。",
-    en: "New 3MF exports use this slicer, printer, and nozzle configuration by default.",
-  },
-  "settings.change_device": {
-    zh: "更改设备",
-    en: "Change Device",
-  },
   "settings.build_plate": {
     zh: "打印板",
     en: "Build Plate",
@@ -3796,10 +3198,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   "settings.build_plate_hint": {
     zh: "选择会写入 3MF，并按切片软件与打印机型号分别记忆。",
     en: "The choice is written to 3MF and remembered for each slicer and printer model.",
-  },
-  "settings.build_plate_fallback": {
-    zh: "之前选择的打印板已不可用，已改用该机型的默认打印板。",
-    en: "The previous build plate is no longer available, so this printer's default is selected.",
   },
   "settings.machine_dialog_title": {
     zh: "选择打印设备",
@@ -3837,18 +3235,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "正在加载设备…",
     en: "Loading devices…",
   },
-  "settings.machine_thumbnail_fallback": {
-    zh: "设备",
-    en: "Device",
-  },
-  "settings.manual_setup_heading": {
-    zh: "手动设置切片软件",
-    en: "Manual Slicer Setup",
-  },
-  "settings.manual_setup_description": {
-    zh: "仅在自动检测不到本机切片软件时使用。",
-    en: "Use this only when the installed slicer cannot be detected automatically.",
-  },
   "settings.maintenance": {
     zh: "维护",
     en: "Maintenance",
@@ -3861,155 +3247,21 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "启用七彩粒子聚合加载特效，关闭后使用轻量级扫描线动画",
     en: "Enable rainbow particle convergence effect, disable for lightweight scan line animation",
   },
-  "settings.witty_loading": {
-    zh: "加载趣味消息",
-    en: "Loading Witty Messages",
-  },
-  "settings.witty_loading_desc": {
-    zh: "加载过程中显示轻松的提示语。",
-    en: "Show lighthearted messages while a task is loading.",
-  },
-  "settings.header_nav_alignment_heading": {
-    zh: "顶部导航对齐",
-    en: "Top navigation alignment",
-  },
-  "settings.header_nav_alignment_description": {
-    zh: "选择主导航和子导航的位置。居中：两行导航共用一条中线，空间足够时就是窗口中线；居左：主导航紧跟标题，子导航与主导航第一项左对齐。窗口变窄时会先收起顶部标题文字、只保留标志，给导航腾出空间；标志和右侧按钮之间仍放不下时，主导航才移到下一行。",
-    en: "Choose where the main and sub navigation sit. Centered keeps both rows on one shared centre line, which is the middle of the window whenever there is room. Left places the main tabs right after the title and lines the sub tabs up with the first main tab. As the window narrows, the title text is hidden first so only the logo remains; the main tabs move to the next row only when they no longer fit between the logo and the buttons on the right.",
-  },
-  "settings.header_nav_alignment_label": {
-    zh: "对齐方式",
-    en: "Alignment",
-  },
-  "settings.header_nav_alignment_center": {
-    zh: "居中",
-    en: "Centered",
-  },
-  "settings.header_nav_alignment_left": {
-    zh: "居左",
-    en: "Left",
-  },
-  "settings.preserve_upload_filename_heading": {
-    zh: "导出 3MF 时沿用上传文件名",
-    en: "Use uploaded filename for 3MF exports",
-  },
-  "settings.preserve_upload_filename_description": {
-    zh: "开启后，普通单件生成会把“海报.png”下载为“海报.3mf”。默认关闭；批量、拼图和大画幅继续使用原有名称。",
-    en: "When enabled, a normal single-item export downloads “poster.png” as “poster.3mf”. It is off by default; batch, puzzle, and large-format exports keep their existing names.",
-  },
-  "settings.generated_file_directory_heading": {
-    zh: "生成文件默认保存位置",
-    en: "Default save location",
-  },
-  "settings.generated_file_directory_description": {
-    zh: "下载 3MF、导出配方卡等保存对话框会默认打开这个文件夹，仍可在对话框里改选其他位置。",
-    en: "Save dialogs for 3MF downloads and recipe exports open in this folder by default; you can still pick another location in the dialog.",
-  },
-  "settings.generated_file_directory_system_default": {
-    zh: "系统默认位置",
-    en: "System default",
-  },
-  "settings.generated_file_directory_choose": {
-    zh: "选择文件夹",
-    en: "Choose folder",
-  },
-  "settings.generated_file_directory_reset": {
-    zh: "恢复默认",
-    en: "Reset",
-  },
-  "settings.generated_file_directory_pick_failed": {
-    zh: "无法打开文件夹选择器，请重试。",
-    en: "Could not open the folder picker. Please try again.",
-  },
-  "settings.cache": {
-    zh: "缓存管理",
-    en: "Cache Management",
-  },
-  "settings.clear_cache": {
-    zh: "清除缓存",
-    en: "Clear Cache",
-  },
   "settings.clear_cache_desc": {
     zh: "清除后端临时文件和缓存数据",
     en: "Clear backend temporary files and cached data",
   },
-  "settings.cache_summary": {
-    zh: "清除转换过程中产生的临时文件和缓存数据，回收存储空间。",
-    en: "Remove temporary files and cached data created during conversion to reclaim storage space.",
-  },
-  "settings.cache_cleared": {
-    zh: "缓存已清除",
-    en: "Cache cleared",
-  },
-  "settings.cache_cleared_detail": {
-    zh: "已清除 {count} 个临时文件，释放 {size}",
-    en: "Cleared {count} temporary files, freed {size}",
-  },
-  "settings.cache_clear_failed": {
-    zh: "清除缓存失败，请稍后重试",
-    en: "Failed to clear cache. Please try again.",
-  },
-
-  // ==================== Settings Panel (Solver Cache Density) ====================
   "settings.advanced": {
     zh: "高级",
     en: "Advanced",
-  },
-  "settings.completion_notifications_heading": {
-    zh: "完成通知",
-    en: "Completion notifications",
-  },
-  "settings.completion_notifications_description": {
-    zh: "预览、模型、批量或校准生成完成时发送系统通知；此设置仅保存在当前浏览器。",
-    en: "Send a system notification when preview, model, batch, or calibration generation finishes. This setting is stored only in this browser.",
   },
   "settings.completion_notifications_enable_label": {
     zh: "完成通知",
     en: "Completion notifications",
   },
-  "settings.completion_notifications_hint": {
-    zh: "开启时浏览器会申请通知权限；允许后，完成提醒会显示在 Windows 通知中心或 macOS 通知中心。",
-    en: "Enabling this asks the browser for notification permission. Once allowed, completion alerts appear in Windows Notification Center or macOS Notification Center.",
-  },
-  "settings.completion_notifications_granted": {
-    zh: "浏览器已允许通知。开启后，此设备会收到完成提醒。",
-    en: "Browser permission is granted. When enabled, this device will receive completion alerts.",
-  },
-  "settings.completion_notifications_denied": {
-    zh: "浏览器已拒绝通知权限，功能保持关闭。请在浏览器的网站通知设置中允许；macOS 还需确认“系统设置 > 通知”未关闭浏览器通知。",
-    en: "The browser denied notification permission, so the feature remains off. Allow it in the browser's website notification settings; on macOS, also check that the browser is enabled under System Settings > Notifications.",
-  },
-  "settings.completion_notifications_default": {
-    zh: "尚未授予浏览器通知权限。开启时浏览器会询问；若关闭或忽略提示，功能会保持关闭。",
-    en: "Browser notification permission has not been granted. The browser will ask when you enable it; dismissing the prompt keeps the feature off.",
-  },
-  "settings.completion_notifications_unsupported": {
-    zh: "当前浏览器不支持通知，功能保持关闭。",
-    en: "This browser does not support notifications, so the feature remains off.",
-  },
-  "settings.completion_notifications_request_failed": {
-    zh: "请求浏览器通知权限失败，功能保持关闭。请稍后重试。",
-    en: "The notification permission request failed, so the feature remains off. Please try again later.",
-  },
-  "settings.solver_cache_density_heading": {
-    zh: "颜色计算精度",
-    en: "Color calculation quality",
-  },
-  "settings.solver_cache_density_description": {
-    zh: "允许选择更细的颜色搜索网格；精度越高，颜色匹配越细，查找时间也会略有增加。",
-    en: "Use a finer color-search grid for tighter matching, with a small increase in lookup time at higher tiers.",
-  },
   "settings.solver_cache_density_enable_label": {
     zh: "颜色计算精度",
     en: "Color calculation quality",
-  },
-  "settings.solver_cache_density_default_hint": {
-    zh: "当前使用标准精度（64³）。",
-    en: "Currently using standard quality (64³).",
-  },
-  "settings.solver_cache_density_select_label": {
-    zh: "穷举数量",
-    en: "Exhaustive density",
   },
   "settings.solver_cache_density_option_64": {
     zh: "低（64³）",
@@ -4035,30 +3287,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "极致+（2048³，覆盖全部可达配方）",
     en: "Ultra+ (2048³, captures every reachable recipe)",
   },
-  "settings.solver_cache_density_tip": {
-    zh: "构建采用稀疏存储，内存只随实际可达配方数增长（与档位无关），极致档也不会爆内存；查找时间会随档位略有增加，但通常仍是毫秒级。改动后旧缓存不会被覆盖，首次点击「构建」时会产生对应分辨率的新缓存文件。",
-    en: "Builds use sparse storage, so memory grows with the number of physically reachable recipes (not with the tier) — even the ultra tiers stay lightweight. Per-lookup time grows mildly with tier but typically stays in the millisecond range. Existing caches are not overwritten — the first build at a new resolution produces a separate cache file.",
-  },
-  "settings.material_delta_e00_tolerance_heading": {
-    zh: "动态叠层颜色容差",
-    en: "Dynamic-layer color tolerance",
-  },
-  "settings.material_delta_e00_tolerance_description": {
-    zh: "控制动态材料模式可用多少综合色差换取更短的有效配方。",
-    en: "Controls how much color difference dynamic material mode may trade for a shorter effective recipe.",
-  },
-  "settings.material_delta_e00_tolerance_label": {
-    zh: "动态叠层 ΔE00 容差",
-    en: "Dynamic-layer ΔE00 tolerance",
-  },
-  "settings.material_delta_e00_tolerance_hint": {
-    zh: "程序先求出范围内的精确 CIEDE2000 最佳值，再选择不超过最佳值加此容差的最短配方。允许范围 0.0–5.0，步进 0.1。",
-    en: "The solver first finds the exact CIEDE2000 optimum in range, then chooses the shortest recipe no worse than that optimum plus this tolerance. Allowed range: 0.0–5.0 in 0.1 steps.",
-  },
-  "settings.svg_pixels_per_mm_heading": {
-    zh: "SVG 清晰度",
-    en: "SVG clarity",
-  },
   "settings.svg_pixels_per_mm_description": {
     zh: "仅控制高保真模式下 SVG 转为像素图时的清晰度；矢量模式不受影响。",
     en: "Controls SVG rasterization clarity only in High-Fidelity mode; Vector mode is unaffected.",
@@ -4066,38 +3294,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   "settings.svg_pixels_per_mm_scope": {
     zh: "仅适用于高保真模式下的 SVG；矢量模式不受影响。",
     en: "Only applies to SVG in High-Fidelity mode; Vector mode is unaffected.",
-  },
-  "settings.svg_pixels_per_mm_label": {
-    zh: "采样密度",
-    en: "Sampling density",
-  },
-  "settings.svg_pixels_per_mm_tip": {
-    zh: "仅在“高保真”模式处理 SVG 图片时生效；数值越大边缘越细，处理时间和内存占用也会增加。允许范围 2.0–50.0，步进 0.1。",
-    en: "Only affects SVG images processed in High-Fidelity mode. Higher values preserve finer edges but increase processing time and memory use. Allowed range: 2.0–50.0 in 0.1 steps.",
-  },
-  "settings.svg_pixels_per_mm_reset": {
-    zh: "恢复默认",
-    en: "Reset default",
-  },
-  "settings.svg_pixels_per_mm_default_hint": {
-    zh: "默认值为 10.0 像素/毫米。",
-    en: "The default is 10.0 px/mm.",
-  },
-  "settings.smooth_vector_preview_heading": {
-    zh: "平滑 SVG 轻量预览",
-    en: "Smooth lightweight SVG preview",
-  },
-  "settings.smooth_vector_preview_description": {
-    zh: "优先用 SVG 原始轮廓生成平滑、轻量的浏览器 3D 模型；关闭后回退旧版像素分区预览。",
-    en: "Prefer smooth, lightweight browser 3D geometry from the original SVG outlines; turn it off to use the legacy pixel-segmented preview.",
-  },
-  "settings.smooth_vector_preview_hint": {
-    zh: "默认开启，仅影响原生矢量模式的浏览器 3D 显示，不改变 3MF、材料或打印质量。可在兼容性排查时临时关闭。",
-    en: "On by default. This affects only browser 3D display for native Vector mode; it does not change the 3MF, materials, or print quality. Turn it off temporarily for compatibility troubleshooting.",
-  },
-  "settings.smooth_vector_preview_help_aria": {
-    zh: "关于平滑 SVG 轻量预览",
-    en: "About smooth lightweight SVG preview",
   },
   "settings.auto_replace_gradient_heading": {
     zh: "自动合并渐变色",
@@ -4115,10 +3311,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "默认关闭：预览保留原始渐变，由你在颜色工作站里按需替换。",
     en: "Off by default: previews keep the original banded gradient, you apply the fix manually from the Color Workstation.",
   },
-  "settings.auto_replace_gradient_tip": {
-    zh: "开启后，预览会等待颜色合并完成。关闭不会撤销已有合并；可在颜色工作站撤销，或关闭后重新导入原图。",
-    en: "Preview waits for color merging to finish. Turning this off does not undo existing merges; undo them in the Color Workstation or re-import the original image after disabling it.",
-  },
   action_preview_with_gradient: {
     zh: "预览并合并渐变色…",
     en: "Previewing and merging gradients…",
@@ -4127,8 +3319,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "将渐变合并为单色。已有合并可在颜色工作站撤销。",
     en: "Gradients become single colors. Undo applied merges in the Color Workstation.",
   },
-
-  // ==================== Settings Panel (Slicer Settings) ====================
   "settings.slicer_settings": {
     zh: "切片软件设置",
     en: "Slicer Settings",
@@ -4140,14 +3330,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   "settings.printer_model": {
     zh: "打印机型号",
     en: "Printer Model",
-  },
-  "settings.printer_options_load_failed": {
-    zh: "打印机列表加载失败：{error}",
-    en: "Failed to load printer options: {error}",
-  },
-  "settings.slicer_options_load_failed": {
-    zh: "切片器列表加载失败：{error}",
-    en: "Failed to load slicer options: {error}",
   },
   "settings.bed_size": {
     zh: "打印床尺寸",
@@ -4161,125 +3343,13 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "设备配置",
     en: "Device Profile",
   },
-  "settings.template_title": {
-    zh: "3MF 项目模板",
-    en: "3MF project template",
-  },
-  "settings.template_builtin": {
-    zh: "使用内置配置",
-    en: "Use built-in settings",
-  },
-  "settings.template_summary": {
-    zh: "导入当前切片软件保存的单盘 3MF 项目，沿用其中的耗材和全局工艺设置。模板须与所选打印机、喷嘴和切片软件匹配；不匹配时会报错。",
-    en: "Import a single-plate 3MF saved by the selected slicer to reuse its material and global process settings. The template must match the selected printer, nozzle and slicer; mismatches produce an error.",
-  },
   "settings.template_compatibility_note": {
     zh: "模板须匹配当前打印机、喷嘴和切片软件，不匹配时会报错。",
     en: "The template must match the current printer, nozzle, and slicer; mismatches produce an error.",
   },
-  "settings.template_hint": {
-    zh: "保留模板的速度、加速度、温度、流量、回抽和冷却设置。模型使用模板耗材槽位，槽位数量按生成流程保留或收紧。Lumina 按模型需要覆盖层高、线宽、墙层、顶底壳层和填充率；擦料塔按下方自动摆放选项处理。原模型、局部参数和修改器不导入。",
-    en: "Keeps the template's speed, acceleration, temperature, flow, retraction and cooling settings. The model uses template material slots; the workflow retains or compacts the slot table. Lumina overrides layer height, line width, walls, shells and infill as required by the model. Tower handling follows the automatic placement option below. Source geometry, local settings and modifiers are not imported.",
-  },
-  "settings.template_excluded": {
-    zh: "支持图像、矢量、材料档案、大幅分块和模型覆面导出。批量、拼图、校准和色块生成请先选择内置配置。",
-    en: "Supports image, vector, material-archive, large-format and model-surface exports. Select built-in settings for batch, puzzle, calibration and swatch generation.",
-  },
-  "settings.template_active_scope_hint": {
-    zh: "当前已选自定义模板；批量、拼图、校准和色块生成需先切回内置配置。",
-    en: "A custom template is selected. Switch to built-in settings before batch, puzzle, calibration or swatch generation.",
-  },
-  "settings.template_missing_option": {
-    zh: "所选模板在本机不可用",
-    en: "Selected template unavailable on this device",
-  },
-  "settings.template_missing": {
-    zh: "模板仅保存在本机，分享配方不会携带模板文件。请在本机导入原项目并重新选择，或切回内置配置；生成时不会静默替换模板。",
-    en: "Templates are stored locally; shared recipes do not contain the template file. Import the source project on this device and select it again, or choose built-in settings. Generation will not silently replace the template.",
-  },
-  "settings.template_name": {
-    zh: "模板名称（可选）",
-    en: "Template name (optional)",
-  },
-  "settings.template_file": {
-    zh: "3MF 项目文件",
-    en: "3MF project file",
-  },
-  "settings.template_choose_file": {
-    zh: "选择 3MF 文件",
-    en: "Choose 3MF file",
-  },
-  "settings.template_change_file": {
-    zh: "重新选择文件",
-    en: "Choose another file",
-  },
-  "settings.template_metadata": {
-    zh: "{printer} · {slicer} · {nozzle} mm · {count} 个耗材槽位",
-    en: "{printer} · {slicer} · {nozzle} mm · {count} material slots",
-  },
-  "settings.template_import": {
-    zh: "导入模板",
-    en: "Import template",
-  },
-  "settings.template_delete": {
-    zh: "删除模板",
-    en: "Delete template",
-  },
-  "settings.template_load_error": {
-    zh: "无法加载模板，请重新打开设置重试。",
-    en: "Could not load templates. Reopen Settings to retry.",
-  },
-  "settings.template_file_error": {
-    zh: "请选择 .3mf 项目文件。",
-    en: "Choose a .3mf project file.",
-  },
-  "settings.template_import_error": {
-    zh: "模板导入失败：",
-    en: "Template import failed:",
-  },
-  "settings.template_delete_error": {
-    zh: "模板删除失败，请重试：",
-    en: "Could not delete the template. Retry:",
-  },
-  "settings.base_layer_height_modifier": {
-    zh: "底板层高修改器",
-    en: "Base-plate layer-height modifier",
-  },
-  "settings.base_layer_height_modifier_desc": {
-    zh: "生成 3MF 时会计入固定首层，并选择能准确落在底板边界、且符合当前机型限制的较粗层高，缩短底板耗时并避免余数导致少层。仅对当前设置中选择的兼容切片软件生效，并使用各自的机器配置；浮雕、双面模型或没有安全可选值时会自动跳过。",
-    en: "When generating a 3MF, this accounts for the fixed first layer and selects a compatible coarser height that lands exactly on the backing boundary and fits the selected printer. It applies only to the compatible slicer selected in Settings and uses that slicer's own machine profile; reliefs, double-sided prints, and cases where no safe value exists are skipped.",
-  },
-  "settings.wipe_tower_auto_placement": {
-    zh: "擦料塔自动摆放",
-    en: "Automatic wipe-tower placement",
-  },
-  "settings.wipe_tower_auto_placement_desc": {
-    zh: "生成 3MF 时，Lumina 会根据所选打印机的可打印区域自动移动模型，并调整擦料塔的位置和尺寸来避免碰撞。关闭后会保留切片软件模板里的擦料塔参数，需要你在切片软件中自行检查和调整。",
-    en: "When generating a 3MF, Lumina uses the selected printer's build area to move the model and adjust the wipe tower's position and size to avoid collisions. Turn this off to keep the slicer template's tower settings and check the layout manually in your slicer.",
-  },
   "settings.custom_slicer_path": {
     zh: "手动切片软件路径",
     en: "Manual slicer app path",
-  },
-  "settings.prusa_preview_help": {
-    zh: "Prusa 工程使用上方所示版本的预览格式。多色导出需要 MMU 或足够的打印头；内置配置使用原生默认的 0.4 mm 喷嘴。",
-    en: "Prusa projects use the preview format of the version shown above. Multicolor exports need an MMU or enough print heads. Bundled profiles use the native default 0.4 mm nozzle.",
-  },
-  "settings.custom_slicer_path_help": {
-    zh: "macOS 可粘贴 .app 路径，例如 /Applications/Bambu Studio.app；保存后会优先用于打开 3MF。",
-    en: "On macOS, paste a .app path such as /Applications/Bambu Studio.app. Saved paths are preferred when opening 3MF files.",
-  },
-  "settings.custom_slicer_path_placeholder": {
-    zh: "/Applications/Bambu Studio.app",
-    en: "/Applications/Bambu Studio.app",
-  },
-  "settings.custom_slicer_save": {
-    zh: "校验并保存",
-    en: "Validate & Save",
-  },
-  "settings.custom_slicer_clear": {
-    zh: "清除",
-    en: "Clear",
   },
   "settings.nozzle_count": {
     zh: "喷头数量",
@@ -4297,8 +3367,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "模型生成中...",
     en: "Generating model...",
   },
-
-  // ==================== App Header ====================
   app_header_title: {
     zh: "Lumina Studio 2",
     en: "Lumina Studio 2",
@@ -4371,8 +3439,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "取消",
     en: "Cancel",
   },
-
-  // ==================== LUT Manager Panel ====================
   lut_manager_title: {
     zh: "LUT 合并工具",
     en: "LUT Merge Tool",
@@ -4381,84 +3447,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "将多个 LUT 合并为一个，支持 Delta-E 去重。主 LUT 必须为 6-Color 或 8-Color 模式。",
     en: "Merge multiple LUTs into one with Delta-E dedup. Primary LUT must be 6-Color or 8-Color mode.",
   },
-  lut_manager_primary_label: {
-    zh: "主 LUT",
-    en: "Primary LUT",
-  },
-  lut_manager_primary_placeholder: {
-    zh: "选择主 LUT...",
-    en: "Select primary LUT...",
-  },
-  lut_manager_loading: {
-    zh: "加载中...",
-    en: "Loading...",
-  },
-  lut_manager_primary_mode_invalid: {
-    zh: "主 LUT 必须为 6-Color 或 8-Color 模式",
-    en: "Primary LUT must be 6-Color or 8-Color mode",
-  },
-  lut_manager_secondary_label: {
-    zh: "副 LUT",
-    en: "Secondary LUTs",
-  },
-  lut_manager_no_secondary: {
-    zh: "无可用的副 LUT",
-    en: "No secondary LUTs available",
-  },
-  lut_manager_select_primary_first: {
-    zh: "请先选择主 LUT",
-    en: "Please select a primary LUT first",
-  },
-  lut_manager_dedup_label: {
-    zh: "去重阈值",
-    en: "Dedup Threshold",
-  },
-  lut_manager_dedup_hint: {
-    zh: "0 = 仅精确去重，值越大去除越多相近色",
-    en: "0 = exact dedup only, higher = remove more similar colors",
-  },
-  lut_manager_merge_btn: {
-    zh: "合并并保存",
-    en: "Merge & Save",
-  },
-  lut_manager_merge_success: {
-    zh: "✓ 合并成功！",
-    en: "✓ Merge successful!",
-  },
-  lut_manager_merge_before: {
-    zh: "合并前",
-    en: "Before",
-  },
-  lut_manager_merge_after: {
-    zh: "合并后",
-    en: "After",
-  },
-  lut_manager_exact_dupes: {
-    zh: "精确去重",
-    en: "Exact dupes",
-  },
-  lut_manager_similar_removed: {
-    zh: "相近色去除",
-    en: "Similar removed",
-  },
-  lut_manager_file: {
-    zh: "文件",
-    en: "File",
-  },
-  lut_manager_close_error: {
-    zh: "关闭错误",
-    en: "Close error",
-  },
-  lut_manager_mode_summary: {
-    zh: "模式 {mode} · 共 {count} 色",
-    en: "Mode {mode} · {count} colors",
-  },
-  lut_manager_selected_count: {
-    zh: "已选择 {count} 个副 LUT",
-    en: "{count} secondary LUTs selected",
-  },
-
-  // ==================== LUT Details Panel ====================
   lut_details_title: {
     zh: "LUT 详情浏览",
     en: "LUT Details Browser",
@@ -4467,524 +3455,13 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "查找 LUT，并查看其颜色、材料和分布图。",
     en: "Find LUTs and inspect their colors, materials, and distribution charts.",
   },
-  lut_details_query_label: {
-    zh: "筛选 LUT",
-    en: "Filter LUTs",
-  },
-  lut_details_query_placeholder: {
-    zh: "输入名称、材料或别名",
-    en: "Search by name, material, or alias",
-  },
-  lut_details_manufacturer_label: {
-    zh: "制造商",
-    en: "Manufacturer",
-  },
-  lut_details_manufacturer_placeholder: {
-    zh: "选择制造商...",
-    en: "Select manufacturer...",
-  },
-  lut_details_lut_label: {
-    zh: "LUT 方案",
-    en: "LUT",
-  },
-  lut_details_lut_placeholder: {
-    zh: "选择 LUT...",
-    en: "Select LUT...",
-  },
-  lut_details_load_action: {
-    zh: "加载 LUT",
-    en: "Load LUT",
-  },
-  lut_details_load_hint: {
-    zh: "选择 LUT 后点击加载。",
-    en: "Select a LUT, then click load.",
-  },
-  lut_details_pending_loaded_notice: {
-    zh: "当前显示的是已加载 LUT，点击加载后更新。",
-    en: "You are viewing the loaded LUT. Click load to update it.",
-  },
-  lut_details_loading_selected: {
-    zh: "正在加载所选 LUT...",
-    en: "Loading selected LUT...",
-  },
-  lut_details_catalog_loading: {
-    zh: "正在加载 LUT 目录...",
-    en: "Loading LUT catalog...",
-  },
-  lut_details_close_error: {
-    zh: "关闭错误",
-    en: "Dismiss error",
-  },
-  lut_details_no_matches: {
-    zh: "没有匹配的 LUT，请调整筛选条件。",
-    en: "No LUTs match the current filters.",
-  },
-  lut_details_summary_title: {
-    zh: "摘要",
-    en: "Summary",
-  },
-  lut_details_summary_desc: {
-    zh: "当前 LUT 的基本信息。",
-    en: "Core information for the current LUT.",
-  },
-  lut_details_no_detail: {
-    zh: "请选择一个 LUT。",
-    en: "Select a LUT.",
-  },
-  lut_details_loading: {
-    zh: "加载详情中...",
-    en: "Loading details...",
-  },
-  lut_details_error_load_catalog: {
-    zh: "LUT 详情目录加载失败",
-    en: "Failed to load LUT details catalog",
-  },
-  lut_details_error_load_detail: {
-    zh: "LUT 详情加载失败",
-    en: "Failed to load LUT details",
-  },
   lut_error_missing_refresh: {
     zh: "该 LUT 已不存在，请刷新列表后重试。",
     en: "The selected LUT no longer exists. Refresh the list and try again.",
   },
-  lut_details_summary_name: {
-    zh: "名称",
-    en: "Name",
-  },
-  lut_details_summary_manufacturer: {
-    zh: "制造商",
-    en: "Manufacturer",
-  },
-  lut_details_summary_material: {
-    zh: "材料",
-    en: "Material",
-  },
-  lut_details_summary_color_mode: {
-    zh: "色彩模式",
-    en: "Color Mode",
-  },
-  lut_details_summary_color_count: {
-    zh: "颜色数",
-    en: "Color Count",
-  },
-  lut_details_summary_source_kind: {
-    zh: "来源类型",
-    en: "Source Kind",
-  },
-  lut_details_summary_path: {
-    zh: "公开引用",
-    en: "Public reference",
-  },
-  lut_details_metadata_title: {
-    zh: "类型化元数据",
-    en: "Typed Metadata",
-  },
-  lut_details_metadata_desc: {
-    zh: "结构化参数与打印设置。",
-    en: "Structured parameters and print settings.",
-  },
-  lut_details_metadata_schema: {
-    zh: "Schema",
-    en: "Schema",
-  },
-  lut_details_metadata_manufacturer_source: {
-    zh: "制造商来源",
-    en: "Manufacturer Source",
-  },
-  lut_details_metadata_material_source: {
-    zh: "材料来源",
-    en: "Material Source",
-  },
-  lut_details_metadata_max_color_layers: {
-    zh: "最大颜色层数",
-    en: "Max Color Layers",
-  },
-  lut_details_metadata_layer_height: {
-    zh: "层高",
-    en: "Layer Height",
-  },
-  lut_details_metadata_line_width: {
-    zh: "线宽",
-    en: "Line Width",
-  },
-  lut_details_metadata_base_layers: {
-    zh: "底层数",
-    en: "Base Layers",
-  },
-  lut_details_metadata_base_channel: {
-    zh: "基础通道",
-    en: "Base Channel",
-  },
-  lut_details_metadata_layer_order: {
-    zh: "层顺序",
-    en: "Layer Order",
-  },
-  lut_details_metadata_coverage: {
-    zh: "覆盖统计",
-    en: "Coverage",
-  },
-  lut_details_coverage_summary: {
-    zh: "{entries} 条记录 / {points} 个点",
-    en: "{entries} entries / {points} plotted points",
-  },
-  lut_details_capabilities_title: {
-    zh: "能力",
-    en: "Capabilities",
-  },
-  lut_details_capabilities_desc: {
-    zh: "该 LUT 声明的能力。",
-    en: "Capabilities declared by this LUT.",
-  },
-  lut_details_capabilities_empty: {
-    zh: "无能力信息",
-    en: "No capabilities",
-  },
-  lut_details_supported_modes_title: {
-    zh: "支持模式",
-    en: "Supported Modes",
-  },
-  lut_details_supported_modes_desc: {
-    zh: "可用的层数与层高组合。",
-    en: "Available layer-count and layer-height combinations.",
-  },
-  lut_details_supported_modes_empty: {
-    zh: "无支持模式",
-    en: "No supported modes",
-  },
-  lut_details_supported_mode_item: {
-    zh: "{layers} 层 · {height} mm",
-    en: "{layers} layers · {height} mm",
-  },
-  lut_details_raw_metadata_title: {
-    zh: "LUT 原始元数据",
-    en: "Raw LUT Metadata",
-  },
-  lut_details_raw_metadata_desc: {
-    zh: "",
-    en: "",
-  },
-  lut_details_no_raw_metadata: {
-    zh: "{}",
-    en: "{}",
-  },
-  lut_details_palette_title: {
-    zh: "调色板",
-    en: "Palette",
-  },
-  lut_details_palette_desc: {
-    zh: "颜色、材料与色值对应关系。",
-    en: "Color, material, and color-value mappings.",
-  },
-  lut_details_palette_count: {
-    zh: "{count} 项",
-    en: "{count} entries",
-  },
-  lut_details_palette_color: {
-    zh: "颜色",
-    en: "Color",
-  },
-  lut_details_palette_material: {
-    zh: "材料",
-    en: "Material",
-  },
-  lut_details_palette_hex: {
-    zh: "HEX",
-    en: "Hex",
-  },
-  lut_details_palette_unknown: {
-    zh: "未知",
-    en: "Unknown",
-  },
-  lut_details_no_palette: {
-    zh: "没有调色板数据。",
-    en: "No palette data.",
-  },
-  lut_details_lab_chart_title: {
-    zh: "Lab 图",
-    en: "Lab Chart",
-  },
-  lut_details_lab_chart_desc: {
-    zh: "显示颜色在 Lab a*/b* 平面上的分布。X 轴为 a*，负方向偏绿、正方向偏红；Y 轴为 b*，负方向偏蓝、正方向偏黄。亮度维度 L* 在该图中不显示。",
-    en: "Shows the color distribution on the Lab a*/b* plane. The X axis is a*, with negative values toward green and positive values toward red; the Y axis is b*, with negative values toward blue and positive values toward yellow. The L* lightness dimension is not shown in this chart.",
-  },
-  lut_details_lab_chart_3d_desc: {
-    zh: "显示颜色在 Lab 三维空间中的分布。X 轴为 a*，负方向偏绿、正方向偏红；Y 轴为 L*，负方向更暗、正方向更亮；Z 轴为 b*，负方向偏蓝、正方向偏黄。",
-    en: "Shows the color distribution in the Lab 3D space. The X axis is a*, with negative values toward green and positive values toward red; the Y axis is L*, with negative values darker and positive values lighter; the Z axis is b*, with negative values toward blue and positive values toward yellow.",
-  },
-  lut_details_lab_view_2d: {
-    zh: "2D",
-    en: "2D",
-  },
-  lut_details_lab_view_3d: {
-    zh: "3D",
-    en: "3D",
-  },
-  lut_details_lab_chart_x: {
-    zh: "a* 轴",
-    en: "a* axis",
-  },
-  lut_details_lab_chart_y: {
-    zh: "b* 轴",
-    en: "b* axis",
-  },
-  lut_details_lab_chart_footer: {
-    zh: "L 范围: {lRange} | a 范围: {aRange} | b 范围: {bRange}",
-    en: "L range: {lRange} | a range: {aRange} | b range: {bRange}",
-  },
-  lut_details_lab_3d_axis_x: {
-    zh: "X = a*（-绿 / +红）",
-    en: "X = a* (-green / +red)",
-  },
-  lut_details_lab_3d_axis_y: {
-    zh: "Y = L*（暗 → 亮）",
-    en: "Y = L* (dark -> light)",
-  },
-  lut_details_lab_3d_axis_z: {
-    zh: "Z = b*（-蓝 / +黄）",
-    en: "Z = b* (-blue / +yellow)",
-  },
-  lut_details_lab_3d_loading_hull: {
-    zh: "正在生成 3D 外壳...",
-    en: "Generating the 3D hull...",
-  },
-  lut_details_lab_3d_error_hull: {
-    zh: "3D 外壳生成失败，已仅显示点云。",
-    en: "The 3D hull failed to generate. Only the point cloud is shown.",
-  },
-  lut_details_lab_3d_reference_toggle: {
-    zh: "参考切片",
-    en: "Reference Slice",
-  },
-  lut_details_lab_3d_reference_status: {
-    zh: "参考切片 · L* {lightness}",
-    en: "Reference Slice · L* {lightness}",
-  },
-  lut_details_lab_3d_reference_slider: {
-    zh: "参考切片 L*",
-    en: "Reference Slice L*",
-  },
-  lut_details_rgb_chart_title: {
-    zh: "RGB 投影视图",
-    en: "RGB Projection Chart",
-  },
-  lut_details_rgb_chart_desc: {
-    zh: "显示颜色在 RGB 空间中的整体分布趋势。由于采用二维等距投影表示，沿 R=G=B 的中性轴，也就是黑到白的第三维度，在该图中不直接显示，因此不适合用于精确读取单独通道值。",
-    en: "Shows the overall distribution trend in RGB space. Because this chart uses a 2D isometric projection, the third dimension along the neutral R=G=B axis, from black to white, is not shown directly, so the chart is not suitable for precise single-channel readings.",
-  },
-  lut_details_rgb_chart_x: {
-    zh: "投影 X",
-    en: "Projection X",
-  },
-  lut_details_rgb_chart_y: {
-    zh: "投影 Y",
-    en: "Projection Y",
-  },
-  lut_details_rgb_chart_footer: {
-    zh: "原始通道范围 R: {rRange} | G: {gRange} | B: {bRange}",
-    en: "Raw channel ranges R: {rRange} | G: {gRange} | B: {bRange}",
-  },
-  lut_details_hue_lightness_chart_title: {
-    zh: "色相 × 相对亮度",
-    en: "Hue × Relative Lightness",
-  },
-  lut_details_hue_lightness_chart_desc: {
-    zh: "显示各色相上的相对亮度分布，用于观察不同色相对应的亮度覆盖情况。饱和度维度在该图中不显示。",
-    en: "Shows the relative lightness distribution across hues, so you can inspect the lightness coverage for each hue. The saturation dimension is not shown in this chart.",
-  },
-  lut_details_hue_lightness_chart_x: {
-    zh: "色相 (°)",
-    en: "Hue (°)",
-  },
-  lut_details_hue_lightness_chart_y: {
-    zh: "相对亮度 (%)",
-    en: "Relative Lightness (%)",
-  },
-  lut_details_hue_lightness_chart_footer: {
-    zh: "相对亮度范围: {lRange} | 色相范围: {hRange}",
-    en: "Relative lightness range: {lRange} | Hue range: {hRange}",
-  },
-  lut_details_hue_chroma_chart_title: {
-    zh: "色相 × 饱和度",
-    en: "Hue × Saturation",
-  },
-  lut_details_hue_chroma_chart_desc: {
-    zh: "显示各色相上的相对饱和度分布，用于观察不同色相对应的饱和度覆盖情况。亮度维度在该图中不显示。",
-    en: "Shows the relative saturation distribution across hues, so you can inspect the saturation coverage for each hue. The lightness dimension is not shown in this chart.",
-  },
-  lut_details_hue_chroma_chart_x: {
-    zh: "色相 (°)",
-    en: "Hue (°)",
-  },
-  lut_details_hue_chroma_chart_y: {
-    zh: "相对饱和度 (%)",
-    en: "Relative Saturation (%)",
-  },
-  lut_details_hue_chroma_chart_footer: {
-    zh: "相对饱和度范围: {cRange} | 色相范围: {hRange}",
-    en: "Relative saturation range: {cRange} | Hue range: {hRange}",
-  },
-  lut_details_hue_chart_omitted_neutral: {
-    zh: "低饱和、色相未定义的点未显示：{count}",
-    en: "Low-saturation points with undefined hue are not shown: {count}",
-  },
-  lut_details_no_chart_points: {
-    zh: "暂无点位数据",
-    en: "No point data available",
-  },
-
   lut_compare_title: {
     zh: "LUT 对比工具",
     en: "LUT Compare Tool",
-  },
-  lut_compare_desc: {
-    zh: "按同配方比较两个 LUT 的颜色偏移，适用于耗材、批次和重复校准的一致性分析。",
-    en: "Compare two LUTs by shared recipe to measure material, batch, and calibration drift.",
-  },
-  lut_compare_lut_a_label: {
-    zh: "基准 LUT",
-    en: "Baseline LUT",
-  },
-  lut_compare_lut_b_label: {
-    zh: "对比 LUT",
-    en: "Comparison LUT",
-  },
-  lut_compare_lut_a_placeholder: {
-    zh: "选择基准 LUT...",
-    en: "Select baseline LUT...",
-  },
-  lut_compare_lut_b_placeholder: {
-    zh: "选择对比 LUT...",
-    en: "Select comparison LUT...",
-  },
-  lut_compare_compare_btn: {
-    zh: "开始对比",
-    en: "Compare LUTs",
-  },
-  lut_compare_result_title: {
-    zh: "对比结果",
-    en: "Comparison Result",
-  },
-  lut_compare_summary: {
-    zh: "已比较 {lutA} 与 {lutB} 的 {count} 个共享配方。",
-    en: "Compared {count} shared recipes between {lutA} and {lutB}.",
-  },
-  lut_compare_matched: {
-    zh: "共享配方",
-    en: "Shared Recipes",
-  },
-  lut_compare_coverage_a: {
-    zh: "A 覆盖率",
-    en: "A Coverage",
-  },
-  lut_compare_coverage_b: {
-    zh: "B 覆盖率",
-    en: "B Coverage",
-  },
-  lut_compare_mean: {
-    zh: "平均 ΔE00",
-    en: "Mean ΔE00",
-  },
-  lut_compare_p95: {
-    zh: "P95 ΔE00",
-    en: "P95 ΔE00",
-  },
-  lut_compare_max: {
-    zh: "最大 ΔE00",
-    en: "Max ΔE00",
-  },
-  lut_compare_identical: {
-    zh: "RGB 完全一致",
-    en: "Exact RGB Matches",
-  },
-  lut_compare_warnings_title: {
-    zh: "注意事项",
-    en: "Warnings",
-  },
-  lut_compare_warning_mode_mismatch: {
-    zh: "LUT 模式不一致：{modeA} vs {modeB}",
-    en: "LUT modes differ: {modeA} vs {modeB}",
-  },
-  lut_compare_warning_layer_count_mismatch: {
-    zh: "配方层数不一致：{countA} vs {countB}",
-    en: "Recipe layer counts differ: {countA} vs {countB}",
-  },
-  lut_compare_warning_layer_height_mismatch: {
-    zh: "层高不一致：{values}",
-    en: "Layer heights differ: {values}",
-  },
-  lut_compare_warning_line_width_mismatch: {
-    zh: "线宽不一致：{values}",
-    en: "Line widths differ: {values}",
-  },
-  lut_compare_warning_no_shared_recipes: {
-    zh: "没有共享配方，统计结果已归零。",
-    en: "No shared recipes were found, so comparison metrics were zeroed.",
-  },
-  lut_compare_warning_row_mismatch: {
-    zh: "{label} 的 rgb/stacks 行数不一致：rgb={rgb}，stacks={stacks}；已仅使用前 {used} 行。",
-    en: "{label} has mismatched rgb/stacks rows: rgb={rgb}, stacks={stacks}; only the first {used} rows were used.",
-  },
-  lut_compare_warning_duplicate_recipes: {
-    zh: "{label} 存在 {count} 条重复配方记录；每个配方仅保留第一条。",
-    en: "{label} contains {count} duplicate recipe rows; only the first row for each recipe was kept.",
-  },
-  lut_compare_warning_generic: {
-    zh: "对比过程中返回了额外警告，请结合结果谨慎解读。",
-    en: "Additional warnings were returned during comparison; please interpret the result with care.",
-  },
-  lut_compare_worst_title: {
-    zh: "最大差异配方",
-    en: "Largest Recipe Diffs",
-  },
-  lut_compare_worst_desc: {
-    zh: "展示共享配方中差异最大的若干条目，帮助快速定位色偏最明显的配方。",
-    en: "Shows the shared recipes with the largest differences so the biggest color shifts are easy to spot.",
-  },
-  lut_compare_delta: {
-    zh: "ΔE00",
-    en: "ΔE00",
-  },
-  lut_compare_no_result: {
-    zh: "选择两个 LUT 后即可开始对比。",
-    en: "Select two LUTs to start comparing.",
-  },
-  lut_compare_no_diffs: {
-    zh: "当前没有可展示的共享配方差异。",
-    en: "There are no shared recipe diffs to display.",
-  },
-
-  // ==================== Calibration Panel ====================
-  cal_color_mode_label: {
-    zh: "颜色模式",
-    en: "Color Mode",
-  },
-  cal_color_mode_hint: {
-    zh: "选择要生成的校准板颜色模式。",
-    en: "Select the color mode for the calibration board.",
-  },
-  cal_block_size_label: {
-    zh: "色块尺寸",
-    en: "Block Size",
-  },
-  cal_block_size_hint: {
-    zh: "定义单个色块的边长（毫米）。推荐值: 5.00mm。",
-    en: "Define the edge length of a single block (in mm). Recommended: 5.00mm.",
-  },
-  cal_gap_label: {
-    zh: "色块间距",
-    en: "Block Gap",
-  },
-  cal_gap_hint: {
-    zh: "定义相邻色块之间的间隙（毫米）。推荐值: 0.84mm。",
-    en: "Define the gap between adjacent blocks (in mm). Recommended: 0.84mm.",
-  },
-  cal_backing_thickness_label: {
-    zh: "底板厚度",
-    en: "Backing Thickness",
-  },
-  cal_backing_thickness_hint: {
-    zh: "调整底板层的物理厚度（毫米）。每一格对应一层打印层（0.08 mm），推荐值: 1.20 mm。",
-    en: "Adjust the backing layer thickness in millimeters. Each tick equals one print layer (0.08 mm); recommended: 1.20 mm.",
   },
   cal_generate_btn_panel: {
     zh: "生成校准板",
@@ -4994,143 +3471,9 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "校准板生成失败，请稍后重试。",
     en: "Calibration generation failed. Please try again.",
   },
-  cal_download_3mf: {
-    zh: "下载校准文件",
-    en: "Download Calibration File",
-  },
-  cal_8color_full_export_label: {
-    zh: "导出全部 8 色配方",
-    en: "Export Full 8-Color Recipes",
-  },
-  cal_8color_full_export_hint: {
-    zh: "生成多页 ZIP，每页包含 3MF 和对应配方 JSON，不影响现有两页提取流程。",
-    en: "Generate a multi-page ZIP with a 3MF and matching recipe JSON for each page without changing the existing two-page extraction flow.",
-  },
-  cal_8color_full_export_on: {
-    zh: "全量",
-    en: "Full",
-  },
-  cal_8color_full_export_off: {
-    zh: "精简",
-    en: "Compact",
-  },
-  cal_preview_alt: {
-    zh: "校准板预览",
-    en: "Calibration preview",
-  },
-
-  // ==================== Extractor Panel ====================
-  ext_color_mode_label: {
-    zh: "颜色模式",
-    en: "Color Mode",
-  },
-  ext_color_mode_hint: {
-    zh: "选择与您打印的校准板对应的颜色模式。不同的模式会决定提取颜色时使用的色块数量和布局。",
-    en: "Select the color mode corresponding to your printed calibration board. This determines the number and layout of color blocks extracted.",
-  },
-  ext_page_label: {
-    zh: "校准板页码",
-    en: "Board Page",
-  },
-  ext_page_hint: {
-    zh: "选择当前上传照片对应的校准板页码。部分颜色模式（如 8色 或 5色扩展）由多张校准板组成。",
-    en: "Select the page number for the current photo. Some color modes (like 8-Color or 5-Color Extended) span multiple boards.",
-  },
-  ext_page_number_prefix: {
-    zh: "",
-    en: "Page ",
-  },
-  ext_page_number_suffix: {
-    zh: "号",
-    en: "",
-  },
-  ext_upload_label: {
-    zh: "上传校准板照片",
-    en: "Upload Calibration Board Photo",
-  },
-  ext_offset_x_label: {
-    zh: "水平偏移 (offset_x)",
-    en: "Horizontal Offset (offset_x)",
-  },
-  ext_offset_x_hint: {
-    zh: "水平方向位移校正。向右偏移为正，向左为负，单位为像素。",
-    en: "Horizontal displacement correction. Positive moves right, negative moves left, in pixels.",
-  },
-  ext_offset_y_label: {
-    zh: "垂直偏移 (offset_y)",
-    en: "Vertical Offset (offset_y)",
-  },
-  ext_offset_y_hint: {
-    zh: "垂直方向位移校正。向下偏移为正，向上为负，单位为像素。",
-    en: "Vertical displacement correction. Positive moves down, negative moves up, in pixels.",
-  },
-  ext_zoom_label: {
-    zh: "缩放 (zoom)",
-    en: "Zoom",
-  },
-  ext_zoom_hint: {
-    zh: "对检测到的棋盘格进行缩放校正。1.0 表示原始尺寸，小于 1 则缩小，大于 1 则放大。",
-    en: "Scale correction for the detected checkerboard. 1.0 means original size; less than 1 shrinks, greater than 1 enlarges.",
-  },
-  ext_distortion_label: {
-    zh: "畸变校正 (distortion)",
-    en: "Distortion Correction",
-  },
-  ext_distortion_hint: {
-    zh: "桶形/枕形畸变校正系数。正值矫正桶形畸变，负值矫正枕形畸变，0 表示不校正。",
-    en: "Barrel/pincushion distortion correction coefficient. Positive corrects barrel distortion, negative corrects pincushion, zero disables correction.",
-  },
-  ext_vignette_label: {
-    zh: "暗角校正",
-    en: "Vignette Correction",
-  },
-  ext_vignette_hint: {
-    zh: "自动检测并补偿镜头暗角导致的边缘亮度下降，使颜色提取更均匀准确。",
-    en: "Automatically detects and compensates for edge brightness falloff caused by lens vignetting for more uniform and accurate color extraction.",
-  },
-  ext_auto_wb_label: {
-    zh: "自动白平衡",
-    en: "Auto White Balance",
-  },
-  ext_auto_wb_hint: {
-    zh: "自动校正图像的白平衡，将白色参考块还原为标准白色，使整体色彩更准确。",
-    en: "Automatically corrects the image white balance, restoring the white reference patch to standard white for more accurate overall colors.",
-  },
-  ext_colorchecker_label: {
-    zh: "ColorChecker 校色",
-    en: "ColorChecker Calibration",
-  },
-  ext_colorchecker_hint: {
-    zh: "启用后将使用图片中的 ColorChecker 色卡计算颜色校正矩阵 (CCM)，先校正图片颜色再进行提取，适用于照片色温偏差较大的场景。",
-    en: "When enabled, computes a Color Correction Matrix (CCM) from the ColorChecker card in the image, applying color correction before extraction. Useful when photos have significant color temperature deviation.",
-  },
-  ext_cc_step1_title: {
-    zh: "第 1 步：标记 ColorChecker 色卡",
-    en: "Step 1: Mark ColorChecker Card",
-  },
-  ext_cc_step1_hint: {
-    zh: "请在图片上点击 ColorChecker 色卡的 4 个角点",
-    en: "Click the 4 corners of the ColorChecker card in the image",
-  },
-  ext_cc_warp_btn: {
-    zh: "生成预览",
-    en: "Generate Preview",
-  },
-  ext_cc_calibrate_btn: {
-    zh: "执行校色",
-    en: "Calibrate",
-  },
   ext_cc_clear_corners_btn: {
     zh: "清除色卡角点",
     en: "Clear Card Corners",
-  },
-  ext_cc_step_review_title: {
-    zh: "检查采样点",
-    en: "Review Patch Points",
-  },
-  ext_cc_step_review_hint: {
-    zh: "下方为校色卡透视展开预览，标注了 24 个采样点。如有偏差，先选择编号再在图上点击新的位置来修正；确认无误后点击「执行校色」。",
-    en: "Below is the warped ColorChecker preview with 24 sampling points. To adjust, select a patch number then click its correct position on the image. When satisfied, click Calibrate.",
   },
   ext_cc_step2_title: {
     zh: "第 2 步：标记校准板",
@@ -5140,566 +3483,18 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "校色完成，请在校正后的图片上点击校准板的 4 个角点，然后提取",
     en: "Calibration done. Click the 4 corners of the calibration board on the corrected image, then extract.",
   },
-  ext_cc_dialog_title: {
-    zh: "ColorChecker 色卡校色",
-    en: "ColorChecker Calibration",
-  },
   ext_cc_close_btn: {
     zh: "关闭",
     en: "Close",
-  },
-  ext_cc_open_dialog_btn: {
-    zh: "打开校色工具",
-    en: "Open Calibration Tool",
-  },
-  ext_cc_recalibrate_btn: {
-    zh: "重新校色 / 替换",
-    en: "Recalibrate / Replace",
-  },
-  ext_cc_auto_detect_btn: {
-    zh: "自动定位色卡",
-    en: "Auto Locate Card",
-  },
-  ext_cc_auto_detect_success: {
-    zh: "已自动定位色卡",
-    en: "Card auto-located",
-  },
-  ext_cc_auto_detect_failed: {
-    zh: "自动定位失败，请手动点选四角",
-    en: "Auto locate failed. Mark the four corners manually.",
-  },
-  ext_cc_corner_adjust_hint: {
-    zh: "按顺序点选四角；点完后可拖动圆点，或先选中角点再在图片上点击新位置。",
-    en: "Mark the four corners in order. After that, drag a handle or select a corner and click a new position.",
-  },
-  ext_cc_corner_label: {
-    zh: "色卡角点",
-    en: "Card corner",
-  },
-  ext_cc_patch_orientation_label: {
-    zh: "色块方向",
-    en: "Patch Order",
-  },
-  ext_cc_patch_orientation_normal: {
-    zh: "正常",
-    en: "Normal",
-  },
-  ext_cc_patch_orientation_rotate_180: {
-    zh: "旋转 180°",
-    en: "Rotated 180°",
-  },
-  ext_cc_patch_orientation_flip_horizontal: {
-    zh: "水平镜像",
-    en: "Mirrored Horizontally",
-  },
-  ext_cc_patch_orientation_flip_vertical: {
-    zh: "垂直镜像",
-    en: "Mirrored Vertically",
-  },
-  ext_cc_missing_image: {
-    zh: "请先选择图片",
-    en: "Choose an image first",
-  },
-  ext_cc_status_preparing: {
-    zh: "正在生成校色预览",
-    en: "Preparing calibration preview",
-  },
-  ext_cc_upload_progress: {
-    zh: "正在上传原图 {percent}%",
-    en: "Uploading source image {percent}%",
-  },
-  ext_cc_upload_progress_label: {
-    zh: "原图上传进度",
-    en: "Source image upload progress",
-  },
-  ext_cc_source_prepare_timeout: {
-    zh: "校色器原图上传或预览生成超时。图片较大或网络较慢时可能发生，请重试或使用更快网络。",
-    en: "Timed out while uploading the source image or preparing its preview. This can happen with large images or slow networks. Please retry or use a faster connection.",
-  },
-  ext_cc_source_prepare_failed: {
-    zh: "原图上传或预览生成失败，请重试。",
-    en: "Failed to upload the source image or prepare its preview. Please retry.",
-  },
-  ext_cc_auto_detect_timeout: {
-    zh: "ColorChecker 自动识别超时。请重试，或手动点选四个色卡角点。",
-    en: "ColorChecker auto detection timed out. Please retry or mark the four chart corners manually.",
-  },
-  ext_cc_warp_timeout: {
-    zh: "ColorChecker 透视预览生成超时。请重试，或检查角点是否框住完整色卡。",
-    en: "ColorChecker warp preview generation timed out. Please retry or check that the corners bound the full chart.",
-  },
-  ext_cc_calibrate_timeout: {
-    zh: "ColorChecker 校色计算超时。请重试；大 RAW/DNG 图片可能需要更长处理时间。",
-    en: "ColorChecker calibration timed out. Please retry; large RAW/DNG images can need more processing time.",
-  },
-  ext_cc_warp_ready: {
-    zh: "透视预览已生成，可执行校色",
-    en: "Warp preview is ready. You can calibrate now.",
-  },
-  ext_cc_warp_failed: {
-    zh: "透视预览生成失败",
-    en: "Failed to generate warp preview",
-  },
-  ext_cc_calibrate_failed: {
-    zh: "校色失败",
-    en: "Calibration failed",
-  },
-  ext_cc_result_ready: {
-    zh: "校色完成，请检查结果后确认使用。",
-    en: "Calibration is complete. Review the result before accepting it.",
   },
   ext_cc_confirm_preview_failed: {
     zh: "校色预览加载失败，请重试或重新执行校色。",
     en: "Failed to load the calibrated preview. Try again or recalibrate.",
   },
-  ext_cc_metric_mean: {
-    zh: "平均",
-    en: "Mean",
-  },
-  ext_cc_metric_median: {
-    zh: "中位",
-    en: "Median",
-  },
-  ext_cc_metric_p95: {
-    zh: "P95",
-    en: "P95",
-  },
-  ext_cc_metric_worst: {
-    zh: "最差",
-    en: "Worst",
-  },
-  ext_cc_metric_worst_patch: {
-    zh: "最差色块",
-    en: "Worst Patch",
-  },
-  ext_cc_metric_delta_e00: {
-    zh: "DeltaE00",
-    en: "DeltaE00",
-  },
-  ext_cc_luminance_curve: {
-    zh: "亮度曲线",
-    en: "Luminance Curve",
-  },
-  ext_cc_no_curve: {
-    zh: "暂无曲线",
-    en: "No curve",
-  },
-  ext_cc_calibrated_badge: {
-    zh: "已校色 ✓",
-    en: "Calibrated ✓",
-  },
-  ext_cc_confirm_title: {
-    zh: "校色结果确认",
-    en: "Calibration Result",
-  },
-  ext_cc_confirm_body: {
-    zh: "请检查下方校色后的图片。如果颜色看起来正确，点击「确认使用」将此校色结果用于后续提取；否则点击「重新校色」重新标记角点。",
-    en: "Review the calibrated image below. If colors look correct, click Accept to use it for extraction; otherwise click Retry to re-mark corners.",
-  },
-  ext_cc_compare_original: {
-    zh: "原图",
-    en: "Original",
-  },
-  ext_cc_compare_calibrated: {
-    zh: "校准后",
-    en: "Calibrated",
-  },
-  ext_cc_confirm_accept: {
-    zh: "确认使用",
-    en: "Accept",
-  },
-  ext_cc_confirm_reject: {
-    zh: "重新校色",
-    en: "Retry",
-  },
-  ext_cc_main_area_hint: {
-    zh: "24 色卡校色会在弹窗中进行，完成并确认后再继续选择 LUT 色卡四角。",
-    en: "The 24-patch correction runs in a popup. Continue picking LUT corners after you confirm.",
-  },
-  ext_cc_main_area_hint_upload: {
-    zh: "上传校准板照片后会自动弹出校色窗口；也可以稍后点「打开校色工具」手动打开。",
-    en: "Uploading the calibration board photo opens the correction popup automatically. You can also reopen it later with Open Calibration Tool.",
-  },
-  ext_cc_advanced_toggle: {
-    zh: "高级选项",
-    en: "Advanced Options",
-  },
-  ext_cc_advanced_hint: {
-    zh: "默认使用 3x3 矩阵校色。只有需要对比算法、采样方式或灰阶归一化时再打开。",
-    en: "The default uses a 3x3 matrix. Enable this only when comparing algorithms, sampling, or gray-axis normalization.",
-  },
-  ext_cc_algorithm_label: {
-    zh: "校色算法",
-    en: "Calibration Algorithm",
-  },
-  ext_cc_algorithm_matrix_3x3: {
-    zh: "3x3 矩阵（默认）",
-    en: "3x3 Matrix (Default)",
-  },
-  ext_cc_algorithm_matrix_3x4: {
-    zh: "3x4 仿射矩阵",
-    en: "3x4 Affine Matrix",
-  },
-  ext_cc_algorithm_root_polynomial: {
-    zh: "二阶 Root-Polynomial",
-    en: "Degree-2 Root-Polynomial",
-  },
-  ext_cc_algorithm_auto: {
-    zh: "自动选择",
-    en: "Auto",
-  },
-  ext_cc_sampling_method_label: {
-    zh: "采样方式",
-    en: "Sampling Method",
-  },
-  ext_cc_sampling_mean: {
-    zh: "平均值",
-    en: "Mean",
-  },
-  ext_cc_sampling_median: {
-    zh: "中位数",
-    en: "Median",
-  },
-  ext_cc_gray_affine_label: {
-    zh: "灰阶归一化",
-    en: "Gray Normalization",
-  },
-  ext_cc_gray_affine_auto: {
-    zh: "自动",
-    en: "Auto",
-  },
-  ext_cc_gray_affine_enabled: {
-    zh: "强制启用",
-    en: "Force On",
-  },
-  ext_cc_gray_affine_fallback: {
-    zh: "回退模式",
-    en: "Fallback",
-  },
-  ext_cc_sample_radius_label: {
-    zh: "采样半径",
-    en: "Sample Radius",
-  },
-  ext_cc_blur_radius_label: {
-    zh: "输出柔化",
-    en: "Output Blur",
-  },
-  ext_cc_reference_label: {
-    zh: "当前基准",
-    en: "Reference",
-  },
-  ext_cc_reference_builtin: {
-    zh: "内置 24 色卡基准",
-    en: "Built-in 24-patch reference",
-  },
-  ext_cc_reference_meta: {
-    zh: "{count} 个色块 · Lab 白点 {whitePoint}",
-    en: "{count} patches · Lab white point {whitePoint}",
-  },
-  ext_cc_reference_select_title: {
-    zh: "校色基准",
-    en: "Calibration Reference",
-  },
-  ext_cc_reference_select_hint: {
-    zh: "检测评分和校色拟合会使用同一个基准。",
-    en: "Detection scoring and calibration fitting use the same reference.",
-  },
-  ext_cc_reference_select_label: {
-    zh: "选择基准",
-    en: "Select reference",
-  },
-  ext_cc_reference_group_server: {
-    zh: "服务端预设",
-    en: "Server presets",
-  },
-  ext_cc_reference_group_custom: {
-    zh: "自定义基准",
-    en: "Custom references",
-  },
-  ext_cc_reference_upload_btn: {
-    zh: "上传 .xlsx",
-    en: "Upload .xlsx",
-  },
-  ext_cc_reference_delete_btn: {
-    zh: "删除自定义",
-    en: "Delete custom",
-  },
-  ext_cc_reference_upload_ready: {
-    zh: "校色基准已上传并选中",
-    en: "Reference uploaded and selected",
-  },
-  ext_cc_reference_upload_ready_with_warnings: {
-    zh: "校色基准已上传并选中，{count} 条提示",
-    en: "Reference uploaded and selected with {count} warnings",
-  },
-  ext_cc_reference_upload_ready_session_only: {
-    zh: "校色基准已用于当前会话，但浏览器阻止保存，刷新页面后需要重新上传。",
-    en: "Reference is selected for this session, but the browser blocked saving it. Upload it again after refreshing.",
-  },
-  ext_cc_reference_upload_failed: {
-    zh: "校色基准上传失败",
-    en: "Reference upload failed",
-  },
-  ext_cc_reference_load_failed: {
-    zh: "校色基准列表加载失败",
-    en: "Failed to load references",
-  },
-  ext_cc_reference_serial: {
-    zh: "SN：{serial}",
-    en: "SN: {serial}",
-  },
-  ext_cc_algorithm_meta: {
-    zh: "{method} 采样 · 灰阶 {gray}",
-    en: "{method} sampling · Gray {gray}",
-  },
-  ext_cc_unknown_value: {
-    zh: "未知",
-    en: "Unknown",
-  },
-  ext_cc_overlay_title: {
-    zh: "色卡检查图",
-    en: "Patch Check View",
-  },
-  ext_cc_no_overlay: {
-    zh: "暂无检查图",
-    en: "No check view",
-  },
-  ext_cc_warning_title: {
-    zh: "校色质量提示",
-    en: "Correction Quality Notice",
-  },
-  ext_cc_warning_fit_metric: {
-    zh: "{metric} ΔE00 为 {value}，高于建议值 {threshold}。建议检查色卡角点、采样点和光照。",
-    en: "{metric} ΔE00 is {value}, above the suggested {threshold}. Check chart corners, sample points, and lighting.",
-  },
-  ext_cc_warning_patch_validity: {
-    zh: "{total} 个色块中有 {invalid} 个未参与拟合。请检查采样点是否落在色块中心，并适当调小采样半径。",
-    en: "{invalid} of {total} patches were excluded from fitting. Check that sample points are centered and reduce the sample radius if needed.",
-  },
-  ext_cc_warning_gray_l_not_monotonic: {
-    zh: "中性灰亮度顺序不稳定。请检查灰阶色块是否被反光、阴影或错误采样影响。",
-    en: "Neutral gray brightness is not monotonic. Check for glare, shadow, or misplaced gray samples.",
-  },
-  ext_cc_warning_gray_a_threshold: {
-    zh: "中性灰 a* 偏色偏高。建议检查白平衡、光源和灰阶采样点。",
-    en: "Neutral gray a* cast is high. Check white balance, lighting, and gray sample points.",
-  },
-  ext_cc_warning_gray_b_threshold: {
-    zh: "中性灰 b* 偏色偏高。建议检查白平衡、光源和灰阶采样点。",
-    en: "Neutral gray b* cast is high. Check white balance, lighting, and gray sample points.",
-  },
-  ext_cc_warning_gray_reference_delta: {
-    zh: "{index}. {label} 灰块的 Δ{axis}* 为 {delta}（校色后 {corrected}，参考 {reference}），高于建议值 {threshold}。建议检查白平衡、光源和该灰阶采样点。",
-    en: "Gray patch {index}. {label} has Δ{axis}* {delta} (corrected {corrected}, reference {reference}), above the suggested {threshold}. Check white balance, lighting, and that gray sample point.",
-  },
-  ext_cc_warning_negative_ratio: {
-    zh: "校色后有 {value} 的像素出现负通道裁剪。建议改用默认算法或降低高级校正强度。",
-    en: "{value} of corrected pixels have negative-channel clipping. Prefer the default algorithm or reduce advanced correction strength.",
-  },
-  ext_cc_warning_clipping_ratio: {
-    zh: "校色后有 {value} 的线性 RGB 通道样本超过 1.0，导出到当前显示色域时会被裁剪。建议检查曝光，或改用更保守的算法。",
-    en: "{value} of corrected linear RGB channel samples exceed 1.0 and will be clipped for the current display gamut. Check exposure or use a more conservative algorithm.",
-  },
-  ext_cc_delta_status_high_precision: {
-    zh: "高精度",
-    en: "High precision",
-  },
-  ext_cc_delta_status_acceptable: {
-    zh: "可接受",
-    en: "Acceptable",
-  },
-  ext_cc_delta_status_check: {
-    zh: "需检查",
-    en: "Check",
-  },
-  ext_cc_warning_exposure_drift: {
-    zh: "该算法对曝光变化较敏感，结果可能随亮度变化而偏色。建议优先使用默认 3x3 矩阵。",
-    en: "This algorithm is sensitive to exposure changes. Prefer the default 3x3 matrix unless you are comparing expert settings.",
-  },
-  ext_cc_warning_affine_bias: {
-    zh: "仿射算法的偏置项较大，暗部颜色可能漂移。建议检查黑色块采样或改回 3x3 矩阵。",
-    en: "The affine bias is high, so dark colors may drift. Check black-patch sampling or switch back to the 3x3 matrix.",
-  },
-  ext_cc_warning_generic: {
-    zh: "校色结果存在质量风险。请检查角点、采样点、曝光和色卡摆放。",
-    en: "The correction result has a quality risk. Check corners, samples, exposure, and chart placement.",
-  },
-  ext_extract_btn_label: {
-    zh: "提取颜色",
-    en: "Extract Colors",
-  },
-  ext_clear_corners: {
-    zh: "清除角点",
-    en: "Clear Corners",
-  },
-  ext_merge_5c_title: {
-    zh: "5色扩展双页合并",
-    en: "5-Color Extended Dual-Page Merge",
-  },
-  ext_merge_8c_title: {
-    zh: "8色双页合并",
-    en: "8-Color Dual-Page Merge",
-  },
-  ext_merge_8c_full_title: {
-    zh: "8色完整版合并",
-    en: "8-Color Full Merge",
-  },
-  ext_merge_5c_btn: {
-    zh: "合并 5 色 LUT",
-    en: "Merge 5-Color LUT",
-  },
-  ext_merge_8c_btn: {
-    zh: "合并 8 色 LUT",
-    en: "Merge 8-Color LUT",
-  },
-  ext_merge_8c_full_btn: {
-    zh: "合并 8 色完整版 LUT",
-    en: "Merge Full 8-Color LUT",
-  },
-  ext_pages_extracted_label: {
-    zh: "已提取页数",
-    en: "Extracted Pages",
-  },
-  ext_page_extracted: {
-    zh: "已提取",
-    en: "Extracted",
-  },
-  ext_page_not_extracted: {
-    zh: "未提取",
-    en: "Not extracted",
-  },
-  ext_page_1_label: {
-    zh: "第 1 页",
-    en: "Page 1",
-  },
-  ext_page_2_label: {
-    zh: "第 2 页",
-    en: "Page 2",
-  },
-  ext_8color_full_export_label: {
-    zh: "8色完整版提取",
-    en: "Full 8-Color Extraction",
-  },
-  ext_8color_full_export_hint: {
-    zh: "如果你的校准板来自完整版 ZIP，请开启后按 1号-24号逐页提取并在全部完成后合并。",
-    en: "Enable this if your calibration boards come from the full 8-color ZIP, then extract pages 1-24 and merge after all pages are complete.",
-  },
-  ext_8color_full_export_on: {
-    zh: "全量",
-    en: "Full",
-  },
-  ext_8color_full_export_off: {
-    zh: "精简",
-    en: "Compact",
-  },
-  ext_download_lut: {
-    zh: "下载 LUT 文件 (.json)",
-    en: "Download LUT File (.json)",
-  },
-  ext_manual_fix_hint: {
-    zh: "点击右侧 LUT 预览图中的色块可手动修正颜色",
-    en: "Click a cell in the LUT preview to manually fix its color",
-  },
-  ext_manual_fix_resolve_failed: {
-    zh: "无法识别你点击的 LUT 色块，请重新提取后再试。",
-    en: "Could not resolve the selected LUT cell. Re-run extraction and try again.",
-  },
-  ext_material_type_label: {
-    zh: "耗材类型",
-    en: "Material Type",
-  },
-  ext_palette_title: {
-    zh: "调色板确认",
-    en: "Palette Confirmation",
-  },
-  ext_palette_metadata_hint: {
-    zh: "填写厂商、耗材类型，并为每个颜色记录厂商命名",
-    en: "Set manufacturer, material type, and vendor color names for each entry",
-  },
-  ext_manufacturer_label: {
-    zh: "厂商",
-    en: "Manufacturer",
-  },
-  ext_manufacturer_placeholder: {
-    zh: "输入或选择厂商",
-    en: "Type or select manufacturer",
-  },
-  ext_manufacturer_loading: {
-    zh: "正在加载耗材品牌...",
-    en: "Loading material brands...",
-  },
-  ext_manufacturer_empty: {
-    zh: "当前耗材库暂无品牌，可直接手动输入",
-    en: "No brands in the current material library; you can type one",
-  },
-  ext_manufacturer_custom_hint: {
-    zh: "可使用当前手动输入的厂商",
-    en: "You can use the manually typed manufacturer",
-  },
-  ext_palette_internal_color_label: {
-    zh: "内部通道",
-    en: "Internal Slot",
-  },
-  ext_palette_color_name_label: {
-    zh: "厂商颜色名称",
-    en: "Vendor Color Name",
-  },
-  ext_confirm_palette_btn: {
-    zh: "确认调色板",
-    en: "Confirm Palette",
-  },
-  ext_palette_confirmed: {
-    zh: "✓ 调色板已确认",
-    en: "✓ Palette confirmed",
-  },
-
-  // ==================== Extractor Canvas ====================
-  ext_canvas_warp_view: {
-    zh: "定位标记图",
-    en: "Corner Markers",
-  },
-  ext_canvas_lut_preview: {
-    zh: "LUT 预览 / 点击色块修正颜色",
-    en: "LUT Preview / Click cell to fix color",
-  },
-  ext_canvas_row: {
-    zh: "行",
-    en: "Row",
-  },
-  ext_canvas_col: {
-    zh: "列",
-    en: "Col",
-  },
-  ext_canvas_fixing: {
-    zh: "修正中...",
-    en: "Fixing...",
-  },
-  ext_canvas_confirm_fix: {
-    zh: "确认修正",
-    en: "Confirm Fix",
-  },
-  ext_canvas_cancel: {
-    zh: "取消",
-    en: "Cancel",
-  },
-  ext_canvas_upload_hint: {
-    zh: "请在左侧面板上传校准板照片",
-    en: "Upload a calibration board photo from the left panel",
-  },
   ext_canvas_upload_hint_en: {
     zh: "上传校准板照片以开始",
     en: "Upload a calibration board photo to begin",
   },
-  ext_canvas_positioning_done: {
-    zh: "定位完成",
-    en: "Positioning Complete",
-  },
-  ext_canvas_click_corner: {
-    zh: "请点击第 {n} 个角点: {label}",
-    en: "Click corner {n}: {label}",
-  },
-
-  // ==================== Basic Settings ====================
   basic_crop_image: {
     zh: "裁切与旋转",
     en: "Crop & Rotate",
@@ -6019,10 +3814,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   material_selection_presets_back: {
     zh: "返回耗材列表",
     en: "Back to material list",
-  },
-  basic_material_picker_summary_more: {
-    zh: "另有 {count} 种",
-    en: "{count} more",
   },
   basic_material_picker_close: {
     zh: "\u5173\u95ed",
@@ -6762,12 +4553,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "图片预览失败：{error}。请转换为 PNG/JPG 后再试。",
     en: "Image preview failed: {error}. Please convert it to PNG or JPG and try again.",
   },
-  extractor_raw_preview_failed: {
-    zh: "RAW 图片预览失败：{error}。请先转换为 PNG/JPG 后再试。",
-    en: "RAW image preview failed: {error}. Please convert it to PNG or JPG and try again.",
-  },
-
-  // ==================== Large Format Mode ====================
   slicer_download_zip: {
     zh: "下载 ZIP",
     en: "Download ZIP",
@@ -6808,6 +4593,22 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "请保留 Lumina 生成的原始 3MF，并直接用它切片和导出 G-code。在 AnycubicSlicerNext 中另存项目后，重开副本可能会恢复系统默认的最低层高，丢失 0.04 mm 等精细层。",
     en: "Keep the original 3MF from Lumina and use it to slice and export G-code. Reopening a copy saved in AnycubicSlicerNext can restore the printer’s default minimum layer height and omit fine layers such as 0.04 mm.",
   },
+  coating_stepped_roof_alignment_warning_title: {
+    zh: "阶梯顶面镀层存在层高偏差",
+    en: "Stepped-roof coating layer deviation",
+  },
+  coating_stepped_roof_alignment_warning_with_recommendations: {
+    zh: "文件已生成，但部分阶梯顶面镀层无法与切片层高精确对齐（目标厚度 {target}，实际偏差 {deviation}）。建议改用 {recommended} 以获得精确对齐。",
+    en: "The file is ready, but some stepped top-surface coating roofs cannot align exactly with slicer layers (target {target}, actual deviation {deviation}). Consider using {recommended} for exact alignment.",
+  },
+  coating_stepped_roof_alignment_warning_no_recommendations: {
+    zh: "文件已生成，但部分阶梯顶面镀层无法与切片层高精确对齐（目标厚度 {target}，实际偏差 {deviation}）。请调整镀层厚度或主层高以获得精确对齐。",
+    en: "The file is ready, but some stepped top-surface coating roofs cannot align exactly with slicer layers (target {target}, actual deviation {deviation}). Adjust the coating thickness or main layer height for exact alignment.",
+  },
+  coating_stepped_roof_alignment_warning_generic: {
+    zh: "文件已生成，但部分阶梯顶面镀层无法与切片层高精确对齐。请调整镀层厚度或主层高。",
+    en: "The file is ready, but some stepped top-surface coating roofs cannot align exactly with slicer layers. Adjust the coating thickness or main layer height.",
+  },
   wipe_tower_manual_adjustment_title: {
     zh: "打印前请手动检查摆放",
     en: "Check the layout before printing",
@@ -6840,8 +4641,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "在 3D 预览上用橙色线标出每一块的切割位置，并显示编号（如 R1C2 表示第 1 行第 2 列），编号与压缩包内的 3MF 文件名一致。只影响预览显示，不改变生成结果。",
     en: "Draws orange cut lines over the 3D preview and labels each tile (e.g. R1C2 = row 1, column 2). Labels match the 3MF file names in the ZIP. Preview only; generated files are unchanged.",
   },
-
-  // ==================== Structure Mode Options ====================
   "structure_mode.Double-sided": {
     zh: "双面",
     en: "Double-sided",
@@ -6850,8 +4649,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "单面",
     en: "Single-sided",
   },
-
-  // ==================== Modeling Mode Options ====================
   "modeling_mode.high-fidelity": {
     zh: "高保真（位图）",
     en: "High-Fidelity (Bitmap)",
@@ -6868,8 +4665,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "验证色卡",
     en: "Color Card",
   },
-
-  // ==================== Advanced Settings ====================
   adv_quantize_colors: {
     zh: "量化颜色数",
     en: "Quantize Colors",
@@ -6990,312 +4785,67 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "让 3D 预览显示更多颜色、更接近成品效果，尤其能避免少量出现的颜色被合并成灰色。代价是生成预览和网页渲染会变慢。不影响最终打印文件。",
     en: "Shows more colors in the 3D preview so it looks closer to the final print, especially preventing rare colors from being merged into gray. Preview generation and rendering get slower. Does not affect the exported print file.",
   },
-
-  // ==================== Relief Settings ====================
-  relief_enable: {
-    zh: "启用浮雕",
-    en: "Enable Relief",
-  },
-  relief_enable_hint: {
-    zh: "根据图片明暗或高度图，让平面作品产生高低起伏。",
-    en: "Uses image brightness or a heightmap to add raised and recessed detail to a flat design.",
-  },
-  relief_vector_unsupported_mode: {
-    zh: "原生 SVG 浮雕目前仅支持非五色扩展的单面模式。",
-    en: "Native SVG relief currently supports only single-sided, non-5-Color Extended mode.",
-  },
-  relief_max_height: {
-    zh: "最大高度",
-    en: "Max Height",
-  },
-  relief_max_height_hint: {
-    zh: "浮雕模型最高点的高度（毫米）。值越大浮雕凸起越高，值越小浮雕越浅。",
-    en: "The height of the tallest point of the relief model (in mm). Larger values produce taller relief, smaller values produce shallower relief.",
-  },
-  relief_auto_height_mode: {
-    zh: "自动高度模式",
-    en: "Auto Height Mode",
-  },
-  relief_darker_higher: {
-    zh: "深色凸起",
-    en: "Darker Higher",
-  },
-  relief_lighter_higher: {
-    zh: "浅色凸起",
-    en: "Lighter Higher",
-  },
-  relief_use_heightmap: {
-    zh: "根据高度图",
-    en: "Use Heightmap",
-  },
-  relief_heightmap_label: {
-    zh: "高度图",
-    en: "Heightmap",
-  },
   relief_heightmap_generate_requires_upload: {
     zh: "请先上传高度图并获取高度映射后再生成",
     en: "Upload a heightmap and generate its height mapping before generating the model.",
-  },
-  relief_file_selected: {
-    zh: "已选择",
-    en: "Selected",
-  },
-
-  // ==================== Outline Settings ====================
-  outline_enable: {
-    zh: "启用外轮廓",
-    en: "Enable Outline",
-  },
-  outline_enable_hint: {
-    zh: "沿作品外缘生成一圈可以调整宽度的边框。",
-    en: "Adds an adjustable border around the outside edge of the design.",
   },
   outline_width: {
     zh: "外轮廓厚度",
     en: "Outline Width",
   },
-  outline_width_hint: {
-    zh: "外描边线条的宽度（毫米）。值越大轮廓线越粗，值越小轮廓线越细。",
-    en: "Width of the outline stroke (in mm). Larger values produce thicker lines, smaller values produce thinner lines.",
-  },
-  // TODO(vector-outline): canonical key names reserved by the acceptance
-  // design decision matrix rows D5 / D6. Copy is intentionally a concise
-  // placeholder; refine in a follow-up spec when D5 / D6 detection is wired
-  // and I have real product copy. See
-  // `tests/test_vector_outline_pipeline_properties.py` Open Question OQ-2.
-  // 仅作占位文案；当 D5/D6 真正命中并需要正式提示时再单独立 spec 完善。
-  outline_enable_unsupported_alpha_unavailable: {
-    zh: "无法在透明通道不可用的素材上启用外轮廓",
-    en: "Outline unavailable when image has no usable alpha channel",
-  },
-  outline_enable_unsupported_subscription_combo: {
-    zh: "当前组合暂不支持外轮廓",
-    en: "Outline temporarily unavailable for this configuration",
-  },
-
-  // ==================== Cloisonne Settings ====================
-  cloisonne_enable: {
-    zh: "启用掐丝珐琅",
-    en: "Enable Cloisonné",
-  },
-  cloisonne_enable_hint: {
-    zh: "将主轮廓、线稿或 SVG 路径立成直插底板的凸起金丝，支持多色直打填釉或留空槽手工滴胶（启用后会关闭浮雕与 SVG 补洞）。",
-    en: "Raises structural contours, line art, or SVG paths into full-depth gold walls for multi-color printed enamel or hollow resin filling (disables relief and SVG hole compensation).",
-  },
   cloisonne_wire_source: {
     zh: "金丝来源",
     en: "Wire Source",
   },
-  cloisonne_wire_source_hint: {
-    zh: "决定金丝按什么规律走线。普通插画和照片推荐「结构轮廓」，黑白线稿选「线稿中心」，上传 SVG 时可选「原生 SVG」。",
-    en: "Controls how gold wire paths are extracted. Use Structural for illustrations and photos, Line Art for ink drawings, or Native SVG for uploaded SVG files.",
-  },
-  cloisonne_wire_source_structural: {
-    zh: "结构轮廓",
-    en: "Structural",
-  },
-  cloisonne_wire_source_lineart: {
-    zh: "线稿中心",
-    en: "Line Art",
-  },
-  cloisonne_wire_source_svg: {
-    zh: "原生 SVG",
-    en: "Native SVG",
-  },
-  cloisonne_wire_source_custom: { zh: "自定义掐丝图", en: "Custom Map" },
-  cloisonne_wire_source_desc_custom: { zh: "用单独上传的线稿布丝，釉色取自主图。", en: "Use a separate drawing for the wire and the artwork for the enamel." },
-  cloisonne_wire_source_desc_custom_empty: {
-    zh: "用单独上传的线稿布丝，空槽滴胶仅打印白底板与金色围堰。",
-    en: "Use a separate drawing for the wire; Hollow mode prints only the white base and gold walls.",
-  },
-  wire_map_image: { zh: "上传掐丝图", en: "Wire Map Image" },
   wire_map_clear: { zh: "清除", en: "Clear" },
   wire_map_invert: { zh: "黑底白线反色", en: "Invert light-on-dark lines" },
-  wire_map_invert_hint: { zh: "默认沿深色线条布丝。黑底白线的图请开启反色。", en: "Use this for white lines on a dark background." },
   wire_map_required: { zh: "请先上传掐丝图，再生成模型。", en: "Upload a wire map before generating." },
-  wire_map_pending: { zh: "已选择文件，预览主图后会自动上传。", en: "File selected. Preview the artwork to upload it." },
-  wire_map_uploading: { zh: "正在上传掐丝图…", en: "Uploading wire map…" },
   wire_map_upload_failed: { zh: "掐丝图上传失败，请重新选择文件。", en: "Wire map upload failed. Select the file again." },
   wire_map_clear_failed: { zh: "清除失败，请重试。", en: "Could not clear the wire map. Try again." },
-  cloisonne_wire_source_palette: {
-    zh: "传统色区",
-    en: "Color Regions",
-  },
-  cloisonne_wire_source_desc_structural: {
-    zh: "仅沿主结构大轮廓起金丝，保留脸部和渐变内部平滑过渡。",
-    en: "Places gold wire along major structural outlines while keeping faces and gradients unbroken.",
-  },
-  cloisonne_wire_source_desc_lineart: {
-    zh: "提取白底或彩底暗墨笔画中心线起丝，避免双边套描。",
-    en: "Traces dark ink stroke centerlines on white or colored drawings without double walls.",
-  },
-  cloisonne_wire_source_desc_svg: {
-    zh: "直接按上传的 SVG 闭合边界与开放描边起丝。",
-    en: "Builds gold walls directly from the uploaded SVG's shapes, holes, and open strokes.",
-  },
-  cloisonne_wire_source_desc_palette: {
-    zh: "沿全部量化色块共享边起丝，适合平涂徽章或传统色块画。",
-    en: "Traces every shared quantized color boundary; best for flat badges and poster art.",
-  },
   cloisonne_fill_mode: {
     zh: "填釉工艺",
     en: "Fill Craft",
-  },
-  cloisonne_fill_mode_hint: {
-    zh: "「多色直打」连同彩色釉面一次打完；「空槽滴胶」只打底板与高金丝空槽，适合手工点彩砂或滴胶。",
-    en: "Printed builds full multi-color enamel alongside the gold walls; Hollow prints only the base and raised gold cells for resin or sand inlay.",
-  },
-  cloisonne_fill_mode_printed: {
-    zh: "多色直打",
-    en: "Printed",
-  },
-  cloisonne_fill_mode_empty: {
-    zh: "空槽滴胶",
-    en: "Hollow",
   },
   cloisonne_enamel_mode: {
     zh: "釉面着色",
     en: "Enamel Shading",
   },
-  cloisonne_enamel_mode_hint: {
-    zh: "「自动匹配」在结构/线稿/SVG 模式下保留釉室内多色光学混色，在传统色区下用单室平涂；也可手动指定。",
-    en: "Auto keeps multi-layer optical mixing inside cells for Structural, Line Art, and SVG modes, and uses flat fills for Color Regions.",
-  },
-  cloisonne_enamel_mode_auto: {
-    zh: "自动匹配",
-    en: "Auto",
-  },
-  cloisonne_enamel_mode_optical: {
-    zh: "光学混色",
-    en: "Optical",
-  },
-  cloisonne_enamel_mode_flat: {
-    zh: "单室平涂",
-    en: "Flat Fill",
-  },
   cloisonne_wire_profile: {
     zh: "金丝截面",
     en: "Wire Profile",
-  },
-  cloisonne_wire_profile_hint: {
-    zh: "「斜肩光带」在丝冠做双斜角以增强丝绸金反光；「平顶丝壁」保留等宽平顶截面。",
-    en: "Beveled shapes a dual-chamfered crown to catch light on silk gold filament; Flat Top keeps a uniform rectangular wall.",
-  },
-  cloisonne_wire_profile_bevel: {
-    zh: "斜肩光带",
-    en: "Beveled",
-  },
-  cloisonne_wire_profile_flat: {
-    zh: "平顶丝壁",
-    en: "Flat Top",
   },
   cloisonne_wire_width: {
     zh: "金属丝宽度",
     en: "Wire Width",
   },
-  cloisonne_wire_width_hint: {
-    zh: "拖动线宽可自定义金丝。点击恢复工艺推荐可随喷嘴与截面自动调整。",
-    en: "Adjust the width to customize the wire. Select Match process to follow the nozzle and profile.",
-  },
-  cloisonne_classic: { zh: "经典墙 (Classic)", en: "Classic walls" },
-  cloisonne_arachne: { zh: "A 墙 (Arachne)", en: "Arachne walls" },
-  cloisonne_process_spec: { zh: "{nozzle} mm 喷嘴 · {layer} mm 层高", en: "{nozzle} mm nozzle · {layer} mm layer" },
-  cloisonne_auto_match: { zh: "自动匹配", en: "Auto" },
-  cloisonne_match_process: { zh: "恢复工艺推荐", en: "Match process" },
-  cloisonne_width_recommendation: { zh: "推荐 {width} mm", en: "Suggested {width} mm" },
-  cloisonne_bevel_threshold: { zh: "斜面起效 > {width} mm", en: "Bevel > {width} mm" },
-  cloisonne_bevel_flat_hint: { zh: "当前宽度将打印为平顶。", en: "This width prints with a flat top." },
-  cloisonne_wall_floor: { zh: "实际单墙至少 {width} mm。", en: "Printed wall minimum is {width} mm." },
-  cloisonne_one_layer: { zh: "1 层", en: "1 layer" },
-  cloisonne_layers: { zh: "{n} 层", en: "{n} layers" },
-  cloisonne_wire_width_too_narrow: {
-    zh: "当前 {nozzle} mm 喷嘴下丝宽过细，至少需调至 {min} mm 或换用更小喷嘴。",
-    en: "Too narrow for a {nozzle} mm nozzle. Increase wire width to at least {min} mm or switch to a smaller nozzle.",
-  },
   cloisonne_wire_height: {
     zh: "凸丝高度",
     en: "Wire Height",
-  },
-  cloisonne_wire_height_hint: {
-    zh: "高出釉面或底板的凸起高度（mm），导出时会自动取整到最近的打印层高。",
-    en: "Gold wire protrusion above the enamel or base (mm), snapped to the nearest print layer height on export.",
-  },
-  cloisonne_preview_note: {
-    zh: "快速预览示意丝路。生成后可查看成品网格、金丝高光与模拟釉色。",
-    en: "Quick preview sketches the wire paths. Generate to see the finished mesh, gold highlights and simulated enamel.",
   },
   cloisonne_wip: {
     zh: "此功能正在施工中，部分效果可能不完整",
     en: "This feature is under construction, some effects may be incomplete",
   },
-
-  // ==================== Coating Settings ====================
   adv_backing_output: { zh: "背板输出", en: "Backing output" },
   adv_backing_output_same: { zh: "同一工程", en: "Same project" },
   adv_backing_output_separate: { zh: "独立分盘工程（ZIP）", en: "Independent plate projects (ZIP)" },
   adv_backing_output_hint: { zh: "保留原尺寸，模型和背板各输出一个 3MF。解压后分别打开切片，检查模型、底边（brim）和擦料塔的位置。", en: "Keeps the original size and writes one 3MF each for the model and backing. Unzip and slice each project separately, checking the model, brim and wipe tower positions." },
   adv_backing_output_unavailable: { zh: "独立背板工程用于单面、无浮雕的单模型导出。当前模式请使用同一工程或现有分块输出。", en: "Independent backing projects support a single-sided model without relief. Use the same project or the existing tile workflow for this mode." },
-  coating_enable: {
-    zh: "启用透明镀层",
-    en: "Enable Transparent Coating",
-  },
-  coating_enable_hint: {
-    zh: "在作品表面增加透明耗材保护层。材质跟随模型耗材，混合材质默认使用 PLA。",
-    en: "Adds a protective layer for transparent filament. Follows the model material type; mixed types default to PLA.",
-  },
   coating_height: {
     zh: "透明镀层高度",
     en: "Transparent Coating Height",
-  },
-  coating_face_up_hint: {
-    zh: "观看面朝上打印。切片器用浅灰色表示透明涂层槽，请装入透明耗材。",
-    en: "The viewing face prints upwards. The slicer shows the clear coating slot in light gray. Load transparent filament.",
-  },
-  coating_height_hint: {
-    zh: "透明镀层覆盖层的高度（毫米）。值越大镀层凸起越高，表面越光滑。",
-    en: "Height of the transparent coating layer (in mm). Larger values produce taller coating protrusion and a smoother surface.",
-  },
-
-  // ==================== Keychain Loop Settings ====================
-  loop_enable: {
-    zh: "添加挂件环",
-    en: "Add Keychain Loop",
-  },
-  loop_enable_hint: {
-    zh: "在作品边缘增加一个可调整尺寸和位置的挂环。",
-    en: "Adds a loop whose size and position can be adjusted for a keychain or lanyard.",
   },
   loop_width: {
     zh: "环宽度",
     en: "Loop Width",
   },
-  loop_width_hint: {
-    zh: "挂件环的水平宽度（毫米）。值越大环越宽。",
-    en: "Horizontal width of the keychain loop (in mm). Larger values produce a wider loop.",
-  },
   loop_length: {
     zh: "环长度",
     en: "Loop Length",
   },
-  loop_length_hint: {
-    zh: "挂件环的垂直长度（毫米）。值越大环越长。",
-    en: "Vertical length of the keychain loop (in mm). Larger values produce a longer loop.",
-  },
-  loop_hole_diameter: {
-    zh: "环孔直径",
-    en: "Loop Hole Diameter",
-  },
-  loop_hole_diameter_hint: {
-    zh: "挂件环内孔的直径（毫米）。需确保钥匙扣或挂绳能穿过。",
-    en: "Diameter of the inner hole (in mm). Must be large enough for a keychain or lanyard to pass through.",
-  },
   loop_angle: {
     zh: "旋转角度",
     en: "Rotation Angle",
-  },
-  loop_angle_hint: {
-    zh: "挂件环绕附着点旋转。从上方看，0° 朝向图案顶部，正值逆时针旋转。",
-    en: "The loop rotates around its attachment point. Viewed from above, 0° points toward the top of the artwork and positive angles turn counterclockwise.",
   },
   loop_position_preset: {
     zh: "位置预设",
@@ -7305,17 +4855,9 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "X 偏移",
     en: "X Offset",
   },
-  loop_offset_x_hint: {
-    zh: "挂件环相对预设位置的水平偏移（毫米）。正值向右，负值向左。",
-    en: "Horizontal offset from the preset position (in mm). Positive moves right, negative moves left.",
-  },
   loop_offset_y: {
     zh: "Y 偏移",
     en: "Y Offset",
-  },
-  loop_offset_y_hint: {
-    zh: "挂件环相对预设位置的垂直偏移（毫米）。正值向上，负值向下。",
-    en: "Vertical offset from the preset position (in mm). Positive moves up, negative moves down.",
   },
   loop_preset_top_center: {
     zh: "上中",
@@ -7341,8 +4883,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "下中",
     en: "Bottom Center",
   },
-
-  // ==================== Action Bar ====================
   action_upload_hint: {
     zh: "请先上传图片并选择 LUT",
     en: "Please upload an image and select a LUT first",
@@ -7628,8 +5168,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "下一层",
     en: "Next",
   },
-
-  // ==================== Bed Size Selector ====================
   bed_size_label: {
     zh: "打印机热床",
     en: "Printer Bed",
@@ -7658,8 +5196,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "选择热床尺寸...",
     en: "Select bed size...",
   },
-
-  // ==================== Palette Panel ====================
   palette_no_data: {
     zh: "暂无调色板数据，请先完成预览",
     en: "No palette data. Please generate a preview first.",
@@ -7772,13 +5308,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "调色板颜色列表",
     en: "Palette color list",
   },
-
-  // ==================== LUT Color Grid ====================
-  // Shown as an overlay while a replacement / undo-redo is being applied and
-  // the backend regenerates the preview. Key name kept for compatibility; the
-  // copy is intentionally neutral — it is not about loading LUT data.
-  // 替换/撤销重做进行中、后端重新出图时的遮罩文案。key 名保留兼容，文案
-  // 故意中性——它并不表示加载 LUT 数据。
   lut_grid_loading: {
     zh: "正在更新预览...",
     en: "Updating preview...",
@@ -7787,8 +5316,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "请先选择 LUT 以加载可用颜色",
     en: "Select a LUT to load available colors",
   },
-
-  // ==================== Material Color Picker (material-archive mode) ====================
   material_picker_title: {
     zh: "耗材可达色",
     en: "Achievable colors",
@@ -7849,161 +5376,9 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "ΔE{value}",
     en: "ΔE{value}",
   },
-
-  // ==================== Gradient groups panel (banding detection) ====================
-  gradient_groups_title: {
-    zh: "渐变分组（海带纹）",
-    en: "Gradient groups (banding)",
-  },
-  gradient_groups_hint: {
-    zh: "发现 {count} 条平滑渐变被切成多个耗材色。点击「选中整组」可一次性选中组内所有颜色，再配合上方的拾色器换成同一个目标色。",
-    en: "Detected {count} smooth gradients split across multiple material colors. Click Select all to multi-select the whole group, then use the picker above to replace them with a single target color.",
-  },
-  gradient_groups_loading: {
-    zh: "正在读取渐变分组...",
-    en: "Loading gradient groups...",
-  },
   gradient_groups_empty: {
     zh: "未检测到海带纹渐变。",
     en: "No banding gradients detected.",
-  },
-  gradient_groups_error: {
-    zh: "读取失败：{message}",
-    en: "Failed: {message}",
-  },
-  gradient_groups_select_group: {
-    zh: "选中整组",
-    en: "Select all",
-  },
-  gradient_groups_select_region: {
-    zh: "选中区域",
-    en: "Select region",
-  },
-  gradient_groups_view_highlight: {
-    zh: "查看高亮图",
-    en: "View highlight",
-  },
-  gradient_groups_view_highlight_group_title: {
-    zh: "第 {index} 组 高亮预览",
-    en: "Group #{index} highlight preview",
-  },
-  gradient_groups_view_highlight_region_title: {
-    zh: "第 {group} 组 · 区域 {region} 高亮预览",
-    en: "Group #{group} · region #{region} highlight preview",
-  },
-  gradient_groups_view_highlight_loading: {
-    zh: "生成高亮图中…",
-    en: "Generating highlight…",
-  },
-  gradient_groups_view_highlight_error: {
-    zh: "生成高亮图失败：{message}",
-    en: "Failed to generate highlight: {message}",
-  },
-  gradient_groups_view_highlight_close: {
-    zh: "关闭",
-    en: "Close",
-  },
-  gradient_groups_expand_regions: {
-    zh: "展开区域（{count}）",
-    en: "Expand regions ({count})",
-  },
-  gradient_groups_collapse_regions: {
-    zh: "收起区域",
-    en: "Collapse regions",
-  },
-  gradient_groups_materials_count: {
-    zh: "{count} 种颜色",
-    en: "{count} colors",
-  },
-  gradient_groups_pixels_count: {
-    zh: "{count} 像素",
-    en: "{count} px",
-  },
-  gradient_groups_region_label: {
-    zh: "区域 {index}",
-    en: "Region {index}",
-  },
-  gradient_groups_auto_banner: {
-    zh: "已开启自动合并渐变色，可在预览按钮下方关闭；已有合并可撤销。",
-    en: "Automatic gradient merging is enabled. Turn it off below Preview; applied merges can be undone.",
-  },
-  gradient_groups_apply_now: {
-    zh: "一键去除海带纹",
-    en: "Flatten all gradients",
-  },
-  gradient_groups_flatten_group: {
-    zh: "去海带纹",
-    en: "Flatten",
-  },
-  gradient_groups_flatten_region: {
-    zh: "去海带纹",
-    en: "Flatten",
-  },
-  gradient_groups_merge_flatten: {
-    zh: "合并去海带纹 ({count})",
-    en: "Merge flatten ({count})",
-  },
-  gradient_groups_merge_checkbox_label: {
-    zh: "勾选区域 {index} 加入合并",
-    en: "Select region {index} for merge",
-  },
-  gradient_groups_requantize: {
-    zh: "二次量化 ({count})",
-    en: "Re-quantize ({count})",
-  },
-  // Short label for the per-region requantize button that lives on every
-  // region row. Keeps the chip narrow so it does not crowd the existing
-  // "Select / Flatten / Highlight" trio.
-  // 单 region 行上的"二次量化"按钮文案；尽量短以免挤占同行其它按钮。
-  gradient_groups_requantize_region: {
-    zh: "二次量化",
-    en: "Re-quantize",
-  },
-  // External batch button shown at the panel header so the user never has
-  // to scroll back to find the group their selection belongs to.
-  // 外置批量按钮文案（面板顶部）；避免用户为了找到所在分组而滚动列表。
-  gradient_groups_batch_requantize: {
-    zh: "批量二次量化 ({count})",
-    en: "Batch re-quantize ({count})",
-  },
-  gradient_groups_batch_requantize_empty: {
-    zh: "请先勾选至少一个区域",
-    en: "Select at least one region first",
-  },
-  // Shown in the dialog description when the explicit target list spans
-  // multiple gradient groups (the batch button can do this).
-  // 批量调用跨多 group 时，dialog 描述里用这个字符串替换 {group}。
-  gradient_groups_requantize_dialog_multi_group: {
-    zh: "多组",
-    en: "multiple",
-  },
-  gradient_groups_requantize_dialog_title: {
-    zh: "区域二次量化",
-    en: "Region re-quantization",
-  },
-  gradient_groups_requantize_dialog_description: {
-    zh: "为分组 {group} 中勾选的 {count} 个区域分别重新量化，随后用材料求解器重新匹配。保留低频渐变，消除条纹。",
-    en: "Re-quantize {count} selected region(s) in group {group} with a dedicated palette each, then re-match via the material solver. Keeps low-frequency gradients while collapsing kelp banding.",
-  },
-  gradient_groups_requantize_dialog_slider_label: {
-    zh: "每个区域的量化色数",
-    en: "Per-region quantize colour count",
-  },
-  gradient_groups_requantize_dialog_hint: {
-    zh: "范围 {min}-{max}；值越大保留的色阶越多，越小越接近直接平坦化。",
-    en: "Range {min}-{max}; larger keeps more gradient detail, smaller approximates flatten.",
-  },
-  gradient_groups_requantize_dialog_cancel: {
-    zh: "取消",
-    en: "Cancel",
-  },
-  gradient_groups_requantize_dialog_submit: {
-    zh: "开始量化",
-    en: "Re-quantize",
-  },
-  gradient_groups_requantize_dialog_submitting: {
-    zh: "处理中...",
-    en: "Working...",
   },
   lut_grid_total_colors: {
     zh: "共 {total} 色，显示 {visible} 色",
@@ -8113,8 +5488,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "色卡 {card}",
     en: "Card {card}",
   },
-
-  // ==================== Replace Confirmation ====================
   replace_confirm_btn: {
     zh: "确认替换",
     en: "Confirm Replace",
@@ -8127,14 +5500,10 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "替换预览",
     en: "Replace Preview",
   },
-
-  // ==================== Image Upload ====================
   upload_drag_hint: {
     zh: "拖拽图片或点击上传",
     en: "Drag & drop image or click to upload",
   },
-
-  // ==================== Unified Uploader ====================
   upload_unified_hint: {
     zh: "拖拽图片或 Lumina 项目文件",
     en: "Drop images or a Lumina project file",
@@ -8175,14 +5544,10 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "还有 {count} 个文件已加入批量队列，未在这里展开显示。",
     en: "{count} more files are in the batch queue and are not expanded here.",
   },
-
-  // ==================== Zoomable Image ====================
   zoom_reset: {
     zh: "重置缩放",
     en: "Reset Zoom",
   },
-
-  // ==================== Batch Result Summary ====================
   batch_success: {
     zh: "成功",
     en: "Success",
@@ -8215,8 +5580,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "这个文件无法转换。请重新上传该文件，或查看服务端日志了解详情。",
     en: "This file could not be converted. Re-upload it or check the server log for details.",
   },
-  // Merged batch 3MF download + plate-overflow warning (batch-mode-merged-3mf).
-  // 批量合并 3MF 下载与超出热床范围的警告文案。
   "batch.download.mergedThreemf": {
     zh: "下载批量 3MF",
     en: "Download batch 3MF",
@@ -8245,8 +5608,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "批量 3MF 已继续生成，但全部模型与擦料塔无法在所选热床上同时安全摆放。Lumina 没有缩小模型，也没有关闭擦料塔；请务必在切片软件中手动调整后再打印。",
     en: "The batch 3MF was generated, but the full model group and wipe tower cannot fit safely on the selected bed. Lumina did not scale the models or disable the tower; adjust them manually in the slicer before printing.",
   },
-
-  // ==================== Slicer Selector ====================
   slicer_open_in: {
     zh: "在 {name} 中打开",
     en: "Open in {name}",
@@ -8295,8 +5656,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "未检测到 {name}，仍可下载 3MF 文件后手动打开。",
     en: "{name} was not detected. You can still download the 3MF file and open it manually.",
   },
-
-  // ==================== Crop Modal ====================
   crop_modal_title: {
     zh: "裁切与旋转",
     en: "Crop & Rotate",
@@ -8337,12 +5696,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "应用更改",
     en: "Apply Changes",
   },
-
-  // ==================== Five Color Query Panel ====================
-  five_color_lut_label: {
-    zh: "LUT 选择",
-    en: "LUT Selection",
-  },
   five_color_title: {
     zh: "五色配方查询",
     en: "Five-Color Recipe Query",
@@ -8350,214 +5703,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   five_color_desc: {
     zh: "从基础色中选出配方颜色并查询叠层后的结果色，适合快速验证色片配方。",
     en: "Pick base colors and query the blended result to validate layered color recipes quickly.",
-  },
-  five_color_palette: {
-    zh: "基础色板",
-    en: "Base Palette",
-  },
-  five_color_match_title: {
-    zh: "按色值查询",
-    en: "Match by color value",
-  },
-  five_color_match_desc: {
-    zh: "输入目标 Hex 色值，从当前色卡中按标准最近邻匹配配方。",
-    en: "Enter a target Hex value and match the nearest recipe from the current LUT card.",
-  },
-  five_color_match_input_label: {
-    zh: "目标色值",
-    en: "Target Hex",
-  },
-  five_color_match_input_placeholder: {
-    zh: "#RRGGBB",
-    en: "#RRGGBB",
-  },
-  five_color_match_button: {
-    zh: "匹配配方",
-    en: "Match recipe",
-  },
-  five_color_match_target: {
-    zh: "目标色",
-    en: "Target",
-  },
-  five_color_match_matched: {
-    zh: "匹配色",
-    en: "Matched",
-  },
-  five_color_match_rgb_value: {
-    zh: "RGB {value}",
-    en: "RGB {value}",
-  },
-  five_color_match_delta: {
-    zh: "ΔE",
-    en: "Delta E",
-  },
-  five_color_match_position: {
-    zh: "色卡位置",
-    en: "Card position",
-  },
-  five_color_match_card: {
-    zh: "色卡 {card}",
-    en: "Card {card}",
-  },
-  five_color_match_row: {
-    zh: "第 {row} 行",
-    en: "Row {row}",
-  },
-  five_color_match_col: {
-    zh: "第 {col} 列",
-    en: "Column {col}",
-  },
-  five_color_match_recipe: {
-    zh: "匹配配方",
-    en: "Matched recipe",
-  },
-  five_color_match_neighborhood: {
-    zh: "虚拟小色卡",
-    en: "Virtual card",
-  },
-  five_color_match_empty_cell: {
-    zh: "空位",
-    en: "Empty cell",
-  },
-  five_color_match_recipe_unavailable: {
-    zh: "已找到最接近的色卡颜色，但该行无法反推出配方。",
-    en: "The nearest LUT color was found, but this row cannot be converted into a recipe.",
-  },
-  five_color_match_recipe_unavailable_title: {
-    zh: "无法生成配方",
-    en: "Recipe unavailable",
-  },
-  five_color_error_select_lut_first: {
-    zh: "请先选择 LUT",
-    en: "Select a LUT first",
-  },
-  five_color_error_load_base_colors_failed: {
-    zh: "基础色板加载失败",
-    en: "Base palette loading failed",
-  },
-  five_color_error_match_failed: {
-    zh: "按色值查询失败",
-    en: "Color value lookup failed",
-  },
-  five_color_error_invalid_hex: {
-    zh: "请输入 #RRGGBB 格式的色值",
-    en: "Enter a color value in #RRGGBB format",
-  },
-  five_color_error_query_failed: {
-    zh: "五色配方查询失败",
-    en: "Five-color recipe lookup failed",
-  },
-  five_color_error_generate_swatch_failed: {
-    zh: "色卡生成失败",
-    en: "Swatch generation failed",
-  },
-  five_color_error_download_swatch_failed: {
-    zh: "色卡下载失败",
-    en: "Swatch download failed",
-  },
-  five_color_error_generic: {
-    zh: "五色操作失败",
-    en: "Five-color operation failed",
-  },
-  five_color_actions: {
-    zh: "操作",
-    en: "Actions",
-  },
-  five_color_lut_placeholder: {
-    zh: "请选择 LUT",
-    en: "Select LUT",
-  },
-  five_color_clear: {
-    zh: "清除",
-    en: "Clear",
-  },
-  five_color_undo: {
-    zh: "撤销",
-    en: "Undo",
-  },
-  five_color_add_to_list: {
-    zh: "加入配方收藏",
-    en: "Add to collection",
-  },
-  five_color_already_in_list: {
-    zh: "已在收藏",
-    en: "Already in collection",
-  },
-  five_color_collection_title: {
-    zh: "配方收藏",
-    en: "Recipe collection",
-  },
-  five_color_collection_count: {
-    zh: "共 {count} 条",
-    en: "{count} item(s)",
-  },
-  five_color_collection_empty: {
-    zh: "尚未收藏任何配方",
-    en: "No recipes collected yet",
-  },
-  five_color_collection_clear: {
-    zh: "清空收藏",
-    en: "Clear collection",
-  },
-  five_color_remove_recipe: {
-    zh: "移除此配方",
-    en: "Remove this recipe",
-  },
-  five_color_swatch_block_size: {
-    zh: "色块尺寸 (mm)",
-    en: "Block size (mm)",
-  },
-  five_color_swatch_gap: {
-    zh: "色块间距 (mm)",
-    en: "Gap (mm)",
-  },
-  five_color_swatch_cols: {
-    zh: "每行列数",
-    en: "Columns per row",
-  },
-  five_color_swatch_structure: {
-    zh: "色卡结构",
-    en: "Swatch structure",
-  },
-  five_color_swatch_single_sided: {
-    zh: "单面",
-    en: "Single-sided",
-  },
-  five_color_swatch_double_sided: {
-    zh: "双面",
-    en: "Double-sided",
-  },
-  five_color_swatch_legend_alt: {
-    zh: "色卡预览图",
-    en: "Swatch preview",
-  },
-  five_color_generate_swatch: {
-    zh: "生成色卡",
-    en: "Generate swatch",
-  },
-  five_color_generating_swatch: {
-    zh: "生成中...",
-    en: "Generating...",
-  },
-  five_color_download_swatch: {
-    zh: "下载色卡",
-    en: "Download swatch",
-  },
-  five_color_reverse: {
-    zh: "反序",
-    en: "Reverse",
-  },
-  five_color_query: {
-    zh: "查询",
-    en: "Query",
-  },
-  five_color_query_loading: {
-    zh: "查询中...",
-    en: "Querying...",
-  },
-  five_color_close_error: {
-    zh: "关闭错误",
-    en: "Close error",
   },
   five_color_result_hex: {
     zh: "Hex",
@@ -8571,10 +5716,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "行号",
     en: "Row",
   },
-  five_color_result_lut_row_index: {
-    zh: "LUT 行索引（0 起）",
-    en: "LUT row index (0-based)",
-  },
   five_color_result_source: {
     zh: "来源",
     en: "Source",
@@ -8583,52 +5724,14 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "结果颜色 {hex}",
     en: "Result color {hex}",
   },
-  five_color_result_panel: {
-    zh: "查询结果",
-    en: "Query Result",
-  },
-  five_color_not_found: {
-    zh: "未找到匹配",
-    en: "No match found",
-  },
-  five_color_not_found_message: {
-    zh: "当前颜色顺序没有对应的色卡记录。",
-    en: "The current color order does not match a LUT record.",
-  },
-  five_color_selection_progress: {
-    zh: "已选择 {count}/{total} 种颜色，请继续完成配方。",
-    en: "{count}/{total} colors selected. Keep building the recipe.",
-  },
   five_color_selected: {
     zh: "已选颜色 {n}: {name}",
     en: "Selected color {n}: {name}",
-  },
-  five_color_viewing_face: {
-    zh: "观赏面",
-    en: "Viewing Face",
-  },
-  five_color_bottom_face: {
-    zh: "底面",
-    en: "Bottom",
   },
   five_color_slot_empty: {
     zh: "颜色槽 {n}: 空",
     en: "Color slot {n}: empty",
   },
-  five_color_select_color: {
-    zh: "选择颜色 {name} ({hex})",
-    en: "Select color {name} ({hex})",
-  },
-  five_color_no_base_colors: {
-    zh: "未加载到基础颜色",
-    en: "No base colors loaded",
-  },
-  five_color_select_lut_first: {
-    zh: "请先选择 LUT 以加载基础颜色",
-    en: "Select a LUT to load base colors",
-  },
-
-  // ==================== Widget Error ====================
   widget_error: {
     zh: "组件出错",
     en: "Widget error",
@@ -8645,20 +5748,9 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "折叠",
     en: "Collapse",
   },
-
-  // ==================== WikiTooltip ====================
   wiki_tooltip_link: {
     zh: "查看 Wiki 详情 ↗",
     en: "View Wiki Details ↗",
-  },
-  // ==================== Vectorizer Panel ====================
-  "vec.title": {
-    zh: "图像转矢量",
-    en: "Image Vectorizer",
-  },
-  "vec.upload_hint": {
-    zh: "拖放或点击上传图片进行矢量化",
-    en: "Drag & drop or click to upload an image for vectorization",
   },
   "vec.image_decode_failed": {
     zh: "无法读取图片。请从原图重新导出 PNG 后再试。",
@@ -8668,305 +5760,14 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "SVG 已经是矢量图，请在「图像转换」中直接上传。",
     en: "SVG is already a vector format. Upload this file directly in Converter.",
   },
-  "vec.basic_params": {
-    zh: "基础参数",
-    en: "Basic Parameters",
-  },
-  "vec.advanced_params": {
-    zh: "高级参数",
-    en: "Advanced Parameters",
-  },
-  "vec.output_enhance": {
-    zh: "输出增强",
-    en: "Output Enhancement",
-  },
-
-  // Core params
-  "vec.num_colors": {
-    zh: "颜色数量",
-    en: "Number of Colors",
-  },
-  "vec.num_colors_auto": {
-    zh: "自动",
-    en: "Auto",
-  },
-  "vec.num_colors_manual": {
-    zh: "手动",
-    en: "Manual",
-  },
-  "vec.detail_level": {
-    zh: "细节等级",
-    en: "Detail Level",
-  },
   "vec.detail_level_enable": {
     zh: "启用统一细节控制",
     en: "Enable Unified Detail Control",
-  },
-  "vec.detail_level_on": {
-    zh: "启用",
-    en: "On",
-  },
-  "vec.detail_level_off": {
-    zh: "禁用",
-    en: "Off",
-  },
-  "vec.smoothness": {
-    zh: "平滑度",
-    en: "Smoothness",
-  },
-
-  // Output enhancement
-  "vec.svg_enable_stroke": {
-    zh: "启用描边",
-    en: "Enable Stroke",
-  },
-  "vec.svg_stroke_width": {
-    zh: "描边宽度",
-    en: "Stroke Width",
-  },
-  "vec.thin_line_max_radius": {
-    zh: "薄线检测半径",
-    en: "Thin Line Max Radius",
-  },
-  "vec.enable_coverage_fix": {
-    zh: "启用覆盖修复",
-    en: "Enable Coverage Fix",
-  },
-  "vec.min_coverage_ratio": {
-    zh: "最小覆盖率",
-    en: "Min Coverage Ratio",
-  },
-
-  // Advanced - Preprocessing
-  "vec.adv_preprocess": {
-    zh: "预处理",
-    en: "Preprocessing",
-  },
-  "vec.smoothing_spatial": {
-    zh: "空间平滑半径",
-    en: "Spatial Smoothing",
-  },
-  "vec.smoothing_color": {
-    zh: "颜色平滑半径",
-    en: "Color Smoothing",
-  },
-  "vec.max_working_pixels": {
-    zh: "最大工作像素数",
-    en: "Max Working Pixels",
-  },
-
-  // Advanced - Segmentation
-  "vec.adv_segmentation": {
-    zh: "超像素分割",
-    en: "Superpixel Segmentation",
-  },
-  "vec.slic_region_size": {
-    zh: "超像素区域大小",
-    en: "SLIC Region Size",
-  },
-  "vec.edge_sensitivity": {
-    zh: "边缘敏感度",
-    en: "Edge Sensitivity",
-  },
-  "vec.refine_passes": {
-    zh: "边界细化次数",
-    en: "Refine Passes",
-  },
-  "vec.enable_antialias_detect": {
-    zh: "启用抗锯齿检测",
-    en: "Antialiasing Detection",
-  },
-  "vec.aa_tolerance": {
-    zh: "抗锯齿容差",
-    en: "AA Tolerance",
-  },
-
-  // Advanced - Curve fitting
-  "vec.adv_curve_fitting": {
-    zh: "曲线拟合",
-    en: "Curve Fitting",
-  },
-  "vec.curve_fit_error": {
-    zh: "曲线拟合误差",
-    en: "Curve Fit Error",
-  },
-  "vec.contour_simplify": {
-    zh: "轮廓简化强度",
-    en: "Contour Simplification",
-  },
-  "vec.merge_segment_tolerance": {
-    zh: "线段合并容差",
-    en: "Merge Segment Tolerance",
-  },
-
-  // Advanced - Filtering
-  "vec.adv_filtering": {
-    zh: "区域过滤",
-    en: "Region Filtering",
-  },
-  "vec.min_region_area": {
-    zh: "最小区域面积",
-    en: "Min Region Area",
-  },
-  "vec.max_merge_color_dist": {
-    zh: "最大合并色差",
-    en: "Max Merge Color Dist",
-  },
-  "vec.min_contour_area": {
-    zh: "最小轮廓面积",
-    en: "Min Contour Area",
-  },
-  "vec.min_hole_area": {
-    zh: "最小孔洞面积",
-    en: "Min Hole Area",
-  },
-  "vec.submit": {
-    zh: "开始矢量化",
-    en: "Start Vectorization",
-  },
-  "vec.processing": {
-    zh: "正在矢量化...",
-    en: "Vectorizing...",
-  },
-  "vec.result_title": {
-    zh: "矢量化结果",
-    en: "Vectorization Result",
-  },
-  "vec.original": {
-    zh: "原始图片",
-    en: "Original",
-  },
-  "vec.svg_preview": {
-    zh: "SVG 预览",
-    en: "SVG Preview",
-  },
-  "vec.compare_slider": {
-    zh: "对比预览中的原图占比",
-    en: "Original image percentage",
-  },
-  "vec.shapes": {
-    zh: "形状数",
-    en: "Shapes",
-  },
-  "vec.colors": {
-    zh: "颜色数",
-    en: "Colors",
-  },
-  "vec.download_svg": {
-    zh: "下载 SVG",
-    en: "Download SVG",
-  },
-  "vec.send_to_converter": {
-    zh: "发送到图像转换",
-    en: "Send to Image Converter",
-  },
-  "vec.resource_action_failed": {
-    zh: "SVG 文件暂时无法读取，请重新生成后再试。",
-    en: "The SVG file could not be read. Regenerate it and try again.",
-  },
-  "vec.error": {
-    zh: "矢量化失败",
-    en: "Vectorization Failed",
   },
   "vec.no_image": {
     zh: "请先上传图片",
     en: "Please upload an image first",
   },
-
-  // ===== Vectorizer Parameter Hints =====
-  "vec.hint_num_colors": {
-    zh: "自动模式会检测图像的最优颜色数量。切换到手动模式可指定固定值（2-256）。",
-    en: "Auto mode detects the optimal color count. Switch to Manual to specify a fixed value (2-256).",
-  },
-  "vec.hint_smoothness": {
-    zh: "整体轮廓平滑度。0 = 保留所有细节；1 = 最大平滑。控制抽稀精度和平滑迭代。",
-    en: "Overall contour smoothness. 0 = preserve all details; 1 = maximum smoothing. Controls decimation precision and smoothing iterations.",
-  },
-  "vec.hint_detail_level": {
-    zh: "统一细节控制。启用后用一个滑块同时调整多个细节参数；禁用时使用各项独立参数。",
-    en: "Unified detail control. When enabled, a single slider adjusts multiple detail parameters; when disabled, individual parameters are used.",
-  },
-  "vec.hint_svg_enable_stroke": {
-    zh: "为 SVG 路径添加描边。可以减少色块之间的接缝（白线）。",
-    en: "Add stroke to SVG paths. Helps reduce visible seams (white gaps) between color regions.",
-  },
-  "vec.hint_svg_stroke_width": {
-    zh: "描边线条的宽度。增大可更好覆盖接缝，但可能导致细节丢失。",
-    en: "Width of the stroke lines. Larger values cover seams better but may blur fine details.",
-  },
-  "vec.hint_thin_line_max_radius": {
-    zh: "薄线检测的最大半径。用于检测并保留图像中的细线结构。",
-    en: "Max radius for thin line detection. Used to detect and preserve thin structures in the image.",
-  },
-  "vec.hint_enable_coverage_fix": {
-    zh: "启用后会扩展区域边界以确保完整覆盖画布，消除微小间隙。",
-    en: "Expands region boundaries to ensure full canvas coverage, eliminating tiny gaps.",
-  },
-  "vec.hint_min_coverage_ratio": {
-    zh: "画布最小覆盖率阈值。低于此值时会触发覆盖修复。通常保持接近 1.0。",
-    en: "Minimum canvas coverage ratio threshold. Coverage fix is triggered below this value. Keep close to 1.0.",
-  },
-  "vec.hint_smoothing_spatial": {
-    zh: "Mean Shift 空间半径。增大可降噪，但可能模糊细小结构。",
-    en: "Mean Shift spatial radius. Larger values reduce noise but may blur fine structures.",
-  },
-  "vec.hint_smoothing_color": {
-    zh: "Mean Shift 颜色半径。增大可合并相近颜色，减少颜色碎片。",
-    en: "Mean Shift color radius. Larger values merge similar colors, reducing color fragmentation.",
-  },
-  "vec.hint_max_working_pixels": {
-    zh: "内部处理的最大像素数。大图会被缩小到此限制以提升速度。增大可保留更多细节但更慢。",
-    en: "Max pixels for internal processing. Large images are downscaled to this limit for speed. Increase to preserve more detail at the cost of speed.",
-  },
-  "vec.hint_slic_region_size": {
-    zh: "超像素初始区域大小。小值产生更多超像素，保留更多细节但更慢。",
-    en: "Initial superpixel region size. Smaller values create more superpixels with more detail but slower processing.",
-  },
-  "vec.hint_edge_sensitivity": {
-    zh: "边缘检测敏感度。高值更积极地保留边缘，低值产生更平滑的分割。",
-    en: "Edge detection sensitivity. Higher values preserve edges more aggressively; lower values produce smoother segmentation.",
-  },
-  "vec.hint_refine_passes": {
-    zh: "边界细化迭代次数。更多次迭代产生更精确的区域边界，但增加处理时间。",
-    en: "Boundary refinement iterations. More passes produce more precise region boundaries at the cost of processing time.",
-  },
-  "vec.hint_enable_antialias_detect": {
-    zh: "检测并处理抗锯齿像素。对带有平滑边缘的图像效果好，但可能影响像素画风格图像。",
-    en: "Detect and handle antialiased pixels. Works well for images with smooth edges but may affect pixel art style images.",
-  },
-  "vec.hint_aa_tolerance": {
-    zh: "抗锯齿检测的颜色容差（LAB ΔE）。增大可检测更多抗锯齿像素。",
-    en: "Color tolerance for antialiasing detection (LAB ΔE). Increase to detect more antialiased pixels.",
-  },
-  "vec.hint_curve_fit_error": {
-    zh: "贝塞尔曲线拟合的最大误差（像素）。小值更精确但产生更多锚点；大值更平滑但可能丢失细节。",
-    en: "Max error for Bezier curve fitting (pixels). Smaller values are more precise with more anchor points; larger values are smoother but may lose detail.",
-  },
-  "vec.hint_contour_simplify": {
-    zh: "轮廓简化强度。增大可减少轮廓点数，使路径更简洁。",
-    en: "Contour simplification strength. Increase to reduce contour points for cleaner paths.",
-  },
-  "vec.hint_merge_segment_tolerance": {
-    zh: "共线线段合并容差。增大可合并更多近似共线的线段。",
-    en: "Tolerance for merging collinear segments. Increase to merge more nearly-collinear segments.",
-  },
-  "vec.hint_min_region_area": {
-    zh: "面积小于此值的区域会被合并到相邻区域。增大可减少小碎片。",
-    en: "Regions smaller than this area are merged into neighbors. Increase to reduce small fragments.",
-  },
-  "vec.hint_max_merge_color_dist": {
-    zh: "区域合并时允许的最大色差（LAB ΔE²）。增大可合并颜色差异更大的相邻区域。",
-    en: "Max color distance for region merging (LAB ΔE²). Increase to merge neighbors with larger color differences.",
-  },
-  "vec.hint_min_contour_area": {
-    zh: "面积小于此值的轮廓会被过滤掉。用于去除微小噪点形状。",
-    en: "Contours smaller than this area are filtered out. Used to remove tiny noise shapes.",
-  },
-  "vec.hint_min_hole_area": {
-    zh: "面积小于此值的孔洞会被填充。用于去除区域内的微小空洞。",
-    en: "Holes smaller than this area are filled in. Used to remove tiny voids inside regions.",
-  },
-
   app_logo_alt: {
     zh: "Lumina Studio 标志",
     en: "Lumina Studio logo",
@@ -9003,17 +5804,9 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "页，共 {count} 页",
     en: "of {count}",
   },
-  common_not_available: {
-    zh: "不可用",
-    en: "N/A",
-  },
   common_unit_px: {
     zh: "像素",
     en: "px",
-  },
-  common_unit_px_per_mm: {
-    zh: "像素/毫米",
-    en: "px/mm",
   },
   crop_modal_axis_x: {
     zh: "X 轴",
@@ -9043,36 +5836,10 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "✕",
     en: "✕",
   },
-  five_color_combinations_loaded: {
-    zh: "已加载 {count} 个有效组合",
-    en: "{count} valid combinations loaded",
-  },
-  five_color_combinations_hint: {
-    zh: "灰色选项表示当前选择路径下不可用的组合。",
-    en: "Gray items are unavailable for the current selection path.",
-  },
   five_color_error_close_icon: {
     zh: "✕",
     en: "✕",
   },
-  five_color_not_found_suggestions_title: {
-    zh: "建议操作：",
-    en: "Suggestions:",
-  },
-  five_color_not_found_tip_reverse: {
-    zh: "尝试使用反转操作来反转颜色顺序。",
-    en: "Try the reverse order with the reverse action.",
-  },
-  five_color_not_found_tip_change: {
-    zh: "尝试不同的颜色组合。",
-    en: "Try a different color combination.",
-  },
-  five_color_not_found_tip_gray: {
-    zh: "灰色选项表示该位置上的无效组合。",
-    en: "Gray options indicate invalid combinations at that position.",
-  },
-
-  // ==================== Recipe Share Card ====================
   share_card_footer_caption: {
     zh: "Lumina 2.0 可直接导入本图片生成",
     en: "Import this image directly into Lumina 2.0 to recreate",
@@ -9409,90 +6176,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "分享卡中的创意工坊编辑数据已损坏或当前不可用；主图和转换参数仍可正常导入。",
     en: "The workshop editing data in this share card is damaged or unavailable. The main image and converter settings can still be imported.",
   },
-  workshop_source_banner_title: {
-    zh: "创意工坊图像",
-    en: "Creative Workshop image",
-  },
-  workshop_source_banner_module: {
-    zh: "来源模块",
-    en: "Source module",
-  },
-  workshop_source_banner_module_value: {
-    zh: "{id} · v{version}",
-    en: "{id} · v{version}",
-  },
-  workshop_source_banner_print_library: {
-    zh: "当前打印色库",
-    en: "Current print library",
-  },
-  workshop_source_banner_library_unavailable: {
-    zh: "尚未选择可用色库",
-    en: "No usable library selected",
-  },
-  workshop_source_banner_library_changed: {
-    zh: "打印色库已变化；图纸原色不受影响，将按当前色库重新叠色。",
-    en: "The print library changed. Source colors are unchanged and will be remapped with the current library.",
-  },
-  workshop_source_banner_guidance: {
-    zh: "源色色块由创意工坊保留；下方 LUT 或耗材档案只负责叠色打印，不会覆盖源色。",
-    en: "Source color blocks stay with the Workshop project. The LUT or material archive below controls layered printing without replacing those source colors.",
-  },
-  workshop_runtime_preparing: {
-    zh: "正在准备模块",
-    en: "Preparing module",
-  },
-  workshop_runtime_loading: {
-    zh: "正在加载模块",
-    en: "Loading module",
-  },
-  workshop_runtime_handshaking: {
-    zh: "正在建立安全连接",
-    en: "Establishing secure connection",
-  },
-  workshop_runtime_waiting_ready: {
-    zh: "正在等待模块就绪",
-    en: "Waiting for module readiness",
-  },
-  workshop_runtime_running: {
-    zh: "运行中",
-    en: "Running",
-  },
-  workshop_runtime_desktop_required: {
-    zh: "此模块需要 Lumina 桌面版才能运行",
-    en: "This module requires the Lumina desktop app",
-  },
-  workshop_runtime_disabled: {
-    zh: "此模块已被禁用",
-    en: "This module is disabled",
-  },
-  workshop_runtime_incompatible: {
-    zh: "此模块与当前创意工坊接口不兼容",
-    en: "This module is incompatible with the current Workshop API",
-  },
-  workshop_runtime_handshake_timeout: {
-    zh: "模块启动超时",
-    en: "Module startup timed out",
-  },
-  workshop_runtime_snapshot_failed: {
-    zh: "更新前项目快照失败，模块未启动",
-    en: "The pre-update project snapshot failed, so the module was not started",
-  },
-  workshop_runtime_activation_failed: {
-    zh: "候选版本未能安全激活",
-    en: "The candidate version could not be activated safely",
-  },
-  workshop_runtime_load_failed: {
-    zh: "模块加载失败",
-    en: "Module failed to load",
-  },
-  workshop_runtime_disconnected: {
-    zh: "模块连接已断开。未保存的编辑可能无法恢复。",
-    en: "The module disconnected. Unsaved edits may be lost.",
-  },
-  workshop_runtime_reload: {
-    zh: "重新加载模块",
-    en: "Reload module",
-  },
   workshop_project_snapshots_unsupported: {
     zh: "当前创意工坊模块版本不支持工程快照。请安装支持快照的版本。",
     en: "This Workshop module version does not support project snapshots. Install a version that supports snapshots.",
@@ -9505,1014 +6188,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "创意工坊模块连接已断开。请在创意工坊重新打开或重新加载模块，再重试打开工程。",
     en: "The Workshop module disconnected. Reopen or reload it in Creative Workshop, then try opening the project again.",
   },
-  "workshop.manager.eyebrow": {
-    zh: "Lumina Studio",
-    en: "Lumina Studio",
-  },
-  "workshop.manager.description": {
-    zh: "安装、管理并在隔离环境中运行图像创作模块。",
-    en: "Install, manage, and run image-creation modules in an isolated environment.",
-  },
-  "workshop.manager.navigation": {
-    zh: "创意工坊页面",
-    en: "Creative Workshop views",
-  },
-  "workshop.manager.view.installed": {
-    zh: "已安装",
-    en: "Installed",
-  },
-  "workshop.manager.view.discover": {
-    zh: "发现",
-    en: "Discover",
-  },
-  "workshop.manager.view.developer": {
-    zh: "开发者",
-    en: "Developer",
-  },
-  "workshop.manager.source.official": {
-    zh: "官方",
-    en: "Official",
-  },
-  "workshop.manager.source.community": {
-    zh: "社区",
-    en: "Community",
-  },
-  "workshop.manager.source.unreviewed": {
-    zh: "未审核",
-    en: "Unreviewed",
-  },
-  "workshop.manager.enabled": {
-    zh: "已启用",
-    en: "Enabled",
-  },
-  "workshop.manager.disabled": {
-    zh: "已停用",
-    en: "Disabled",
-  },
-  "workshop.manager.currentVersion": {
-    zh: "当前版本 {version}",
-    en: "Current version {version}",
-  },
-  "workshop.manager.candidateVersion": {
-    zh: "待激活版本 {version}",
-    en: "Candidate version {version}",
-  },
-  "workshop.manager.activeMeta": {
-    zh: "{name} · v{version}",
-    en: "{name} · v{version}",
-  },
-  "workshop.manager.updateAvailable": {
-    zh: "可更新至 {version}",
-    en: "Update available: {version}",
-  },
-  "workshop.manager.projectsRetained": {
-    zh: "保留了本地工程",
-    en: "Local projects retained",
-  },
-  "workshop.manager.officialUninstalled": {
-    zh: "官方模块已卸载",
-    en: "Official module is uninstalled",
-  },
-  "workshop.manager.restoreSeed": {
-    zh: "从离线种子恢复",
-    en: "Restore from offline seed",
-  },
-  "workshop.manager.open": {
-    zh: "打开",
-    en: "Open",
-  },
-  "workshop.manager.reviewCandidate": {
-    zh: "审查权限并打开候选版本",
-    en: "Review permissions and open candidate",
-  },
-  "workshop.manager.blocked": {
-    zh: "已被 Registry 阻止",
-    en: "Blocked by the Registry",
-  },
-  "workshop.manager.desktopOnly": {
-    zh: "仅桌面版可打开",
-    en: "Desktop app required",
-  },
-  "workshop.manager.details": {
-    zh: "详情",
-    en: "Details",
-  },
-  "workshop.manager.update": {
-    zh: "更新",
-    en: "Update",
-  },
-  "workshop.manager.rollback": {
-    zh: "回退",
-    en: "Roll back",
-  },
-  "workshop.manager.enable": {
-    zh: "启用",
-    en: "Enable",
-  },
-  "workshop.manager.disable": {
-    zh: "停用",
-    en: "Disable",
-  },
-  "workshop.manager.uninstall": {
-    zh: "卸载",
-    en: "Uninstall",
-  },
-  "workshop.manager.install": {
-    zh: "安装",
-    en: "Install",
-  },
-  "workshop.manager.installedCurrent": {
-    zh: "已安装最新兼容版本",
-    en: "Latest compatible version installed",
-  },
-  "workshop.manager.loading": {
-    zh: "正在读取已安装模块…",
-    en: "Loading installed modules…",
-  },
-  "workshop.manager.loadError": {
-    zh: "无法读取已安装模块。",
-    en: "Installed modules could not be loaded.",
-  },
-  "workshop.manager.noInstalled": {
-    zh: "尚未安装任何创意工坊模块。",
-    en: "No Creative Workshop modules are installed.",
-  },
-  "workshop.manager.catalogLoading": {
-    zh: "正在验证创意工坊目录…",
-    en: "Verifying the Workshop catalog…",
-  },
-  "workshop.manager.catalogInvalid": {
-    zh: "目录签名验证失败，未显示任何模块。",
-    en: "Catalog signature verification failed. No modules are shown.",
-  },
-  "workshop.manager.catalogUnavailable": {
-    zh: "暂时无法加载创意工坊目录，请检查网络后重试。",
-    en: "Unable to load the Workshop catalog. Check your network and try again.",
-  },
-  "workshop.manager.retry": {
-    zh: "重试",
-    en: "Retry",
-  },
-  "workshop.manager.runtime.desktop-secure": {
-    zh: "桌面安全模式：社区模块在独立沙箱中运行，无法访问网络或本机文件路径。",
-    en: "Desktop secure mode: community modules run in an isolated sandbox without network or filesystem-path access.",
-  },
-  "workshop.manager.runtime.browser-restricted": {
-    zh: "浏览器限制模式：预装官方模块和签名 Registry 中的官方模块可在受限沙箱运行；社区与未审核模块需要桌面版。",
-    en: "Browser restricted mode: bundled official modules and official modules from the signed Registry can run in the restricted sandbox; community and unreviewed modules require the desktop app.",
-  },
-  "workshop.manager.runtime.unsafe-development": {
-    zh: "不安全开发模式：仅本地模块可用合成数据调试，不会获得真实图片、工程或色库。",
-    en: "Unsafe development mode: local modules receive synthetic debug data instead of real images, projects, or color libraries.",
-  },
-  "workshop.manager.operationError": {
-    zh: "模块操作失败，现有安装和工程数据未被替换。",
-    en: "The module operation failed. Existing installation and project data were not replaced.",
-  },
-  "workshop.manager.downloadNetworkError": {
-    zh: "插件包暂时无法下载，请检查网络后重试。",
-    en: "The plugin package is temporarily unavailable. Check your network and try again.",
-  },
-  "workshop.manager.downloadTimeout": {
-    zh: "网络连接超时，请检查网络后重试。",
-    en: "The connection timed out. Check your network and try again.",
-  },
-  "workshop.manager.recipeImportSaveError": {
-    zh: "无法把分享配方交给模块；转换器内容仍然可用。",
-    en: "The shared recipe could not be handed to the module; converter content remains available.",
-  },
-  "workshop.manager.recipeModuleMissing": {
-    zh: "主图和转换参数已恢复。若要继续编辑，请安装 {id} 的 {version} 版本。",
-    en: "The image and converter settings were restored. Install {id} version {version} to continue editing.",
-  },
-  "workshop.manager.recipeModuleDiscover": {
-    zh: "前往发现",
-    en: "Open Discover",
-  },
-  "workshop.manager.localTitle": {
-    zh: "安装本地模块包",
-    en: "Install a local module package",
-  },
-  "workshop.manager.localDescription": {
-    zh: "选择经过验证的 .lumina-workshop 单文件安装包。浏览器中不会向它提供真实数据。",
-    en: "Choose a validated single-file .lumina-workshop package. Browser mode does not provide it with real data.",
-  },
-  "workshop.manager.localPackage": {
-    zh: "本地模块包",
-    en: "Local module package",
-  },
-  "workshop.manager.localInvalid": {
-    zh: "请选择扩展名为 .lumina-workshop 的安装包。",
-    en: "Choose a package with the .lumina-workshop extension.",
-  },
-  "workshop.manager.githubTitle": {
-    zh: "从 GitHub Release 安装",
-    en: "Install from a GitHub Release",
-  },
-  "workshop.manager.githubRepository": {
-    zh: "GitHub 仓库",
-    en: "GitHub repository",
-  },
-  "workshop.manager.githubPlaceholder": {
-    zh: "https://github.com/所有者/仓库",
-    en: "https://github.com/owner/repository",
-  },
-  "workshop.manager.exactVersion": {
-    zh: "精确版本",
-    en: "Exact version",
-  },
-  "workshop.manager.installGithub": {
-    zh: "从 GitHub 安装",
-    en: "Install from GitHub",
-  },
-  "workshop.manager.githubInvalid": {
-    zh: "请输入规范的 GitHub 仓库地址和精确语义版本。",
-    en: "Enter a canonical GitHub repository URL and an exact semantic version.",
-  },
-  "workshop.manager.permissionTitle": {
-    zh: "确认新增权限",
-    en: "Confirm added permissions",
-  },
-  "workshop.manager.permissionInstallTitle": {
-    zh: "确认模块权限",
-    en: "Confirm module permissions",
-  },
-  "workshop.manager.permissionDescription": {
-    zh: "这个更新请求了当前版本没有的权限。确认前不会安装或激活候选版本。",
-    en: "This update requests permissions not used by the current version. The candidate will not be installed or activated before confirmation.",
-  },
-  "workshop.manager.permissionInstallDescription": {
-    zh: "安装包已通过校验并暂存。确认后才会在隔离环境中启动，并在成功就绪后激活。",
-    en: "The package has been validated and staged. It runs only after confirmation and activates only after becoming ready in the sandbox.",
-  },
-  "workshop.manager.newPermissions": {
-    zh: "新增权限",
-    en: "Added permissions",
-  },
-  "workshop.manager.requestedPermissions": {
-    zh: "请求的权限",
-    en: "Requested permissions",
-  },
-  "workshop.manager.confirmPermissions": {
-    zh: "确认权限并更新",
-    en: "Confirm permissions and update",
-  },
-  "workshop.manager.confirmPermissionsAndOpen": {
-    zh: "确认权限并打开",
-    en: "Confirm permissions and open",
-  },
-  "workshop.manager.cancel": {
-    zh: "取消",
-    en: "Cancel",
-  },
-  "workshop.manager.permission.image.pick": {
-    zh: "选择图片",
-    en: "Choose images",
-  },
-  "workshop.manager.permission.project.storage": {
-    zh: "读写模块工程",
-    en: "Read and write module projects",
-  },
-  "workshop.manager.permission.color-library.read": {
-    zh: "读取当前打印色库",
-    en: "Read the current print color library",
-  },
-  "workshop.manager.permission.handoff.image": {
-    zh: "将图像交给转换器",
-    en: "Hand images to the converter",
-  },
-  "workshop.manager.permission.material.import": {
-    zh: "经你确认后导入耗材到耗材库",
-    en: "Import materials into the material library after you confirm",
-  },
-  "workshop.materialImport.title": {
-    zh: "导入耗材",
-    en: "Import material",
-  },
-  "workshop.materialImport.description": {
-    zh: "此模块请求把一个耗材归档导入你的耗材库。Lumina 会先校验归档，失败时不会留下任何改动。",
-    en: "This module asks to import one material archive into your material library. Lumina validates the archive first and leaves no changes if the import fails.",
-  },
-  "workshop.materialImport.module": {
-    zh: "模块",
-    en: "Module",
-  },
-  "workshop.materialImport.publisher": {
-    zh: "发布者",
-    en: "Publisher",
-  },
-  "workshop.materialImport.review": {
-    zh: "审核等级",
-    en: "Review level",
-  },
-  "workshop.materialImport.file": {
-    zh: "文件",
-    en: "File",
-  },
-  "workshop.materialImport.summary": {
-    zh: "由模块提供的说明（Lumina 未核实）",
-    en: "Provided by the module (not verified by Lumina)",
-  },
-  "workshop.materialImport.confirm": {
-    zh: "导入",
-    en: "Import",
-  },
-  "workshop.manager.uninstallTitle": {
-    zh: "卸载模块",
-    en: "Uninstall module",
-  },
-  "workshop.manager.uninstallDescription": {
-    zh: "卸载会删除这个模块，本地工程默认保留。",
-    en: "Uninstalling removes this module. Its local projects are kept by default.",
-  },
-  "workshop.manager.deleteProjects": {
-    zh: "同时删除本地工程",
-    en: "Also delete local projects",
-  },
-  "workshop.manager.confirmUninstall": {
-    zh: "确认卸载",
-    en: "Confirm uninstall",
-  },
-  "workshop.manager.close": {
-    zh: "关闭",
-    en: "Close",
-  },
-  "workshop.manager.detailsError": {
-    zh: "无法读取此版本的公开说明。",
-    en: "Public details for this version could not be loaded.",
-  },
-  "workshop.manager.license": {
-    zh: "许可证",
-    en: "License",
-  },
-  "workshop.manager.view.storage": {
-    zh: "存储",
-    en: "Storage",
-  },
-  "workshop.manager.deleteTaskData": {
-    zh: "同时删除原图副本和处理结果",
-    en: "Also delete source-image copies and results",
-  },
-  "workshop.manager.retainModels": {
-    zh: "保留已下载的模型，重装时直接复用",
-    en: "Keep downloaded models to reuse if you reinstall",
-  },
-  "workshop.manager.uninstallBackendNote": {
-    zh: "后端的运行环境会一并删除，其他模块仍在用的部分除外。保留的原图副本和处理结果会在任务完成 14 天后自动删除。",
-    en: "The backend's environment is removed too, except parts other modules still use. If you keep source-image copies and results, they're deleted automatically 14 days after their task finished.",
-  },
-  "workshop.backend.setupTitle": {
-    zh: "运行本机后端",
-    en: "Run a local backend",
-  },
-  "workshop.backend.setupIntro": {
-    zh: "{name} 需要在这台电脑上运行后端程序。Lumina 会先下载所需组件，之后后端只在有任务时启动，空闲后自动停止。",
-    en: "{name} needs to run a backend program on this computer. Lumina downloads what it needs first. After that, the backend starts only when there's a task and stops when idle.",
-  },
-  "workshop.backend.review.official": {
-    zh: "官方模块：已与创意工坊目录核对。",
-    en: "Official module: verified against the Workshop catalog.",
-  },
-  "workshop.backend.review.reviewed": {
-    zh: "社区模块：此版本已通过审核。",
-    en: "Community module: this version has been reviewed.",
-  },
-  "workshop.backend.review.unreviewed": {
-    zh: "未审核：此版本没有审核记录。",
-    en: "Unreviewed: this version has no review record.",
-  },
-  "workshop.backend.capabilities": {
-    zh: "模块声明",
-    en: "Module declaration",
-  },
-  "workshop.backend.noCapabilities": {
-    zh: "模块声明不会联网、启动其他程序或访问任务文件夹以外的文件。",
-    en: "The module declares that it will not access the network, start other programs, or access files outside its task folder.",
-  },
-  "workshop.backend.capability.network": {
-    zh: "联网",
-    en: "Network access",
-  },
-  "workshop.backend.capability.subprocess": {
-    zh: "启动其他程序",
-    en: "Running other programs",
-  },
-  "workshop.backend.capability.external-files": {
-    zh: "访问任务文件夹以外的文件",
-    en: "Files outside its task folder",
-  },
-  "workshop.backend.footprint": {
-    zh: "下载与磁盘占用",
-    en: "Download and disk space",
-  },
-  "workshop.backend.newDownload": {
-    zh: "需要下载约 {bytes}",
-    en: "About {bytes} to download",
-  },
-  "workshop.backend.newDownloadPartial": {
-    zh: "已知需下载约 {bytes}，总量待确认",
-    en: "About {bytes} of known downloads. The total is still being determined.",
-  },
-  "workshop.backend.environmentReused": {
-    zh: "本机已有相同的运行环境，直接复用，不用再下载运行库。",
-    en: "The same environment is already on this computer and will be reused; no libraries need downloading.",
-  },
-  "workshop.backend.dependencies": {
-    zh: "运行库：{packages} 个，其中 {shared} 个本机已有；需下载约 {bytes}",
-    en: "Libraries: {packages}, {shared} already on this computer; about {bytes} to download",
-  },
-  "workshop.backend.unknownSizes": {
-    zh: "{count} 个运行库没有标明大小，安装后会显示实际占用。",
-    en: "Libraries without a listed size: {count}. Actual disk use is shown after installing.",
-  },
-  "workshop.backend.interpreter": {
-    zh: "需要下载 Python {version}（各模块共用，占用约 {bytes}）",
-    en: "Python {version} will be downloaded (shared by all modules, about {bytes} on disk)",
-  },
-  "workshop.backend.model": {
-    zh: "模型 {file}（{bytes}，许可：{license}）",
-    en: "Model {file} ({bytes}, license: {license})",
-  },
-  "workshop.backend.shared": {
-    zh: "已在本机",
-    en: "Already on this computer",
-  },
-  "workshop.backend.variantsAvailable": {
-    zh: "可选加速（{names}）开启后才下载；不开启时用 CPU 运行。",
-    en: "Optional acceleration ({names}) downloads only if you turn it on; otherwise the backend runs on the CPU.",
-  },
-  "workshop.backend.blocked": {
-    zh: "此版本已被创意工坊目录阻止，后端无法启动。你的数据会保留。",
-    en: "The Workshop catalog has blocked this version, so its backend can't start. Your data is kept.",
-  },
-  "workshop.backend.platformUnsupported": {
-    zh: "这个模块的后端不支持当前系统。",
-    en: "This module's backend doesn't support this system.",
-  },
-  "workshop.backend.toolUnavailable": {
-    zh: "当前 Lumina 缺少安装后端所需的工具，无法安装后端。",
-    en: "This copy of Lumina is missing the tool needed to install backends.",
-  },
-  "workshop.backend.unreviewedWarning": {
-    zh: "后端以你的账户权限运行，可以读取、修改或删除你能访问的本地文件，也可以执行代码。仅在信任开发者时继续。",
-    en: "The backend runs with your account permissions. It can read, modify, or delete local files you can access and can execute code. Continue only if you trust the developer.",
-  },
-  "workshop.backend.unreviewedRisk": {
-    zh: "安全风险 · 未经审查的后端",
-    en: "Security risk · Unreviewed backend",
-  },
-  "workshop.backend.sources": {
-    zh: "首选下载源",
-    en: "Preferred download sources",
-  },
-  "workshop.backend.sourcePlan": {
-    zh: "预计首选下载源",
-    en: "Expected download sources",
-  },
-  "workshop.backend.sourcePlanFiles": {
-    zh: "{source} · {count} 个文件 · {size}",
-    en: "{source} · {count} file(s) · {size}",
-  },
-  "workshop.backend.sourcePending": {
-    zh: "来源待确认",
-    en: "Source pending",
-  },
-  "workshop.backend.source.tuna": {
-    zh: "清华 PyPI 镜像",
-    en: "Tsinghua PyPI mirror",
-  },
-  "workshop.backend.source.python": {
-    zh: "Python 解释器",
-    en: "Python interpreter",
-  },
-  "workshop.backend.source.wheels": {
-    zh: "Python 依赖包",
-    en: "Python dependencies",
-  },
-  "workshop.backend.source.models": {
-    zh: "模型",
-    en: "Models",
-  },
-  "workshop.backend.source.artifacts": {
-    zh: "附加文件",
-    en: "Additional files",
-  },
-  "workshop.backend.source.auto": {
-    zh: "自动 · 失败后尝试备用源",
-    en: "Automatic · Try another source on failure",
-  },
-  "workshop.backend.source.original": {
-    zh: "原始地址",
-    en: "Original source",
-  },
-  "workshop.backend.artifact": {
-    zh: "附加文件 {file}（{bytes}，许可 {license}）",
-    en: "Additional file {file} ({bytes}, license {license})",
-  },
-  "workshop.backend.phase.python-download": {
-    zh: "下载 Python",
-    en: "Downloading Python",
-  },
-  "workshop.backend.phase.python-install": {
-    zh: "解包并安装 Python",
-    en: "Extracting and installing Python",
-  },
-  "workshop.backend.phase.wheel-download": {
-    zh: "下载运行库",
-    en: "Downloading libraries",
-  },
-  "workshop.backend.phase.file-download": {
-    zh: "下载模型与附加文件",
-    en: "Downloading models and additional files",
-  },
-  "workshop.backend.phase.variant-download": {
-    zh: "下载加速运行库",
-    en: "Downloading acceleration libraries",
-  },
-  "workshop.backend.phase.variant-install": {
-    zh: "安装加速运行库",
-    en: "Installing acceleration libraries",
-  },
-  "workshop.backend.variantCancelled": {
-    zh: "已取消加速准备，当前可使用 CPU。",
-    en: "Acceleration setup was cancelled. CPU remains available.",
-  },
-  "workshop.backend.retryAcceleration": {
-    zh: "重试加速安装",
-    en: "Retry acceleration setup",
-  },
-  "workshop.backend.phase.variant-check": {
-    zh: "检查加速后端",
-    en: "Checking the accelerated backend",
-  },
-  "workshop.backend.phase.complete": {
-    zh: "安装完成",
-    en: "Installation complete",
-  },
-  "workshop.backend.progress.step": {
-    zh: "第 {index}/{count} 步",
-    en: "Step {index} of {count}",
-  },
-  "workshop.backend.progress.overall": {
-    zh: "安装总进度",
-    en: "Overall installation progress",
-  },
-  "workshop.backend.progress.starting": {
-    zh: "正在准备安装",
-    en: "Preparing installation",
-  },
-  "workshop.backend.progress.currentFile": {
-    zh: "当前文件",
-    en: "Current file",
-  },
-  "workshop.backend.progress.fileIndex": {
-    zh: "第 {index}/{count} 个",
-    en: "{index} of {count}",
-  },
-  "workshop.backend.progress.phaseBytes": {
-    zh: "本阶段已下载",
-    en: "This phase",
-  },
-  "workshop.backend.progress.speed": {
-    zh: "下载速度",
-    en: "Speed",
-  },
-  "workshop.backend.progress.phaseRemaining": {
-    zh: "本阶段剩余",
-    en: "Phase time left",
-  },
-  "workshop.backend.progress.totalBytes": {
-    zh: "合计已下载",
-    en: "Total downloaded",
-  },
-  "workshop.backend.progress.totalRemaining": {
-    zh: "全部下载剩余",
-    en: "All downloads left",
-  },
-  "workshop.backend.progress.measuring": {
-    zh: "测速中",
-    en: "Measuring",
-  },
-  "workshop.backend.progress.calculating": {
-    zh: "计算中",
-    en: "Calculating",
-  },
-  "workshop.backend.progress.unknown": {
-    zh: "未知",
-    en: "Unknown",
-  },
-  "workshop.backend.progress.done": {
-    zh: "已完成",
-    en: "Done",
-  },
-  "workshop.backend.progress.downloadsDone": {
-    zh: "下载已完成",
-    en: "Downloads finished",
-  },
-  "workshop.backend.progress.etaSeconds": {
-    zh: "约 {count} 秒",
-    en: "About {count} sec",
-  },
-  "workshop.backend.progress.etaMinutes": {
-    zh: "约 {count} 分钟",
-    en: "About {count} min",
-  },
-  "workshop.backend.progress.cancelling": {
-    zh: "正在取消…",
-    en: "Cancelling…",
-  },
-  "workshop.backend.downloadFile": {
-    zh: "{file} · {source} · 第 {index}/{count} 个",
-    en: "{file} · {source} · File {index} of {count}",
-  },
-  "workshop.backend.downloadBytes": {
-    zh: "本阶段已下载 {received} / {total}",
-    en: "Downloaded in this phase {received} / {total}",
-  },
-  "workshop.backend.downloadFileBytes": {
-    zh: "当前文件已下载 {received} / {total}",
-    en: "Current file {received} / {total}",
-  },
-  "workshop.backend.downloadOverall": {
-    zh: "合计已下载 {received} / {total}",
-    en: "Total downloaded {received} / {total}",
-  },
-  "workshop.backend.downloadAbout": {
-    zh: "约 {bytes}",
-    en: "about {bytes}",
-  },
-  "workshop.backend.downloadKnownSizes": {
-    zh: "已知部分约 {bytes}",
-    en: "about {bytes} with known sizes",
-  },
-  "workshop.backend.downloadOverallEtaSeconds": {
-    zh: "全部下载约剩 {count} 秒",
-    en: "About {count} sec for all downloads",
-  },
-  "workshop.backend.downloadOverallEtaMinutes": {
-    zh: "全部下载约剩 {count} 分钟",
-    en: "About {count} min for all downloads",
-  },
-  "workshop.manager.archive.resolving": {
-    zh: "准备扩展包",
-    en: "Preparing the extension package",
-  },
-  "workshop.manager.archive.downloading": {
-    zh: "下载扩展包",
-    en: "Downloading the extension package",
-  },
-  "workshop.manager.archive.uploading": {
-    zh: "传输本地扩展包",
-    en: "Transferring the local package",
-  },
-  "workshop.manager.archive.localFile": {
-    zh: "本地文件",
-    en: "Local file",
-  },
-  "workshop.manager.archive.uploadedBytes": {
-    zh: "已传输 {received} / {total}",
-    en: "Transferred {received} / {total}",
-  },
-  "workshop.manager.archive.verifying": {
-    zh: "校验扩展包",
-    en: "Verifying the extension package",
-  },
-  "workshop.manager.archive.installing": {
-    zh: "安装扩展包",
-    en: "Installing the extension package",
-  },
-  "workshop.storage.wheelCache": {
-    zh: "已校验的运行库下载缓存 {count} 个文件，共 {bytes}",
-    en: "Verified library download cache · {count} files, {bytes}",
-  },
-  "workshop.backend.downloadSizeUnknown": {
-    zh: "总量未知",
-    en: "Unknown total",
-  },
-  "workshop.backend.downloadMeter": {
-    zh: "下载进度",
-    en: "Download progress",
-  },
-  "workshop.backend.downloadSpeed": {
-    zh: "{speed}/秒",
-    en: "{speed}/s",
-  },
-  "workshop.backend.downloadEtaSeconds": {
-    zh: "本阶段约剩 {count} 秒",
-    en: "About {count} sec left in this phase",
-  },
-  "workshop.backend.downloadEtaMinutes": {
-    zh: "本阶段约剩 {count} 分钟",
-    en: "About {count} min left in this phase",
-  },
-  "workshop.backend.downloadFileEtaSeconds": {
-    zh: "当前文件约剩 {count} 秒",
-    en: "About {count} sec left for this file",
-  },
-  "workshop.backend.downloadFileEtaMinutes": {
-    zh: "当前文件约剩 {count} 分钟",
-    en: "About {count} min left for this file",
-  },
-  "workshop.backend.acknowledgeUnreviewed": {
-    zh: "我信任发布者，允许运行未经审核的代码",
-    en: "I trust the publisher and allow this unreviewed code to run",
-  },
-  "workshop.backend.authorizeAndPrepare": {
-    zh: "允许并安装",
-    en: "Allow and install",
-  },
-  "workshop.backend.prepare": {
-    zh: "安装",
-    en: "Install",
-  },
-  "workshop.backend.preparing": {
-    zh: "正在安装后端",
-    en: "Installing the backend",
-  },
-  "workshop.backend.phase.interpreter": {
-    zh: "准备 Python",
-    en: "Setting up Python",
-  },
-  "workshop.backend.phase.environment": {
-    zh: "安装运行库",
-    en: "Installing libraries",
-  },
-  "workshop.backend.phase.models": {
-    zh: "下载模型",
-    en: "Downloading models",
-  },
-  "workshop.backend.phase.self-check": {
-    zh: "检查能否正常运行",
-    en: "Checking that it runs",
-  },
-  "workshop.backend.cancelPreparation": {
-    zh: "取消安装",
-    en: "Cancel installation",
-  },
-  "workshop.backend.prepareFailed": {
-    zh: "后端安装失败。错误代码：{code}",
-    en: "Backend installation failed. Error code: {code}",
-  },
-  "workshop.backend.statusUnavailable": {
-    zh: "暂时无法获取后端状态。",
-    en: "Backend status isn't available right now.",
-  },
-  "workshop.backend.state.unprepared": {
-    zh: "后端未安装",
-    en: "Backend not installed",
-  },
-  "workshop.backend.state.preparing": {
-    zh: "后端安装中",
-    en: "Installing backend",
-  },
-  "workshop.backend.state.prepareFailed": {
-    zh: "后端安装失败",
-    en: "Backend installation failed",
-  },
-  "workshop.backend.state.authorizationRequired": {
-    zh: "需要你重新允许后端运行",
-    en: "Backend needs your approval again",
-  },
-  "workshop.backend.state.stopped": {
-    zh: "后端已就绪，用到时自动启动",
-    en: "Backend ready; starts when needed",
-  },
-  "workshop.backend.state.starting": {
-    zh: "后端正在启动",
-    en: "Backend starting",
-  },
-  "workshop.backend.state.ready": {
-    zh: "后端空闲，稍后自动停止",
-    en: "Backend idle; stops automatically after a while",
-  },
-  "workshop.backend.state.busy": {
-    zh: "后端正在处理任务，停止会取消任务",
-    en: "Backend running a task; stopping cancels it",
-  },
-  "workshop.backend.state.stopping": {
-    zh: "后端正在停止",
-    en: "Backend stopping",
-  },
-  "workshop.backend.state.failed": {
-    zh: "后端启动失败",
-    en: "Backend failed to start",
-  },
-  "workshop.backend.prepareAction": {
-    zh: "安装后端",
-    en: "Set up backend",
-  },
-  "workshop.backend.stop": {
-    zh: "停止后端",
-    en: "Stop backend",
-  },
-  "workshop.backend.footprintMeasured": {
-    zh: "磁盘占用：新增 {new}，复用 {shared}",
-    en: "Disk use: {new} new, {shared} reused",
-  },
-  "workshop.backend.acceleration": {
-    zh: "加速",
-    en: "Acceleration",
-  },
-  "workshop.backend.cpu": {
-    zh: "仅 CPU",
-    en: "CPU only",
-  },
-  "workshop.backend.variantFailed": {
-    zh: "加速无法启用，已改用 CPU。",
-    en: "Acceleration couldn't start; using the CPU instead.",
-  },
-  "workshop.backend.stopFailed": {
-    zh: "后端未停止：{reason}",
-    en: "Backend didn't stop: {reason}",
-  },
-  "workshop.backend.accelerationFailed": {
-    zh: "加速设置未更改：{reason}",
-    en: "Acceleration wasn't changed: {reason}",
-  },
-  "workshop.backend.cancelFailed": {
-    zh: "未能取消，安装仍在继续：{reason}",
-    en: "Couldn't cancel; installation is still running: {reason}",
-  },
-  "workshop.backend.statusStale": {
-    zh: "后端状态未能刷新，可能不是最新的。",
-    en: "Couldn't refresh the backend status; it may be out of date.",
-  },
-  "workshop.backend.error.authorization": {
-    zh: "需要你重新允许后端运行。点击“安装后端”，确认后再试。",
-    en: "The backend needs your approval again. Choose “Set up backend”, confirm, then try again.",
-  },
-  "workshop.backend.error.taskActive": {
-    zh: "还有任务在运行。等任务完成或停止后端后再试。",
-    en: "A task is still running. Wait for it to finish or stop the backend, then try again.",
-  },
-  "workshop.backend.error.conflict": {
-    zh: "后端状态已变化，请查看当前状态后再试。",
-    en: "The backend's state has changed. Check it, then try again.",
-  },
-  "workshop.backend.error.gone": {
-    zh: "该项已不存在，可能已被删除或卸载。",
-    en: "This item no longer exists; it may have been deleted or uninstalled.",
-  },
-  "workshop.backend.error.network": {
-    zh: "Lumina 没有响应。请稍后重试；如果一直这样，请重启 Lumina。",
-    en: "Lumina didn't respond. Try again in a moment, or restart Lumina if this keeps happening.",
-  },
-  "workshop.backend.error.generic": {
-    zh: "操作未完成。请重试；如果问题持续，请提交反馈。",
-    en: "The action didn't complete. Try again, or submit feedback if it keeps happening.",
-  },
-  "workshop.report.title": {
-    zh: "卸载结果",
-    en: "Uninstall results",
-  },
-  "workshop.report.cleared": {
-    zh: "已删除",
-    en: "Deleted",
-  },
-  "workshop.report.shared": {
-    zh: "其他模块仍在使用",
-    en: "Still used by other modules",
-  },
-  "workshop.report.retained": {
-    zh: "按你的选择保留",
-    en: "Kept as you chose",
-  },
-  "workshop.report.failed": {
-    zh: "未能删除",
-    en: "Couldn't delete",
-  },
-  "workshop.report.none": {
-    zh: "无",
-    en: "None",
-  },
-  "workshop.report.users": {
-    zh: "使用者：{users}",
-    en: "Used by: {users}",
-  },
-  "workshop.report.willRetry": {
-    zh: "正被占用，稍后自动重试",
-    en: "In use; Lumina will retry later",
-  },
-  "workshop.report.scope": {
-    zh: "这里只列出 Lumina 管理的文件。模块写到其他位置的文件不在其中，也没有被删除。",
-    en: "This covers only files Lumina manages. Anything the module saved elsewhere isn't listed and wasn't deleted.",
-  },
-  "workshop.report.kind.module-code": {
-    zh: "模块代码",
-    en: "Module code",
-  },
-  "workshop.report.kind.projects": {
-    zh: "工程",
-    en: "Projects",
-  },
-  "workshop.report.kind.module-cache": {
-    zh: "缓存和临时文件",
-    en: "Cache and temporary files",
-  },
-  "workshop.report.kind.task-data": {
-    zh: "原图副本和处理结果",
-    en: "Source-image copies and results",
-  },
-  "workshop.report.kind.environments": {
-    zh: "运行环境",
-    en: "Environments",
-  },
-  "workshop.report.kind.environment": {
-    zh: "运行环境",
-    en: "Environment",
-  },
-  "workshop.report.kind.shared-files": {
-    zh: "共享文件",
-    en: "Shared files",
-  },
-  "workshop.report.kind.interpreters": {
-    zh: "Python",
-    en: "Python",
-  },
-  "workshop.report.kind.model": {
-    zh: "模型",
-    en: "Model",
-  },
-  "workshop.report.kind.model-files": {
-    zh: "模型副本",
-    en: "Model copies",
-  },
-  "workshop.report.kind.file": {
-    zh: "文件",
-    en: "File",
-  },
-  "workshop.storage.title": {
-    zh: "后端存储",
-    en: "Backend storage",
-  },
-  "workshop.storage.description": {
-    zh: "查看模块后端占用的空间，删除不再需要的模型和处理结果。",
-    en: "See how much space module backends use, and delete kept models or task results you no longer need.",
-  },
-  "workshop.storage.loadError": {
-    zh: "无法读取后端存储信息。",
-    en: "Couldn't load backend storage.",
-  },
-  "workshop.storage.refreshError": {
-    zh: "存储信息未能刷新，可能不是最新的。",
-    en: "Couldn't refresh storage; it may be out of date.",
-  },
-  "workshop.storage.deleteFailed": {
-    zh: "未删除：{reason}",
-    en: "Not deleted: {reason}",
-  },
-  "workshop.storage.modelCopies": {
-    zh: "模型副本：{count} 个，{bytes}（此磁盘无法共用同一份文件，每个版本各存一份）",
-    en: "Model copies: {count}, {bytes} (this drive can't share one file between versions, so each keeps its own copy)",
-  },
-  "workshop.storage.empty": {
-    zh: "模块后端还没有占用空间。",
-    en: "Module backends aren't using any space yet.",
-  },
-  "workshop.storage.environments": {
-    zh: "运行环境",
-    en: "Environments",
-  },
-  "workshop.storage.environmentRow": {
-    zh: "Python {python} · {packages} 个运行库 · 单独占用 {bytes} · 使用者：{users}",
-    en: "Python {python} · {packages} libraries · {bytes} not shared · used by: {users}",
-  },
-  "workshop.storage.noUsers": {
-    zh: "无，之后会自动删除",
-    en: "none; will be removed automatically",
-  },
-  "workshop.storage.sharedStore": {
-    zh: "共享文件：{count} 个，{bytes}",
-    en: "Shared files: {count}, {bytes}",
-  },
-  "workshop.storage.interpreters": {
-    zh: "Python 版本：{versions}",
-    en: "Python versions: {versions}",
-  },
-  "workshop.storage.retainedModels": {
-    zh: "卸载时保留的模型",
-    en: "Models kept after uninstalling",
-  },
-  "workshop.storage.delete": {
-    zh: "删除",
-    en: "Delete",
-  },
-  "workshop.storage.taskData": {
-    zh: "原图副本和处理结果",
-    en: "Source-image copies and results",
-  },
-  "workshop.storage.taskRow": {
-    zh: "{module}：{count} 个任务，{bytes}",
-    en: "{module}: {count} tasks, {bytes}",
-  },
-  "workshop.storage.retention": {
-    zh: "原图副本和处理结果会在任务完成 14 天后自动删除，也可以现在手动删除。",
-    en: "Copies and results are deleted automatically 14 days after their task finishes. You can also delete them now.",
-  },
-  "workshop.storage.pending": {
-    zh: "{count} 个文件正被占用，稍后或下次启动时会再尝试删除。",
-    en: "Files in use and not yet deleted: {count}. Lumina will retry later or at next startup.",
-  },
   recipe_import_schema_newer: {
     zh: "配方版本较新，部分参数可能无法恢复",
     en: "Recipe uses a newer schema version — some parameters may not restore",
@@ -10520,95 +6195,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   recipe_import_asset_corrupt: {
     zh: "素材数据损坏，无法恢复原始文件",
     en: "Asset data is corrupted — unable to restore original file",
-  },
-
-  lut_info_schema_label: {
-    zh: "Schema",
-    en: "Schema",
-  },
-  lut_info_capabilities_label: {
-    zh: "能力",
-    en: "Capabilities",
-  },
-  lut_info_predictive_enabled: {
-    zh: "支持预测式匹配",
-    en: "Predictive match enabled",
-  },
-  lut_info_predictive_disabled: {
-    zh: "仅传统查表",
-    en: "Legacy lookup only",
-  },
-  lut_info_dynamic_enabled: {
-    zh: "支持动态层高",
-    en: "Dynamic layer height enabled",
-  },
-  lut_info_dynamic_disabled: {
-    zh: "固定层高",
-    en: "Fixed layer height",
-  },
-  lut_info_dynamic_count_enabled: {
-    zh: "支持动态层数",
-    en: "Dynamic layer count enabled",
-  },
-  lut_info_dynamic_count_disabled: {
-    zh: "固定层数",
-    en: "Fixed layer count",
-  },
-  lut_info_custom_recipe_enabled: {
-    zh: "支持自定义配方",
-    en: "Custom recipe enabled",
-  },
-  lut_info_custom_recipe_disabled: {
-    zh: "不支持自定义配方",
-    en: "Custom recipe unavailable",
-  },
-  lut_info_source_kind_label: {
-    zh: "来源类型",
-    en: "Source Kind",
-  },
-  lut_info_supported_modes_label: {
-    zh: "支持模式",
-    en: "Supported Modes",
-  },
-  lut_info_capability_legacy_lookup: {
-    zh: "传统查表",
-    en: "Legacy lookup",
-  },
-  lut_info_capability_predictive_match: {
-    zh: "预测式匹配",
-    en: "Predictive match",
-  },
-  lut_info_capability_predictive_model: {
-    zh: "预测模型",
-    en: "Predictive model",
-  },
-  lut_info_capability_dynamic_layer_height: {
-    zh: "动态层高",
-    en: "Dynamic layer height",
-  },
-  lut_info_capability_dynamic_layer_count: {
-    zh: "动态层数",
-    en: "Dynamic layer count",
-  },
-  lut_info_capability_custom_recipe: {
-    zh: "自定义配方",
-    en: "Custom recipe",
-  },
-  lut_info_capability_native_reference: {
-    zh: "原生参考源",
-    en: "Native reference",
-  },
-  lut_compare_warning_schema_mismatch: {
-    zh: "Schema 版本不一致：{schemaA} vs {schemaB}",
-    en: "Schema versions differ: {schemaA} vs {schemaB}",
-  },
-  lut_compare_warning_predictive_mismatch: {
-    zh: "预测式匹配支持不一致：{valueA} vs {valueB}",
-    en: "Predictive match support differs: {valueA} vs {valueB}",
-  },
-  lut_compare_warning_dynamic_mismatch: {
-    zh: "动态层高支持不一致：{valueA} vs {valueB}",
-    en: "Dynamic layer height support differs: {valueA} vs {valueB}",
   },
   action_lut_match_label: {
     zh: "LUT 匹配",
@@ -10714,22 +6300,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "工作流模式",
     en: "Workflow",
   },
-  cal_substrate_id_label: {
-    zh: "基板 ID",
-    en: "Substrate ID",
-  },
-  cal_substrate_name_label: {
-    zh: "基板名称",
-    en: "Substrate Name",
-  },
-  cal_material_default_label: {
-    zh: "默认材料",
-    en: "Default Material",
-  },
-  cal_single_stage_layer_height_label: {
-    zh: "层高",
-    en: "Layer Height",
-  },
   cal_generate_single_stage_btn: {
     zh: "生成 梯度色卡",
     en: "Generate Single-Stage Kit",
@@ -10758,61 +6328,9 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "生成用于打印和提取的梯度卡文件包（包含不同层高的切片配置文件和参数信息）。",
     en: "Generate gradient card print files (including slicer profiles and parameters) used for printing and color extraction.",
   },
-  mat_gradient_generate_section_title: {
-    zh: "生成设置",
-    en: "Generation Settings",
-  },
-  mat_gradient_generate_section_desc: {
-    zh: "选择你的打印层高，生成包含 3MF 打印文件和提取所需的配置包。",
-    en: "Select your print layer height and generate the package containing 3MF print files and configuration needed for extraction.",
-  },
-  mat_gradient_generate_notice_title: {
-    zh: "使用须知与线上模型",
-    en: "Instructions & Online Models",
-  },
   mat_gradient_generate_notice_desc: {
     zh: "打印前请务必阅读此说明，以确保后续操作顺利进行。",
     en: "Please read these instructions before printing to ensure smooth operation later.",
-  },
-  mat_gradient_generate_notice_dual_print: {
-    zh: "每种耗材需要打印两张梯度卡：白底、黑底各一张。",
-    en: "Each material requires printing two gradient cards: one with a white base and one with a black base.",
-  },
-  mat_gradient_generate_notice_config: {
-    zh: "请按打印层高生成并保存配置文件包（ZIP），提取梯度卡时需要导入。使用在线模型也需要此配置包。",
-    en: "Generate and save the configuration ZIP for your print layer height. Import it when extracting gradient cards, including cards printed from online models.",
-  },
-  mat_gradient_generate_notice_online_model: {
-    zh: "也可从 MakerWorld 下载模型，请确认模型层高与所选层高一致。下载获得的积分将用于 Lumina 社区抽奖。",
-    en: "Models are also available on MakerWorld. Check that the model layer height matches your selection. Download points support Lumina community giveaways.",
-  },
-  mat_gradient_model_open_error: {
-    zh: "无法打开模型页面，请重试或复制链接到浏览器中打开。",
-    en: "Could not open the model page. Try again or copy the link into your browser.",
-  },
-  mat_gradient_generate_online_model_link: {
-    zh: "梯度卡在线模型",
-    en: "Gradient Card Online Model",
-  },
-  mat_gradient_generate_parametric_box_link: {
-    zh: "梯度卡收纳盒在线模型",
-    en: "Gradient Card Parametric Storage Box",
-  },
-  mat_gradient_generate_btn: {
-    zh: "生成配置文件包",
-    en: "Generate Configuration Package",
-  },
-  mat_gradient_download_title: {
-    zh: "下载结果",
-    en: "Download Result",
-  },
-  mat_gradient_download_desc: {
-    zh: "配置包已生成，请下载并妥善保存。在提取色彩时需要上传此 ZIP 文件。",
-    en: "Configuration package generated. Please download and save it. You will need to upload this ZIP file during color extraction.",
-  },
-  mat_gradient_download_btn: {
-    zh: "下载配置文件包 (.zip)",
-    en: "Download Configuration Package (.zip)",
   },
   mat_gradient_extract_title: {
     zh: "提取梯度卡数据",
@@ -10821,46 +6339,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   mat_gradient_extract_desc: {
     zh: "首先导入下载好的梯度卡ZIP，然后分别上传白底与黑底照片，并框选出色块区域即可完成提取。",
     en: "First import the downloaded gradient card ZIP, then upload the white and black background photos separately, and bound the color blocks area to complete extraction.",
-  },
-  mat_gradient_colorchecker_hint: {
-    zh: "这里的 ColorChecker 只负责先校正白底图或黑底图的颜色；确认使用后，梯度卡提取会明确标记为已校色图片来源。",
-    en: "ColorChecker only corrects the white or black image first. After you accept it, gradient extraction explicitly records the image as a calibrated source.",
-  },
-  mat_gradient_colorchecker_white_btn: {
-    zh: "校色白底图",
-    en: "Calibrate White Image",
-  },
-  mat_gradient_colorchecker_black_btn: {
-    zh: "校色黑底图",
-    en: "Calibrate Black Image",
-  },
-  mat_gradient_colorchecker_restored_source: {
-    zh: "已使用校色后的图片。后续提取会标记为校色来源，避免和原始拍摄图混用。",
-    en: "Using the corrected image. Later extraction will keep it separate from original captures.",
-  },
-  mat_gradient_view_details_btn: {
-    zh: "查看详细信息",
-    en: "View Details",
-  },
-  mat_gradient_details_dialog_title: {
-    zh: "提取详细信息",
-    en: "Extraction Details",
-  },
-  mat_gradient_details_dialog_desc: {
-    zh: "拟合参数和材料摘要的原始数据，可用于排查问题或手动校准。",
-    en: "Raw fit parameters and material summary for troubleshooting or manual calibration.",
-  },
-  mat_gradient_details_close_btn: {
-    zh: "关闭",
-    en: "Close",
-  },
-  mat_gradient_select_dataset_btn: {
-    zh: "选择数据集 ZIP",
-    en: "Choose Dataset ZIP",
-  },
-  mat_gradient_no_dataset_selected: {
-    zh: "尚未选择数据集 ZIP",
-    en: "No dataset ZIP selected",
   },
   mat_gradient_invalid_zip_error: {
     zh: "你上传的 ZIP 不是正确的梯度卡 Kit ZIP，请重新选择生成时下载的 Kit ZIP。",
@@ -10934,78 +6412,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "保存耗材档案失败，请重试。",
     en: "Saving the material archive failed. Please try again.",
   },
-  mat_gradient_extract_output_title: {
-    zh: "提取输出",
-    en: "Extraction Output",
-  },
-  mat_gradient_fit_output_title: {
-    zh: "拟合输出",
-    en: "Fit Output",
-  },
-  mat_gradient_upload_title: {
-    zh: "导入生成的梯度卡ZIP",
-    en: "Import Generated Gradient Card ZIP",
-  },
-  mat_gradient_upload_desc: {
-    zh: "导入您在梯度卡生成工具中下载的zip。",
-    en: "Import the ZIP you downloaded from the gradient card generation tool.",
-  },
-  mat_gradient_white_image_label: {
-    zh: "白底梯度卡图片",
-    en: "White Gradient Card Image",
-  },
-  mat_gradient_black_image_label: {
-    zh: "黑底梯度卡图片",
-    en: "Black Gradient Card Image",
-  },
-  mat_gradient_no_image_selected: {
-    zh: "尚未选择图片",
-    en: "No image selected",
-  },
-  mat_gradient_select_image_btn: {
-    zh: "选择图片",
-    en: "Choose Image",
-  },
-  mat_gradient_rotate_cw_btn: {
-    zh: "顺时针 90°",
-    en: "Rotate 90° CW",
-  },
-  mat_gradient_rotate_ccw_btn: {
-    zh: "逆时针 90°",
-    en: "Rotate 90° CCW",
-  },
-  mat_gradient_clear_points_btn: {
-    zh: "清除角点",
-    en: "Clear Corners",
-  },
-  mat_gradient_corner_hint_prefix: {
-    zh: "已标记角点",
-    en: "Corners Marked",
-  },
-  mat_gradient_corner_complete: {
-    zh: "四角已完成，可开始提取。",
-    en: "All four corners are set and ready for extraction.",
-  },
-  mat_gradient_white_canvas_title: {
-    zh: "白底梯度卡",
-    en: "White Gradient Card",
-  },
-  mat_gradient_black_canvas_title: {
-    zh: "黑底梯度卡",
-    en: "Black Gradient Card",
-  },
-  mat_gradient_empty_white_canvas: {
-    zh: "上传白底梯度卡图片后，在这里点选四角。",
-    en: "Upload the white gradient card image to mark its four corners here.",
-  },
-  mat_gradient_empty_black_canvas: {
-    zh: "上传黑底梯度卡图片后，在这里点选四角。",
-    en: "Upload the black gradient card image to mark its four corners here.",
-  },
-  mat_gradient_compute_btn: {
-    zh: "提取耗材",
-    en: "Extract Material",
-  },
   mat_gradient_material_name_label: {
     zh: "耗材名称",
     en: "Material Name",
@@ -11022,109 +6428,9 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "例如：瑞贝思、拓竹",
     en: "e.g. Ribes, Bambu Lab",
   },
-  mat_gradient_brand_hint: {
-    zh: "填写后，该耗材将保存至 materials/<品牌>/<耗材名>/",
-    en: "If set, the material is saved under materials/<brand>/<name>/",
-  },
-  mat_gradient_brand_loading: {
-    zh: "正在加载已有品牌...",
-    en: "Loading saved brands...",
-  },
-  mat_gradient_brand_empty: {
-    zh: "暂无已有品牌，可直接输入新品牌",
-    en: "No saved brands yet. You can type a new brand directly.",
-  },
-  mat_gradient_brand_create_option: {
-    zh: "新增品牌：{brand}",
-    en: "Create brand: {brand}",
-  },
-  mat_gradient_save_material_btn: {
-    zh: "保存耗材档案",
-    en: "Save Material Archive",
-  },
-  mat_gradient_warp_preview_title: {
-    zh: "透视校正预览",
-    en: "Perspective Warp Preview",
-  },
-  mat_gradient_sample_boxes_hint: {
-    zh: "方框表示实际取色区域。",
-    en: "Boxes indicate the actual sampled regions.",
-  },
-  mat_gradient_estimated_color_title: {
-    zh: "计算出的耗材颜色",
-    en: "Estimated Material Color",
-  },
-  mat_gradient_rgb_label: {
-    zh: "RGB",
-    en: "RGB",
-  },
-  mat_gradient_hex_label: {
-    zh: "HEX",
-    en: "HEX",
-  },
-  mat_gradient_mean_delta_e_label: {
-    zh: "平均 ΔE",
-    en: "Mean ΔE",
-  },
-  mat_gradient_max_delta_e_label: {
-    zh: "最大 ΔE",
-    en: "Max ΔE",
-  },
-  mat_gradient_rmse_linear_label: {
-    zh: "线性 RMSE",
-    en: "Linear RMSE",
-  },
-  mat_gradient_channel_rmse_label: {
-    zh: "通道 RMSE",
-    en: "Channel RMSE",
-  },
-  mat_gradient_channel_rmse_value: {
-    zh: "红 {r} / 绿 {g} / 蓝 {b}",
-    en: "R {r} / G {g} / B {b}",
-  },
-  mat_gradient_orientation_title: {
-    zh: "方向检测",
-    en: "Orientation Detection",
-  },
-  mat_gradient_orientation_reliable: {
-    zh: "可靠",
-    en: "Reliable",
-  },
-  mat_gradient_orientation_unreliable: {
-    zh: "置信度低",
-    en: "Low Confidence",
-  },
-  mat_gradient_white_orientation_label: {
-    zh: "白底方向",
-    en: "White Orientation",
-  },
-  mat_gradient_black_orientation_label: {
-    zh: "黑底方向",
-    en: "Black Orientation",
-  },
-  mat_gradient_delta_e_gap_label: {
-    zh: "ΔE 差距",
-    en: "ΔE Gap",
-  },
   mat_gradient_anchor_section_title: {
     zh: "色块位置（决定读取顺序）",
     en: "Pure Block Position (Drives Sampling Order)",
-  },
-  mat_gradient_anchor_section_desc: {
-    zh: "请告诉系统照片上「露出底板的纯色块」位于哪个角。先按 1.左上 → 2.右上 → 3.右下 → 4.左下 顺序点选 4 个角，再选这里。若不确定可保留「自动检测」。",
-    en: "Tell the system which screen corner holds the pure substrate block (the only patch where the bare board shows through). Pick the four corners in 1.top-left → 2.top-right → 3.bottom-right → 4.bottom-left order first, then choose here. Leave on \"Auto detect\" if unsure.",
-  },
-  mat_gradient_white_anchor_label: {
-    zh: "纯白色块位置",
-    en: "Pure White Block Position",
-  },
-  mat_gradient_black_anchor_label: {
-    zh: "纯黑色块位置",
-    en: "Pure Black Block Position",
-  },
-  mat_gradient_anchor_option_auto: {
-    zh: "自动检测（推荐）",
-    en: "Auto detect (recommended)",
   },
   mat_gradient_anchor_option_tl: {
     zh: "左上角",
@@ -11141,10 +6447,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   mat_gradient_anchor_option_bl: {
     zh: "左下角",
     en: "Bottom-left",
-  },
-  mat_gradient_corner_pick_order_hint: {
-    zh: "请按 1.左上 → 2.右上 → 3.右下 → 4.左下 顺序点选 4 个角。",
-    en: "Click the four corners in 1.top-left → 2.top-right → 3.bottom-right → 4.bottom-left order.",
   },
   mat_gradient_image_source_section_title: {
     zh: "图像来源",
@@ -11170,63 +6472,14 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "本次上传的图像来源与该耗材已有的验证记录不一致，无法合并。请使用相同来源（同为原图或同为校正/还原图）重新拍摄，或在保存时改用「覆盖」模式以丢弃原有验证记录。",
     en: "The image source of this capture does not match the existing verification runs for this material, so they cannot be merged. Re-capture using the same source (raw or corrected/restored) or use override mode when saving to discard previous verification runs.",
   },
-  // ----- Aggregation diagnostics ("merge diagnostics" section) -----
-  // Surfaced in the saved-material card after a successful save so the
-  // user can see which historical runs participated in the joint refit
-  // and why others were dropped.
-  mat_gradient_aggregation_section_title: {
-    zh: "合并诊断",
-    en: "Merge Diagnostics",
-  },
-  mat_gradient_aggregation_method_label: {
-    zh: "聚合方式",
-    en: "Aggregation Method",
-  },
   mat_gradient_aggregation_method_refit_combined_samples: {
     zh: "合并样本重拟合",
     en: "Refit on combined samples",
-  },
-  mat_gradient_aggregation_method_mean: {
-    zh: "参数均值兜底",
-    en: "Parameter-mean fallback",
-  },
-  mat_gradient_aggregation_selection_strategy_label: {
-    zh: "选择策略",
-    en: "Selection Strategy",
-  },
-  mat_gradient_aggregation_strategy_bias_filter_v1: {
-    zh: "偏置硬过滤",
-    en: "Bias filter",
   },
   "mat_gradient_aggregation_strategy_bias_filter_v1+cross_val": {
     zh: "偏置过滤 + 交叉验证",
     en: "Bias filter + cross-val",
   },
-  mat_gradient_aggregation_runs_used: {
-    zh: "{{used}} / {{total}} 次校准参与本次重拟合",
-    en: "{{used}} of {{total}} verification runs participated in this refit",
-  },
-  mat_gradient_aggregation_run_label: {
-    zh: "第 {{index}} 次校准",
-    en: "Run #{{index}}",
-  },
-  mat_gradient_aggregation_run_fresh_badge: {
-    zh: "本次新增",
-    en: "Fresh",
-  },
-  mat_gradient_aggregation_run_excluded_badge: {
-    zh: "已排除",
-    en: "Excluded",
-  },
-  mat_gradient_aggregation_run_included_badge: {
-    zh: "已采纳",
-    en: "Included",
-  },
-  mat_gradient_aggregation_no_excluded: {
-    zh: "本次合并未排除任何历史校准。",
-    en: "No historical runs were excluded by the bias filter for this merge.",
-  },
-  // Bias-flag labels (stable codes from backend → localised strings)
   mat_gradient_bias_flag_c0_white_avg_gt_0_95: {
     zh: "白底零厚度像素接近纯白（C0_white > 0.95，可能裁切/过亮归一化）",
     en: "Zero-thickness white near pure white (C0_white > 0.95, possible clipping or overbright normalization)",
@@ -11259,10 +6512,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "白底读数与同期校准的其他材料中位数偏差过大（疑似白底取样位置错误或光照不一致，建议重拍）",
     en: "White-substrate reading deviates from the session median across other materials (likely wrong patch sample or inconsistent lighting; please re-shoot)",
   },
-  mat_gradient_aggregation_excluded_reason_bias_filter: {
-    zh: "偏置硬过滤",
-    en: "Bias filter",
-  },
   mat_gradient_aggregation_excluded_reason_cross_val: {
     zh: "交叉验证排序",
     en: "Cross-val ranking",
@@ -11274,26 +6523,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   mat_gradient_aggregation_excluded_reason_c0_session_outlier: {
     zh: "白底跨材料一致性（与同 session 其他材料的中位数偏差超阈值）",
     en: "Cross-material session white_C0 outlier (deviates from same-session median beyond threshold)",
-  },
-  mat_gradient_white_signal_label: {
-    zh: "白底信号",
-    en: "White Signal",
-  },
-  mat_gradient_black_signal_label: {
-    zh: "黑底信号",
-    en: "Black Signal",
-  },
-  mat_gradient_signal_flat_badge: {
-    zh: "信号过弱",
-    en: "Low Signal",
-  },
-  mat_gradient_manual_override_badge: {
-    zh: "手动指定",
-    en: "Manual",
-  },
-  mat_gradient_signal_flat_hint: {
-    zh: "此基底梯度极弱（采样格颜色几乎一致），自动方向检测可能不可靠。建议在上方手动选择「色块位置」对应的角。",
-    en: "This substrate's gradient is very weak (sample cells are nearly identical). Auto orientation detection may be unreliable — pick the matching anchor in the \"Pure Block Position\" selector above.",
   },
   mat_gradient_saved_material_title: {
     zh: "底层参数文件（可选导出）",
@@ -11314,26 +6543,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   mat_gradient_library_desc: {
     zh: "浏览已保存的 Stage A 耗材档案，并支持多选导出 ZIP 或批量导入 ZIP。",
     en: "Browse saved Stage A material archives, export selected ZIP bundles, or import ZIP bundles in bulk.",
-  },
-  mat_gradient_library_select_all_btn: {
-    zh: "全选耗材",
-    en: "Select All",
-  },
-  mat_gradient_library_clear_selection_btn: {
-    zh: "清空选择",
-    en: "Clear Selection",
-  },
-  mat_gradient_library_import_btn: {
-    zh: "导入耗材 ZIP",
-    en: "Import Material ZIP",
-  },
-  mat_gradient_library_export_btn: {
-    zh: "导出所选耗材",
-    en: "Export Selected",
-  },
-  mat_gradient_library_import_hint: {
-    zh: "可一次选择多个 ZIP；导出文件也可再次批量导入。",
-    en: "You can choose multiple ZIP files at once, and exported bundles can be imported again in bulk.",
   },
   lut_library_title: {
     zh: "LUT库",
@@ -11359,18 +6568,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "刷新本地库",
     en: "Refresh Library",
   },
-  lut_library_upload_btn: {
-    zh: "导入 LUT 文件",
-    en: "Import LUT File",
-  },
-  lut_library_search_placeholder: {
-    zh: "搜索名称、品牌、类型、颜色模式…",
-    en: "Search names, brands, types, color modes…",
-  },
-  lut_library_loading: {
-    zh: "正在加载本地 LUT...",
-    en: "Loading local LUTs...",
-  },
   lut_library_empty: {
     zh: "没有匹配的本地 LUT。",
     en: "No matching local LUTs.",
@@ -11378,18 +6575,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   lut_library_load_failed: {
     zh: "读取本地 LUT 库失败",
     en: "Failed to load local LUT library",
-  },
-  lut_library_upload_success: {
-    zh: "LUT 已导入本地库。",
-    en: "LUT imported into the local library.",
-  },
-  lut_library_upload_failed: {
-    zh: "LUT 导入失败",
-    en: "LUT import failed",
-  },
-  lut_library_group_count: {
-    zh: "{count} 个 LUT",
-    en: "{count} LUTs",
   },
   lut_library_origin_cloud: {
     zh: "云端",
@@ -11410,14 +6595,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   lut_library_source_kind_label: {
     zh: "来源类型",
     en: "Source Kind",
-  },
-  lut_library_path_label: {
-    zh: "路径",
-    en: "Path",
-  },
-  lut_library_details_btn: {
-    zh: "查看详情",
-    en: "View Details",
   },
   lut_library_unknown: {
     zh: "未知",
@@ -11451,34 +6628,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "未配置",
     en: "Not configured",
   },
-  lut_sync_refresh_btn: {
-    zh: "刷新云端目录",
-    en: "Refresh Catalog",
-  },
-  lut_sync_load_more_btn: {
-    zh: "加载更多",
-    en: "Load More",
-  },
-  lut_sync_status_failed: {
-    zh: "读取云端 LUT 库失败",
-    en: "Failed to load cloud LUT library",
-  },
-  lut_sync_catalog_not_configured: {
-    zh: "尚未配置云端 LUT 库，本地 LUT 仍可离线使用。可在「来源设置」中选择 GitHub 目录或自定义镜像。",
-    en: "Cloud LUT catalog is not configured. Local LUTs remain available offline; choose GitHub catalog or a custom mirror in Source settings.",
-  },
-  lut_sync_catalog_refresh_success: {
-    zh: "云端 LUT 目录已刷新。",
-    en: "Cloud LUT catalog refreshed.",
-  },
-  lut_sync_search_placeholder: {
-    zh: "搜索品牌、LUT 名称、原料颜色或作者",
-    en: "Search by brand, LUT name, or color set",
-  },
-  lut_sync_install_btn: {
-    zh: "下载到本地",
-    en: "Download",
-  },
   lut_sync_installed_btn: {
     zh: "已安装",
     en: "Installed",
@@ -11491,10 +6640,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "LUT 已下载并安装到本地。",
     en: "LUT downloaded and installed locally.",
   },
-  lut_sync_install_failed: {
-    zh: "LUT 下载失败",
-    en: "LUT download failed",
-  },
   lut_sync_catalog_empty: {
     zh: "没有匹配的云端 LUT。",
     en: "No matching cloud LUTs.",
@@ -11503,10 +6648,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "正在加载云端 LUT...",
     en: "Loading cloud LUTs...",
   },
-  lut_sync_package_size_label: {
-    zh: "体积",
-    en: "Size",
-  },
   lut_sync_content_fingerprint_label: {
     zh: "内容指纹",
     en: "Fingerprint",
@@ -11514,10 +6655,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   lut_sync_color_mode_label: {
     zh: "颜色模式",
     en: "Color Mode",
-  },
-  lut_sync_catalog_state_label: {
-    zh: "状态",
-    en: "Status",
   },
   lut_sync_catalog_state_not_installed: {
     zh: "未下载",
@@ -11530,138 +6667,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   lut_sync_catalog_state_local_available: {
     zh: "已安装",
     en: "Installed",
-  },
-  lut_sync_local_path_label: {
-    zh: "本地路径",
-    en: "Local Path",
-  },
-  lut_sync_unknown: {
-    zh: "未知",
-    en: "Unknown",
-  },
-  mat_sync_title: {
-    zh: "云端耗材库",
-    en: "Cloud Material Library",
-  },
-  mat_sync_catalog_count_label: {
-    zh: "云端条目",
-    en: "Cloud Items",
-  },
-  mat_sync_index_state_label: {
-    zh: "索引状态",
-    en: "Index",
-  },
-  mat_sync_installed_count_label: {
-    zh: "已安装",
-    en: "Installed",
-  },
-  mat_sync_update_count_label: {
-    zh: "可更新",
-    en: "Updates",
-  },
-  mat_sync_last_sync_label: {
-    zh: "上次同步",
-    en: "Last Sync",
-  },
-  mat_sync_last_sync_inline: {
-    zh: "本地索引更新时间：{time}",
-    en: "Local index updated: {time}",
-  },
-  mat_sync_state_missing: {
-    zh: "未建立",
-    en: "Missing",
-  },
-  mat_sync_state_ready: {
-    zh: "正常",
-    en: "Ready",
-  },
-  mat_sync_state_invalid: {
-    zh: "异常",
-    en: "Invalid",
-  },
-  mat_sync_state_unknown: {
-    zh: "未知",
-    en: "Unknown",
-  },
-  mat_sync_refresh_btn: {
-    zh: "刷新云端目录",
-    en: "Refresh Catalog",
-  },
-  mat_sync_status_failed: {
-    zh: "读取云端耗材库失败",
-    en: "Failed to load cloud material library",
-  },
-  mat_sync_catalog_not_configured: {
-    zh: "尚未配置云端耗材库，本地耗材仍可离线使用。可在「来源设置」中选择 GitHub 目录或自定义镜像。",
-    en: "Cloud material catalog is not configured. Local materials remain available offline; choose GitHub catalog or a custom mirror in Source settings.",
-  },
-  mat_sync_catalog_refresh_success: {
-    zh: "云端耗材目录已刷新。",
-    en: "Cloud material catalog refreshed.",
-  },
-  mat_sync_refresh_success: {
-    zh: "云端耗材同步完成。",
-    en: "Cloud material sync completed.",
-  },
-  mat_sync_refresh_failed: {
-    zh: "云端耗材同步失败",
-    en: "Cloud material sync failed",
-  },
-  mat_sync_official_badge: {
-    zh: "官方",
-    en: "Official",
-  },
-  mat_sync_search_placeholder: {
-    zh: "搜索品牌、系列、包装色号或作者",
-    en: "Search by brand, packaging name, or color code",
-  },
-  mat_sync_filter_group_label: {
-    zh: "云端耗材筛选",
-    en: "Cloud material filters",
-  },
-  mat_sync_filter_all: {
-    zh: "全部",
-    en: "All",
-  },
-  mat_sync_filter_official: {
-    zh: "官方",
-    en: "Official",
-  },
-  mat_sync_filter_not_installed: {
-    zh: "未安装",
-    en: "Not Installed",
-  },
-  mat_sync_filter_updates: {
-    zh: "可更新",
-    en: "Updates",
-  },
-  mat_sync_filter_installed: {
-    zh: "已安装",
-    en: "Installed",
-  },
-  mat_sync_install_btn: {
-    zh: "下载到本地",
-    en: "Download",
-  },
-  mat_sync_update_btn: {
-    zh: "更新到 {revisionId}",
-    en: "Update to {revisionId}",
-  },
-  mat_sync_installed_btn: {
-    zh: "已安装",
-    en: "Installed",
-  },
-  mat_sync_local_available_btn: {
-    zh: "本地已有版本",
-    en: "Local revision available",
-  },
-  mat_sync_official_password_required_btn: {
-    zh: "需要官方密码",
-    en: "Official password required",
-  },
-  mat_sync_install_success: {
-    zh: "耗材已下载并安装到本地。",
-    en: "Material downloaded and installed locally.",
   },
   mat_sync_busy_error: {
     zh: "耗材库正在入库，请稍候重试。",
@@ -11687,38 +6692,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "耗材包完整性校验失败，请重新下载。",
     en: "Material package validation failed; download it again.",
   },
-  mat_sync_install_failed: {
-    zh: "耗材下载失败",
-    en: "Material download failed",
-  },
-  mat_sync_catalog_state_label: {
-    zh: "状态",
-    en: "Status",
-  },
-  mat_sync_catalog_state_not_installed: {
-    zh: "未安装",
-    en: "Not installed",
-  },
-  mat_sync_catalog_state_installed: {
-    zh: "已安装",
-    en: "Installed",
-  },
-  mat_sync_catalog_state_update_available: {
-    zh: "与本地当前版本不同",
-    en: "Different from your current version",
-  },
-  mat_sync_catalog_state_local_available: {
-    zh: "本地已有版本",
-    en: "Local revision available",
-  },
-  mat_sync_access_denied: {
-    zh: "{count} 个耗材目录无法读取。以管理员身份下载后可能出现此问题。请恢复这些目录的父级权限继承，或用普通权限重新导入耗材。",
-    en: "{count} material folders cannot be read. This can happen after downloading as administrator. Restore inherited permissions on the listed folders or import the materials again with a standard account.",
-  },
-  mat_sync_catalog_state_local_missing: {
-    zh: "本地文件缺失",
-    en: "Local files missing",
-  },
   mat_sync_history_hint: { zh: "按本地安装时间查看版本，选择要恢复的版本。", en: "Versions are listed by local installation date. Select a version to restore." },
   mat_sync_history_unknown_date: { zh: "日期未知", en: "Date unknown" },
   mat_sync_history_current: { zh: "本地当前版本", en: "Current local version" },
@@ -11730,233 +6703,21 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "本地历史版本",
     en: "Local Version History",
   },
-  mat_sync_local_section_hint: {
-    zh: "更新耗材后会保留旧版本；如果新版本效果不理想，可以一键回滚。",
-    en: "Older revisions are kept after an update, so you can roll back if the new one does not work well.",
-  },
-  mat_sync_local_section_expand: {
-    zh: "展开",
-    en: "Show",
-  },
-  mat_sync_local_section_collapse: {
-    zh: "收起",
-    en: "Hide",
-  },
-  mat_sync_local_current_revision: {
-    zh: "当前版本 {revision} · 更新于 {time}",
-    en: "Current {revision} · updated {time}",
-  },
-  mat_sync_channel_label: {
-    zh: "发布频道",
-    en: "Channel",
-  },
-  mat_sync_channel_official: {
-    zh: "官方频道",
-    en: "Official",
-  },
-  mat_sync_channel_community: {
-    zh: "社区频道",
-    en: "Community",
-  },
-  mat_sync_channel_team: {
-    zh: "团队频道",
-    en: "Team",
-  },
-  mat_sync_fit_error_label: {
-    zh: "拟合误差",
-    en: "Fit Error",
-  },
-  mat_sync_fit_error_hint: {
-    zh: "平均色差 ΔE，数值越低越准确：不超过 {excellent} 为优秀，不超过 {high} 为良好，超过 {high} 为偏高。",
-    en: "Mean color difference (ΔE); lower is more accurate: up to {excellent} is excellent, up to {high} is good, above {high} is high.",
-  },
-  mat_sync_fit_error_value: {
-    zh: "ΔE {value}",
-    en: "ΔE {value}",
-  },
-  mat_sync_fit_error_grade_excellent: {
-    zh: "优秀",
-    en: "Excellent",
-  },
-  mat_sync_fit_error_grade_good: {
-    zh: "良好",
-    en: "Good",
-  },
-  mat_sync_fit_error_grade_high: {
-    zh: "偏高",
-    en: "High",
-  },
-  mat_sync_fit_error_missing: {
-    zh: "未提供",
-    en: "Not provided",
-  },
-  mat_sync_fit_error_verifications: {
-    zh: "{count} 次验证",
-    en: "{count} verifications",
-  },
-  mat_sync_page_range_inline: {
-    zh: "第 {from}–{to} 条，共 {total} 条",
-    en: "{from}–{to} of {total}",
-  },
-  mat_sync_full_catalog_failed: {
-    zh: "按安装状态筛选需要读取完整云端目录，但这次读取失败了。",
-    en: "Filtering by install status needs the full cloud catalog, but it could not be loaded.",
-  },
-  mat_sync_full_catalog_retry_btn: {
-    zh: "重试",
-    en: "Retry",
-  },
-  mat_sync_dismiss_btn: {
-    zh: "关闭提示",
-    en: "Dismiss",
-  },
-  mat_sync_catalog_empty: {
-    zh: "没有匹配的云端耗材。",
-    en: "No matching cloud materials.",
-  },
-  mat_sync_admin_section_title: {
-    zh: "贡献者 / 管理员入口",
-    en: "Contributor / Admin",
-  },
-  mat_sync_upload_title: {
-    zh: "测试服务器上传与审批",
-    en: "Test Server Upload & Approval",
-  },
-  mat_sync_upload_empty: {
-    zh: "上传耗材包后，可用官方密码批准为 official 耗材。",
-    en: "After uploading a material package, approve it as official with the official password.",
-  },
-  mat_sync_upload_btn: {
-    zh: "上传耗材包",
-    en: "Upload Package",
-  },
-  mat_sync_upload_success: {
-    zh: "耗材包已上传到待审核队列。",
-    en: "Material package uploaded to the review queue.",
-  },
-  mat_sync_upload_failed: {
-    zh: "耗材包上传失败",
-    en: "Material package upload failed",
-  },
-  mat_sync_approve_official_btn: {
-    zh: "批准为官方耗材",
-    en: "Approve as Official",
-  },
-  mat_sync_approve_success: {
-    zh: "耗材包已批准为官方耗材。",
-    en: "Material package approved as official.",
-  },
-  mat_sync_approve_failed: {
-    zh: "官方耗材审批失败",
-    en: "Official approval failed",
-  },
-  mat_sync_approve_existing_title: {
-    zh: "审批已有云端耗材",
-    en: "Approve Existing Cloud Materials",
-  },
-  mat_sync_approve_existing_empty: {
-    zh: "在上方云端耗材卡片勾选非 official 耗材后，可在这里批准为官方耗材。",
-    en: "Select non-official cloud material cards above, then approve them as official here.",
-  },
-  mat_sync_approve_selected_summary: {
-    zh: "已选择 {count} 个云端耗材，审批后会进入 official 频道。",
-    en: "{count} cloud materials selected. Approval will publish them to the official channel.",
-  },
-  mat_sync_approve_selected_btn: {
-    zh: "批准选中云端耗材为官方",
-    en: "Approve Selected Cloud Materials",
-  },
-  mat_sync_approve_selected_success: {
-    zh: "已将 {count} 个云端耗材批准为官方耗材。",
-    en: "Approved {count} cloud materials as official.",
-  },
-  mat_sync_approve_package_path_invalid: {
-    zh: "无法解析所选云端耗材的包路径。",
-    en: "Could not resolve the selected cloud material package path.",
-  },
-  mat_sync_official_password_placeholder: {
-    zh: "官方审批密码",
-    en: "Official approval password",
-  },
-  mat_sync_package_path_label: {
-    zh: "包路径",
-    en: "Package Path",
-  },
-  mat_sync_package_size_label: {
-    zh: "体积",
-    en: "Size",
-  },
-  mat_sync_material_id_label: {
-    zh: "耗材 ID",
-    en: "Material ID",
-  },
-  mat_sync_revision_label: {
-    zh: "版本",
-    en: "Revision",
-  },
-  mat_sync_content_fingerprint_label: {
-    zh: "内容指纹",
-    en: "Fingerprint",
-  },
-  mat_sync_select_catalog_item_label: {
-    zh: "选择云端耗材「{materialName}」",
-    en: 'Select cloud material "{materialName}"',
-  },
-  mat_sync_rollback_btn: {
-    zh: "回滚到 {revisionId}",
-    en: "Rollback to {revisionId}",
-  },
-  mat_sync_rollback_success: {
-    zh: "耗材版本已回滚。",
-    en: "Material revision rolled back.",
-  },
-  mat_sync_rollback_failed: {
-    zh: "耗材版本回滚失败",
-    en: "Material rollback failed",
-  },
-  mat_gradient_library_selection_summary: {
-    zh: "已选择 {selected} / {total} 个耗材",
-    en: "Selected {selected} / {total} materials",
-  },
   mat_gradient_library_select_item_label: {
     zh: "选择耗材「{materialName}」",
     en: 'Select material "{materialName}"',
-  },
-  mat_gradient_library_refresh_btn: {
-    zh: "刷新耗材库",
-    en: "Refresh Library",
   },
   mat_gradient_library_loading: {
     zh: "正在加载耗材库...",
     en: "Loading material library...",
   },
-  mat_gradient_library_load_failed: {
-    zh: "加载耗材库失败",
-    en: "Failed to load material library",
-  },
   mat_gradient_library_empty: {
     zh: "还没有已保存的耗材档案。先查找现成档案，或用梯度卡自行建档。",
     en: "No saved material profiles yet. Find existing profiles or create your own with gradient cards.",
   },
-  mat_gradient_library_updated_at_label: {
-    zh: "最近更新",
-    en: "Last Updated",
-  },
-  mat_gradient_library_created_at_label: {
-    zh: "创建时间",
-    en: "Created",
-  },
   mat_gradient_library_verification_count_label: {
     zh: "验证次数",
     en: "Verification Runs",
-  },
-  mat_gradient_library_usage_count_label: {
-    zh: "使用次数",
-    en: "Usage Count",
-  },
-  mat_gradient_library_usage_last_used: {
-    zh: "最近使用：{when}",
-    en: "Last used: {when}",
   },
   mat_gradient_library_directory_label: {
     zh: "目录名",
@@ -11974,17 +6735,9 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "未分组",
     en: "Unassigned",
   },
-  mat_gradient_library_fit_error_label: {
-    zh: "拟合误差",
-    en: "Fit Error",
-  },
   mat_gradient_library_card_official: {
     zh: "官方",
     en: "Official",
-  },
-  mat_gradient_library_card_self_calibrated: {
-    zh: "自测校准",
-    en: "Self-calibrated",
   },
   mat_gradient_library_card_used_count: {
     zh: "已用 {count} 次",
@@ -11994,79 +6747,18 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "采集层高",
     en: "Calibration Layer Height",
   },
-  mat_gradient_library_details: {
-    zh: "详细信息",
-    en: "Details",
-  },
-  mat_gradient_library_type_missing: { zh: "类型未填写", en: "Type not specified" },
   mat_gradient_library_calibration: { zh: "标定信息", en: "Calibration" },
-  mat_gradient_library_usage: { zh: "使用记录", en: "Usage" },
   mat_gradient_library_files: { zh: "文件信息", en: "File information" },
   mat_gradient_library_browse_summary: { zh: "耗材库 · {count} 个耗材", en: "Material library · {count} materials" },
-  mat_gradient_library_selection_start: { zh: "选择耗材", en: "Select materials" },
   mat_gradient_library_collapse_all: { zh: "全部收起", en: "Collapse all" },
   mat_gradient_library_expand_all: { zh: "全部展开", en: "Expand all" },
   library_pin_hint: { zh: "每次进入仓库时自动展开", en: "Expand automatically whenever you open the library" },
-  lut_library_inventory_summary: { zh: "{count}个 LUT · {brands}个品牌", en: "{count} LUTs · {brands} brands" },
-  lut_library_analyze_btn: { zh: "查看完整 LUT 分析", en: "Open full LUT analysis" },
-  mat_gradient_library_search: { zh: "搜索耗材名称、品牌、类型…", en: "Search materials, brands, types…" },
-  mat_gradient_library_inventory_summary: { zh: "{count}种耗材 · {brands}个品牌", en: "{count} materials · {brands} brands" },
-  mat_gradient_library_search_empty: { zh: "没有找到匹配的耗材，试试其他关键词。", en: "No matching materials. Try another search." },
   mat_gradient_library_reorder_hint: { zh: "拖拽调整品牌顺序，也可用上下方向键调整", en: "Drag to reorder brands, or use the up and down arrow keys" },
   mat_gradient_library_brand_count: { zh: "{count}种", en: "{count} types" },
   mat_gradient_library_pin_brand: { zh: "固定展开 {brand}", en: "Pin {brand} open" },
   mat_gradient_library_unpin_brand: { zh: "取消固定 {brand}", en: "Unpin {brand}" },
   mat_gradient_library_pin_hint: { zh: "每次进入耗材库时自动展开", en: "Expand automatically whenever you open the library" },
   mat_gradient_library_unpin_hint: { zh: "取消默认展开", en: "Stop expanding by default" },
-  mat_gradient_library_selection_done: { zh: "完成选择", en: "Done selecting" },
-  mat_gradient_library_edit_btn: {
-    zh: "编辑信息",
-    en: "Edit Details",
-  },
-  mat_gradient_library_edit_title: {
-    zh: "编辑耗材信息",
-    en: "Edit Material Details",
-  },
-  mat_gradient_library_edit_desc: {
-    zh: "你正在编辑目录 {directoryName} 的显示名称、品牌与颜色。",
-    en: "You are editing the display name, brand and color for directory {directoryName}.",
-  },
-  mat_gradient_library_edit_color_label: {
-    zh: "显示颜色",
-    en: "Display Color",
-  },
-  mat_gradient_library_edit_color_hex_placeholder: {
-    zh: "#RRGGBB 色号",
-    en: "#RRGGBB hex",
-  },
-  mat_gradient_library_edit_color_invalid_hex: {
-    zh: "色号必须是 #RGB 或 #RRGGBB 格式",
-    en: "Color must be #RGB or #RRGGBB format",
-  },
-  mat_gradient_library_edit_color_hint: {
-    zh: "可使用颜色选择器或直接输入色号；修改后会替换测量得到的显示颜色。",
-    en: "Use the picker or enter a hex code; this overrides the measured display color.",
-  },
-  mat_gradient_library_edit_cancel_btn: {
-    zh: "取消",
-    en: "Cancel",
-  },
-  mat_gradient_library_edit_save_btn: {
-    zh: "保存修改",
-    en: "Save Changes",
-  },
-  mat_gradient_library_edit_success: {
-    zh: "耗材信息已更新。",
-    en: "Material details updated.",
-  },
-  mat_gradient_library_edit_failed: {
-    zh: "更新耗材信息失败",
-    en: "Failed to update material details",
-  },
-  mat_gradient_library_reverify_btn: {
-    zh: "再次验证",
-    en: "Re-Verify",
-  },
   mat_gradient_library_cloud_upload_btn: {
     zh: "上传到云端",
     en: "Upload to Cloud",
@@ -12083,10 +6775,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "上传到云端失败",
     en: "Failed to upload material to cloud",
   },
-  mat_gradient_library_delete_btn: {
-    zh: "删除耗材",
-    en: "Delete Material",
-  },
   mat_gradient_library_duplicate_badge: {
     zh: "同名 {count} 份",
     en: "{count} copies",
@@ -12095,125 +6783,17 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "目录：{directoryName} · 创建：{createdAt} · 最近更新：{updatedAt}",
     en: "Directory: {directoryName} · Created: {createdAt} · Last updated: {updatedAt}",
   },
-  mat_gradient_library_delete_confirm: {
-    zh: "确认删除这份耗材「{materialName}」？\n目录：{directoryName}\n最近更新：{updatedAt}\n此操作只删除当前服务器上的这份本地耗材档案，且不可撤销。",
-    en: 'Delete this material copy "{materialName}"?\nDirectory: {directoryName}\nLast updated: {updatedAt}\nThis only deletes this local material archive on the current server and cannot be undone.',
-  },
-  mat_gradient_library_delete_success: {
-    zh: "耗材已删除。",
-    en: "Material deleted.",
-  },
-  mat_gradient_library_delete_failed: {
-    zh: "删除耗材失败",
-    en: "Failed to delete material",
-  },
-  mat_gradient_library_export_requires_selection: {
-    zh: "请先至少选择一个耗材再导出。",
-    en: "Select at least one material before exporting.",
-  },
-  mat_gradient_library_export_success: {
-    zh: "已导出所选耗材。",
-    en: "Selected materials exported.",
-  },
-  mat_gradient_library_export_failed: {
-    zh: "导出耗材失败",
-    en: "Failed to export materials",
-  },
-  mat_gradient_library_import_success: {
-    zh: "耗材导入完成。",
-    en: "Materials imported.",
-  },
   mat_gradient_library_import_failed: {
     zh: "导入耗材失败",
     en: "Failed to import materials",
-  },
-  mat_gradient_library_show_history_btn: {
-    zh: "展开验证历史",
-    en: "Show Verification History",
   },
   mat_gradient_library_hide_history_btn: {
     zh: "收起验证历史",
     en: "Hide Verification History",
   },
-  mat_gradient_library_history_title: {
-    zh: "验证历史",
-    en: "Verification History",
-  },
   mat_gradient_library_history_close_btn: {
     zh: "关闭",
     en: "Close",
-  },
-  mat_gradient_library_history_empty: {
-    zh: "当前还没有可展示的验证历史摘要。",
-    en: "No verification history summary is available yet.",
-  },
-  mat_gradient_library_history_run_label: {
-    zh: "第 {index} 次验证",
-    en: "Run {index}",
-  },
-  mat_gradient_library_history_time_label: {
-    zh: "验证时间",
-    en: "Verified At",
-  },
-  mat_gradient_library_history_color_label: {
-    zh: "估算颜色",
-    en: "Estimated Color",
-  },
-  mat_gradient_library_history_rmse_label: {
-    zh: "线性 RMSE",
-    en: "Linear RMSE",
-  },
-  mat_gradient_library_history_e_label: {
-    zh: "E 参数",
-    en: "E Parameters",
-  },
-  mat_gradient_library_history_k_label: {
-    zh: "k 参数",
-    en: "k Parameters",
-  },
-  mat_gradient_library_history_white_c0_label: {
-    zh: "白底 C0",
-    en: "White C0",
-  },
-  mat_gradient_library_history_black_c0_label: {
-    zh: "黑底 C0",
-    en: "Black C0",
-  },
-  mat_gradient_library_history_orientation_label: {
-    zh: "识别方向",
-    en: "Detected Orientation",
-  },
-  mat_gradient_library_history_orientation_value: {
-    zh: "白底 {white} / 黑底 {black}",
-    en: "White {white} / Black {black}",
-  },
-  mat_gradient_verification_mode_title: {
-    zh: "当前正在进行耗材复验",
-    en: "Material Re-Verification Active",
-  },
-  mat_gradient_verification_mode_desc: {
-    zh: "目标耗材：{materialName}。当前已累计 {count} 次验证；本次保存后会继续聚合参数。",
-    en: "Target material: {materialName}. There are already {count} verification runs; saving this run will further aggregate the parameters.",
-  },
-  mat_gradient_verification_name_label: {
-    zh: "复验目标耗材",
-    en: "Verification Target Material",
-  },
-  mat_gradient_verification_name_desc: {
-    zh: "当前为已有耗材做复验。已累计 {count} 次验证，本次结果会并入同一档案。",
-    en: "You are re-verifying an existing material. There are already {count} runs and this result will be merged into the same archive.",
-  },
-  mat_gradient_save_verification_btn: {
-    zh: "保存验证结果",
-    en: "Save Verification Result",
-  },
-  mat_gradient_save_merge_btn: {
-    zh: "合并结果",
-    en: "Merge Result",
-  },
-  mat_gradient_save_override_btn: {
-    zh: "覆盖结果",
-    en: "Override",
   },
   mat_gradient_material_saved_success: {
     zh: "耗材保存成功",
@@ -12222,10 +6802,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   mat_gradient_verification_saved_success: {
     zh: "耗材校验保存成功（已聚合 {count} 次校验结果）",
     en: "Verification saved successfully ({count} runs aggregated)",
-  },
-  mat_gradient_cancel_verification_btn: {
-    zh: "取消复验",
-    en: "Cancel Re-Verification",
   },
   ext_workflow_label: {
     zh: "工作流模式",
@@ -12255,21 +6831,9 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "继续拟合 Stage A",
     en: "Fit Stage A",
   },
-  ext_single_stage_download_stage_a: {
-    zh: "导出预测模型参数 (stage_A_parameters.json)",
-    en: "Export Predictive Model Parameters (stage_A_parameters.json)",
-  },
   ext_single_stage_summary_title: {
     zh: "数据集摘要",
     en: "Dataset Summary",
-  },
-  ext_single_stage_fit_summary_title: {
-    zh: "Stage A 拟合摘要",
-    en: "Stage A Fit Summary",
-  },
-  ext_single_stage_warnings_title: {
-    zh: "提取警告",
-    en: "Extraction Warnings",
   },
   cal_workflow_legacy: {
     zh: "经典 LUT",
@@ -12287,230 +6851,9 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "梯度卡",
     en: "Gradient Card",
   },
-  material_recipe_title: {
-    zh: "耗材配方查询",
-    en: "Material Recipe Query",
-  },
-  material_recipe_desc: {
-    zh: "从耗材库中按观赏面朝基底的顺序选择多层耗材，使用 Beer-Lambert 正向模型直接预测叠层颜色，不依赖任何 LUT。层数不受 5 层限制。",
-    en: "Pick materials from the library from the viewing face toward the substrate; the Beer-Lambert forward model predicts the stacked color directly, without any LUT. Layer count is not capped at 5.",
-  },
-  material_recipe_layers_heading: {
-    zh: "配方层（观赏面 → 基底）",
-    en: "Recipe layers (viewing face → substrate)",
-  },
-  material_recipe_layers_empty: {
-    zh: "尚未添加任何层。点击下方耗材以追加到靠近基底的一侧。",
-    en: "No layers yet. Click a material below to append it toward the substrate side.",
-  },
-  material_recipe_visible_face: {
-    zh: "观赏面",
-    en: "Viewing face",
-  },
-  material_recipe_substrate_side: {
-    zh: "基底侧",
-    en: "Substrate side",
-  },
-  material_recipe_layers_count: {
-    zh: "已选 {count} 层",
-    en: "{count} layer(s)",
-  },
   material_recipe_layer_label: {
     zh: "第 {index} 层",
     en: "Layer {index}",
-  },
-  material_recipe_remove_layer: {
-    zh: "移除该层",
-    en: "Remove this layer",
-  },
-  material_recipe_clear: {
-    zh: "清空",
-    en: "Clear",
-  },
-  material_recipe_undo: {
-    zh: "撤销最后一层",
-    en: "Undo last layer",
-  },
-  material_recipe_reverse: {
-    zh: "反序",
-    en: "Reverse",
-  },
-  material_recipe_search_placeholder: {
-    zh: "搜索耗材名 / 品牌 / 目录名",
-    en: "Search material name / brand / directory",
-  },
-  material_recipe_search_empty: {
-    zh: "未找到匹配的耗材",
-    en: "No materials match the search",
-  },
-  material_recipe_search_clear: {
-    zh: "清除搜索",
-    en: "Clear search",
-  },
-  material_recipe_query: {
-    zh: "计算混色",
-    en: "Compute color",
-  },
-  material_recipe_query_loading: {
-    zh: "计算中...",
-    en: "Computing...",
-  },
-  material_recipe_substrate_label: {
-    zh: "基底",
-    en: "Substrate",
-  },
-  material_recipe_substrate_white: {
-    zh: "白色基底",
-    en: "White",
-  },
-  material_recipe_substrate_black: {
-    zh: "黑色基底",
-    en: "Black",
-  },
-  material_recipe_layer_height_label: {
-    zh: "层厚 (mm)",
-    en: "Layer height (mm)",
-  },
-  material_recipe_palette_heading: {
-    zh: "耗材库",
-    en: "Material library",
-  },
-  material_recipe_palette_empty: {
-    zh: "耗材库为空，请先在「耗材库」或「梯度卡提取」页面建立耗材。",
-    en: "Material library is empty. Use the Material Library or Gradient Extractor first to create materials.",
-  },
-  material_recipe_palette_loading: {
-    zh: "加载耗材库...",
-    en: "Loading material library...",
-  },
-  material_recipe_palette_load_failed: {
-    zh: "加载耗材库失败",
-    en: "Failed to load material library",
-  },
-  material_recipe_result_heading: {
-    zh: "预测颜色",
-    en: "Predicted color",
-  },
-  material_recipe_result_pending: {
-    zh: "添加至少一层并点击「计算混色」即可查看预测结果。",
-    en: "Add at least one layer then click \"Compute color\" to see the prediction.",
-  },
-  material_recipe_query_failed: {
-    zh: "配方计算失败",
-    en: "Recipe computation failed",
-  },
-  material_recipe_close_error: {
-    zh: "关闭错误",
-    en: "Close error",
-  },
-  material_recipe_result_rgb_value: {
-    zh: "RGB {value}",
-    en: "RGB {value}",
-  },
-  material_recipe_result_meta: {
-    zh: "{count} 层 · {height} mm · {substrate}",
-    en: "{count} layer(s) · {height} mm · {substrate}",
-  },
-  material_recipe_add_to_collection: {
-    zh: "添加到队列",
-    en: "Add to queue",
-  },
-  material_recipe_already_in_collection: {
-    zh: "已在队列中",
-    en: "Already in queue",
-  },
-  material_recipe_collection_title: {
-    zh: "配方队列",
-    en: "Recipe queue",
-  },
-  material_recipe_collection_count: {
-    zh: "{count} 个配方",
-    en: "{count} recipe(s)",
-  },
-  material_recipe_collection_empty: {
-    zh: "队列为空。计算配方颜色后可添加到队列。",
-    en: "Queue is empty. Compute a recipe color then add it to the queue.",
-  },
-  material_recipe_collection_clear: {
-    zh: "清空队列",
-    en: "Clear queue",
-  },
-  material_recipe_remove_from_collection: {
-    zh: "移除",
-    en: "Remove",
-  },
-  material_recipe_swatch_block_size: {
-    zh: "色块尺寸",
-    en: "Block size",
-  },
-  material_recipe_swatch_gap: {
-    zh: "间距",
-    en: "Gap",
-  },
-  material_recipe_swatch_cols: {
-    zh: "列数",
-    en: "Columns",
-  },
-  material_recipe_swatch_structure: {
-    zh: "结构模式",
-    en: "Structure mode",
-  },
-  material_recipe_swatch_single_sided: {
-    zh: "单面",
-    en: "Single-sided",
-  },
-  material_recipe_swatch_double_sided: {
-    zh: "双面",
-    en: "Double-sided",
-  },
-  material_recipe_generate_swatch: {
-    zh: "生成验证色块",
-    en: "Generate swatch",
-  },
-  material_recipe_generating_swatch: {
-    zh: "生成中...",
-    en: "Generating...",
-  },
-  material_recipe_download_swatch: {
-    zh: "下载 3MF",
-    en: "Download 3MF",
-  },
-  material_recipe_generate_swatch_failed: {
-    zh: "色块生成失败",
-    en: "Swatch generation failed",
-  },
-  material_recipe_download_swatch_failed: {
-    zh: "色块下载失败",
-    en: "Swatch download failed",
-  },
-  material_recipe_swatch_legend_alt: {
-    zh: "色块图例",
-    en: "Swatch legend",
-  },
-  // ==================== Beginner Tutorial ====================
-  tutorial_welcome_title: {
-    zh: "欢迎使用 Lumina Studio",
-    en: "Welcome to Lumina Studio",
-  },
-  tutorial_welcome_body: {
-    zh: "Lumina Studio 可以把一张普通图片转换成多色 3D 打印文件（3MF）：用几种耗材一层层叠着打印，叠出丰富的颜色。\n\n这份新手引导按第一次打印的顺序，带你一步步设置好打印机、耗材和参数，大约需要 3 分钟。",
-    en: "Lumina Studio turns an ordinary picture into a multi-color 3D print file (3MF) by stacking a few materials layer by layer to mix rich colors.\n\nThis tour follows the order of a first print and walks you through setting up your printer, materials and settings. It takes about 3 minutes.",
-  },
-  tutorial_welcome_note: {
-    zh: "每一步都可以直接在高亮区域里完成设置，也可以只看说明、点「下一步」继续。之后可以随时打开右上角的菜单（三条横线图标），选择“新手引导”重新查看。",
-    en: "You can set things up right in the highlighted area at each step, or just read and click Next. You can reopen the tour any time from the menu in the top-right corner (the three-line icon).",
-  },
-  tutorial_welcome_start: {
-    zh: "开始引导",
-    en: "Start tour",
-  },
-  tutorial_welcome_skip: {
-    zh: "跳过",
-    en: "Skip",
-  },
-  tutorial_welcome_close: {
-    zh: "关闭并跳过引导",
-    en: "Close and skip the tour",
   },
   tutorial_launcher_label: {
     zh: "新手引导",
@@ -12520,45 +6863,113 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "重新查看新手引导",
     en: "Replay the beginner tour",
   },
-  tutorial_progress_label: {
-    zh: "新手引导",
-    en: "Beginner tour",
-  },
   tutorial_skip: {
     zh: "跳过引导",
     en: "Skip tour",
   },
-  tutorial_back: {
-    zh: "上一步",
-    en: "Back",
+  basic_material_cache_status_line_checking: {
+    zh: "正在检查缓存…",
+    en: "Checking caches…",
   },
-  tutorial_next: {
-    zh: "下一步",
-    en: "Next",
+  basic_material_cache_status_line_dynamic_ready: {
+    zh: "动态层数缓存已就绪",
+    en: "Dynamic layer cache ready",
   },
-  tutorial_next_countdown: {
-    zh: "下一步 ({seconds}s)",
-    en: "Next ({seconds}s)",
+  basic_material_cache_status_line_dynamic_partial: {
+    zh: "部分已缓存：首次转换需重新合并（约数秒）",
+    en: "Partly cached: the first conversion re-merges candidates (a few seconds)",
   },
-  tutorial_done: {
-    zh: "完成",
-    en: "Done",
+  basic_material_cache_status_line_dynamic_missing: {
+    zh: "未预构建：首次转换会多花约 10–30 秒",
+    en: "Not prepared: the first conversion takes about 10–30 s longer",
   },
-  tutorial_done_countdown: {
-    zh: "完成 ({seconds}s)",
-    en: "Done ({seconds}s)",
+  basic_material_cache_status_line_fixed_exhaustive: {
+    zh: "使用已保存的穷举缓存",
+    en: "Using the saved exhaustive cache",
   },
-  tutorial_flow_label: {
-    zh: "操作步骤",
-    en: "Steps",
+  basic_material_cache_status_line_fixed_smart: {
+    zh: "使用已保存的智能缓存（{budget} 个候选）",
+    en: "Using a saved smart cache ({budget} candidates)",
   },
-  tutorial_need_label: {
-    zh: "需要准备：",
-    en: "What you need: ",
+  basic_material_cache_status_line_fixed_missing: {
+    zh: "无已保存缓存：转换时临时采样 1M 个候选",
+    en: "No saved cache: conversion samples 1M candidates on the fly",
   },
-  tutorial_fit_label: {
-    zh: "适合：",
-    en: "Best for: ",
+  basic_material_cache_status_line_error: {
+    zh: "无法读取缓存状态",
+    en: "Cache status unavailable",
+  },
+  basic_material_cache_manage_button: {
+    zh: "管理缓存",
+    en: "Manage caches",
+  },
+  basic_material_gamut_button: {
+    zh: "查看色域",
+    en: "View gamut",
+  },
+  workshop_source_banner_title: {
+    zh: "创意工坊图像",
+    en: "Creative Workshop image",
+  },
+  workshop_source_banner_module: {
+    zh: "来源模块",
+    en: "Source module",
+  },
+  workshop_source_banner_module_value: {
+    zh: "{id} · v{version}",
+    en: "{id} · v{version}",
+  },
+  workshop_source_banner_print_library: {
+    zh: "当前打印色库",
+    en: "Current print library",
+  },
+  workshop_source_banner_library_unavailable: {
+    zh: "尚未选择可用色库",
+    en: "No usable library selected",
+  },
+  workshop_source_banner_library_changed: {
+    zh: "打印色库已变化；图纸原色不受影响，将按当前色库重新叠色。",
+    en: "The print library changed. Source colors are unchanged and will be remapped with the current library.",
+  },
+  workshop_source_banner_guidance: {
+    zh: "源色色块由创意工坊保留；下方 LUT 或耗材档案只负责叠色打印，不会覆盖源色。",
+    en: "Source color blocks stay with the Workshop project. The LUT or material archive below controls layered printing without replacing those source colors.",
+  },
+  extractor_raw_preview_failed: {
+    zh: "RAW 图片预览失败：{error}。请先转换为 PNG/JPG 后再试。",
+    en: "RAW image preview failed: {error}. Please convert it to PNG or JPG and try again.",
+  },
+  lut_details_error_load_catalog: {
+    zh: "LUT 详情目录加载失败",
+    en: "Failed to load LUT details catalog",
+  },
+  lut_details_error_load_detail: {
+    zh: "LUT 详情加载失败",
+    en: "Failed to load LUT details",
+  },
+  five_color_error_select_lut_first: {
+    zh: "请先选择 LUT",
+    en: "Select a LUT first",
+  },
+  five_color_error_load_base_colors_failed: {
+    zh: "基础色板加载失败",
+    en: "Base palette loading failed",
+  },
+  five_color_error_match_failed: {
+    zh: "按色值查询失败",
+    en: "Color value lookup failed",
+  },
+  five_color_error_invalid_hex: {
+    zh: "请输入 #RRGGBB 格式的色值",
+    en: "Enter a color value in #RRGGBB format",
+  },
+  five_color_error_query_failed: {
+    zh: "五色配方查询失败",
+    en: "Five-color recipe lookup failed",
+  },
+  five_color_error_generate_swatch_failed: {
+    zh: "色卡生成失败",
+    en: "Swatch generation failed",
   },
   tutorial_step_upload_title: {
     zh: "导入图片或 SVG",
@@ -12591,14 +7002,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   tutorial_step_materials_body: {
     zh: "点「选择耗材…」打开耗材选择框。",
     en: "Click Choose materials… to open the material picker.",
-  },
-  tutorial_interactive_hint: {
-    zh: "可以直接在高亮区域里设置。",
-    en: "You can set this up right in the highlighted area.",
-  },
-  tutorial_interactive_auto_hint: {
-    zh: "可以直接在高亮区域里操作，完成后会自动进入下一步。",
-    en: "You can do this right in the highlighted area; the tour moves on when you are done.",
   },
   tutorial_step_picker_palette_title: {
     zh: "推荐配色，找到你手上的耗材",
@@ -12771,10 +7174,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   tutorial_step_view3d_body: {
     zh: "中间这块区域是 3D 预览，预览后模型会显示在打印热床上。用下面的鼠标操作从各个角度检查效果，现在就可以在高亮区域里试一试。",
     en: "This middle area is the 3D preview. After you preview, the model appears on the print bed. Use these mouse controls to inspect it from any angle, and feel free to try them in the highlighted area now.",
-  },
-  tutorial_controls_label: {
-    zh: "鼠标操作",
-    en: "Mouse controls",
   },
   tutorial_control_left_drag: {
     zh: "左键拖动",
@@ -13132,48 +7531,6 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
     zh: "操作失败，请检查耗材与缓存目录后重试。",
     en: "The operation failed. Check the materials and cache storage, then try again.",
   },
-  basic_material_cache_status_line_checking: {
-    zh: "正在检查缓存…",
-    en: "Checking caches…",
-  },
-  basic_material_cache_status_line_dynamic_ready: {
-    zh: "动态层数缓存已就绪",
-    en: "Dynamic layer cache ready",
-  },
-  basic_material_cache_status_line_dynamic_partial: {
-    zh: "部分已缓存：首次转换需重新合并（约数秒）",
-    en: "Partly cached: the first conversion re-merges candidates (a few seconds)",
-  },
-  basic_material_cache_status_line_dynamic_missing: {
-    zh: "未预构建：首次转换会多花约 10–30 秒",
-    en: "Not prepared: the first conversion takes about 10–30 s longer",
-  },
-  basic_material_cache_status_line_fixed_exhaustive: {
-    zh: "使用已保存的穷举缓存",
-    en: "Using the saved exhaustive cache",
-  },
-  basic_material_cache_status_line_fixed_smart: {
-    zh: "使用已保存的智能缓存（{budget} 个候选）",
-    en: "Using a saved smart cache ({budget} candidates)",
-  },
-  basic_material_cache_status_line_fixed_missing: {
-    zh: "无已保存缓存：转换时临时采样 1M 个候选",
-    en: "No saved cache: conversion samples 1M candidates on the fly",
-  },
-  basic_material_cache_status_line_error: {
-    zh: "无法读取缓存状态",
-    en: "Cache status unavailable",
-  },
-  basic_material_cache_manage_button: {
-    zh: "管理缓存",
-    en: "Manage caches",
-  },
-  basic_material_gamut_button: {
-    zh: "查看色域",
-    en: "View gamut",
-  },
-
-  // Multi-object plate layout & studio inspector
   btn_redo: { zh: "重做", en: "Redo" },
   btn_undo: { zh: "撤销", en: "Undo" },
   coating_global_plate_badge: { zh: "全盘全局", en: "Plate-Global" },
@@ -13481,3 +7838,57 @@ export const translations: Record<string, Record<"zh" | "en", string>> = {
   "studio.tab.color": { zh: "颜色", en: "Color" },
   "studio.tab.config": { zh: "配置", en: "Config" },
 };
+
+const CORE_TRANSLATION_KEYS = new Set(Object.keys(translations));
+
+let translationVersion = 0;
+const translationListeners = new Set<() => void>();
+
+export function registerDomainTranslations(
+  dict: Readonly<Record<string, TranslationEntry>>,
+): void {
+  let changed = false;
+  for (const [key, entry] of Object.entries(dict)) {
+    if (translations[key] !== entry) {
+      translations[key] = entry;
+      changed = true;
+    }
+  }
+  if (changed) {
+    translationVersion += 1;
+    for (const listener of translationListeners) {
+      listener();
+    }
+  }
+}
+
+/**
+ * Test-only helper: removes all dynamically registered domain dictionaries,
+ * restoring `translations` to the exact Core-only cold-start dictionary.
+ */
+export function resetToCoreTranslationsForTesting(): void {
+  let changed = false;
+  for (const key of Object.keys(translations)) {
+    if (!CORE_TRANSLATION_KEYS.has(key)) {
+      delete translations[key];
+      changed = true;
+    }
+  }
+  if (changed) {
+    translationVersion += 1;
+    for (const listener of translationListeners) {
+      listener();
+    }
+  }
+}
+
+export function subscribeTranslations(listener: () => void): () => void {
+  translationListeners.add(listener);
+  return () => {
+    translationListeners.delete(listener);
+  };
+}
+
+export function getTranslationVersion(): number {
+  return translationVersion;
+}

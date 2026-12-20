@@ -13,7 +13,7 @@ import { buildFullRecipe, buildRecipeAssets } from "../recipe/exportRecipe";
 import { restoreConverterRecipe } from "../recipe/importRecipe";
 import { DEFAULT_STATE, useConverterStore } from "../stores/converter";
 import { buildPreviewParams } from "../stores/converter/requests";
-import { buildConversionSourceParams } from "../stores/converter/sources";
+import { buildConversionSourceParams, extendOutlineThroughBacking } from "../stores/converter/sources";
 import type { ConverterState } from "../stores/converter/types";
 import { useSettingsStore, type NozzleSize } from "../stores/settingsStore";
 import { colorRemapToReplacementRegions } from "../utils/colorUtils";
@@ -66,7 +66,11 @@ export function computeObjectPreviewSignature(
   return JSON.stringify({
     workingImage: object.workingImage,
     editorCheckpointAssetId: object.editorCheckpointAssetId,
-    outline: { enabled: effective.enable_outline, widthMm: effective.outline_width },
+    outline: {
+      enabled: effective.enable_outline,
+      widthMm: effective.outline_width,
+      throughBacking: object.outline.throughBacking === true,
+    },
     effectiveParams: effective,
     ...(dimsAffectPreview
       ? {
@@ -122,6 +126,7 @@ export interface PlateObjectPreviewEntry {
   structureMode: string;
   enableOutline: boolean;
   outlineWidth: number;
+  outlineThroughBacking?: boolean;
   enableCoating: boolean;
   coatingHeightMm: number;
   enableRelief: boolean;
@@ -581,6 +586,7 @@ export function syncActiveObjectPreviewFromConverter(
     structureMode: converterState.structure_mode,
     enableOutline: converterState.enable_outline,
     outlineWidth: converterState.outline_width,
+    outlineThroughBacking: extendOutlineThroughBacking(converterState),
     enableCoating: converterState.enable_coating,
     coatingHeightMm: converterState.coating_height_mm,
     enableRelief: converterState.enable_relief,
@@ -884,6 +890,7 @@ async function previewIsolatedPlateObject(params: {
     structureMode: objectState.structure_mode,
     enableOutline: objectState.enable_outline,
     outlineWidth: objectState.outline_width,
+    outlineThroughBacking: extendOutlineThroughBacking(objectState),
     enableCoating: objectState.enable_coating,
     coatingHeightMm: objectState.coating_height_mm,
     enableRelief: objectState.enable_relief,

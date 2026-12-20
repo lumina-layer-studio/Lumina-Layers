@@ -38,14 +38,22 @@ import FridgeMagnet3D from "./FridgeMagnet3D";
 import LargeFormatTileOverlay3D from "./LargeFormatTileOverlay3D";
 import { computePuzzleOverlayPlacement } from "./puzzleOverlay3DUtils";
 import { resolveLargeFormatTotalHeightMm } from "../utils/largeFormatTileLayout";
-import ModelSurfaceSelector3D from "./ModelSurfaceSelector3D";
+import { LazyModelSurfaceSelector3D } from "./lazyDomains";
+import {
+  getDomainSnapshot,
+  isLikelyStaleChunkError,
+  resetFailedDomain,
+  retryDomain,
+  subscribeDomain,
+} from "../domains/loaderRegistry";
 import { resolveModelSurfaceArtworkAsset } from "./modelSurface/artworkAsset";
 import { useConverterStore } from "../stores/converter";
-import { materialBackingSlot } from "../stores/converter/sources";
+import { effectiveCoatingEnabled, effectiveConverterLayerHeight, materialBackingSlot, extendOutlineThroughBacking, resolveMaterialPrintLayerCount, resolveRecipeAwareLayerCount } from "../stores/converter/sources";
 import { sidewallRevision } from "../stores/converter/useReliefWallLayers";
 import { currentPreviewGlbRender } from "../utils/vectorPreviewRenderer";
 import { useSettingsStore } from "../stores/settingsStore";
 import { resolveConverterSettings } from "../stores/converter/project";
+import { clampedBackingThicknessMm } from "../utils/printLayers";
 import { computeScaleFactor } from "../utils/scaleUtils";
 import { computePreviewCameraOrbitConfig, createPreviewSpace, type PreviewSpaceBounds } from "../utils/previewSpace";
 import { useKeychainAnchor } from "../hooks/useKeychainAnchor";
@@ -977,6 +985,31 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
     }
     setSceneAttempt((attempt) => attempt + 1);
   };
+  const [surfaceSelectorAttempt, setSurfaceSelectorAttempt] = useState(0);
+  const [surfaceSelectorDismissed, setSurfaceSelectorDismissed] = useState(false);
+  const [surfaceSelectorError, setSurfaceSelectorError] = useState<{
+    kind: "load" | "render";
+    stale: boolean;
+    generation: number;
+  } | null>(null);
+  const handleSurfaceSelectorError = useCallback((error: Error) => {
+    const snap = getDomainSnapshot("modelSurface3d");
+    const isLoad = snap.status === "error" || isLikelyStaleChunkError(error);
+    setSurfaceSelectorError({
+      kind: isLoad ? "load" : "render",
+      stale: isLikelyStaleChunkError(error) || snap.staleAssetLikely,
+      generation: snap.generation,
+    });
+  }, []);
+  const retrySurfaceSelector = useCallback(() => {
+    retryDomain("modelSurface3d");
+    setSurfaceSelectorDismissed(false);
+    setSurfaceSelectorError(null);
+    setSurfaceSelectorAttempt((attempt) => attempt + 1);
+  }, []);
+  const reloadApp = useCallback(() => {
+    window.location.reload();
+  }, []);
   const modelSurfaceEnabled = useConverterStore((s) => s.modelSurfaceEnabled);
   const modelSurfaceFile = useConverterStore((s) => s.modelSurfaceFile);
   const modelSurfacePreviewUrl = useConverterStore((s) => s.modelSurfacePreviewUrl);
@@ -984,10 +1017,13 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   const modelSurfaceModelFileId = useConverterStore((s) => s.modelSurfaceModelFileId);
   const modelSurfaceFootprint = useConverterStore((s) => s.modelSurfaceFootprint);
   const modelSurfaceCandidates = useConverterStore((s) => s.modelSurfaceCandidates);
+  const modelSurfaceSummary = useConverterStore((s) => s.modelSurfaceSummary);
   const modelSurfacePlacement = useConverterStore((s) => s.modelSurfacePlacement);
   const modelSurfaceModelRotation = useConverterStore((s) => s.modelSurfaceModelRotation);
   const modelSurfaceLoading = useConverterStore((s) => s.modelSurfaceLoading);
   const modelSurfaceSelecting = useConverterStore((s) => s.modelSurfaceSelecting);
+  const modelSurfaceRecomputingCandidates = useConverterStore((s) => s.modelSurfaceRecomputingCandidates);
+  const modelSurfacePlaneToleranceMm = useConverterStore((s) => s.modelSurfacePlaneToleranceMm);
   const imagePreviewUrl = useConverterStore((s) => s.imagePreviewUrl);
   const aspectRatio = useConverterStore((s) => s.aspectRatio);
   const previewBaseImageUrl = useConverterStore((s) => s.previewBaseImageUrl);
@@ -1000,7 +1036,10 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   const generatePerformanceTiming = useConverterStore((s) => s.generatePerformanceTiming);
   const colorRemapMap = useConverterStore((s) => s.colorRemapMap);
   const colorHeightMap = useConverterStore((s) => s.color_height_map);
-  const baseHeight = useConverterStore((s) => s.spacer_thick);
+  const layerHeightMm = useConverterStore(effectiveConverterLayerHeight);
+  const rawSpacerThick = useConverterStore((s) => s.spacer_thick);
+  const spacerThick = clampedBackingThicknessMm(rawSpacerThick, layerHeightMm);
+  const baseHeight = spacerThick;
   const enableRelief = useConverterStore((s) => s.enable_relief);
   const autoHeightMode = useConverterStore((s) => s.autoHeightMode);
   const heightmapThumbnailUrl = useConverterStore((s) => s.heightmapThumbnailUrl);
@@ -1011,16 +1050,18 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   const wallSessionId = useConverterStore((s) =>
     s.contentCommitStatus === "pending" || s.contentCommitStatus === "unknown" ? null : s.sessionId);
   const wallBackingSlot = useConverterStore((s) => s.source_version === "material" ? materialBackingSlot(s) : undefined);
-  const spacerThick = useConverterStore((s) => s.spacer_thick);
   const structureMode = useConverterStore((s) => s.structure_mode);
   const enableOutline = useConverterStore((s) => s.enable_outline);
   const outlineWidth = useConverterStore((s) => s.outline_width);
+  const outlineThroughBacking = useConverterStore(extendOutlineThroughBacking);
+  const separateBacking = useConverterStore((s) => s.separate_backing);
   const wireWidthMm = useConverterStore((s) => s.wire_width_mm);
   const wireHeightMm = useConverterStore((s) => s.wire_height_mm);
-  const enableCoating = useConverterStore((s) => s.enable_coating);
+  const enableCoating = useConverterStore(effectiveCoatingEnabled);
   const coatingHeightMm = useConverterStore((s) => s.coating_height_mm);
-  const colorLayers = useConverterStore((s) => s.color_layers);
-  const layerHeightMm = useConverterStore((s) => s.layer_height_mm);
+  const colorLayers = useConverterStore((s) => resolveRecipeAwareLayerCount(
+    s, s.source_version === "material" ? resolveMaterialPrintLayerCount(s) : s.color_layers ?? undefined,
+  ));
   const puzzleEnabled = useConverterStore((s) => s.puzzleEnabled);
   const puzzleOverlayUrl = useConverterStore((s) => s.puzzleOverlayUrl);
   const largeFormatEnabled = useConverterStore((s) => s.largeFormatEnabled);
@@ -1077,8 +1118,12 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   const selectedFridgeMagnetId = useConverterStore((s) => s.selectedFridgeMagnetId);
   const selectFridgeMagnet = useConverterStore((s) => s.selectFridgeMagnet);
   const updateFridgeMagnetCenter = useConverterStore((s) => s.updateFridgeMagnetCenter);
+  useEffect(() => {
+    setSurfaceSelectorDismissed(false);
+  }, [modelSurfaceEnabled, modelSurfacePreviewUrl, modelSurfaceFile, modelSurfaceModelFileId]);
   const showModelSurfaceSelector =
     modelSurfaceEnabled &&
+    !surfaceSelectorDismissed &&
     Boolean(modelSurfacePreviewUrl) &&
     Boolean(modelSurfaceFile) &&
     batchPreviewItems.length === 0;
@@ -1087,6 +1132,26 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
     batchPreviewItems.length === 0 &&
     !effectiveModelUrl &&
     placedPlateObjects.length > 0;
+
+  // Sync cross-boundary recovery for modelSurface3d and reset failed state when leaving the mode.
+  useEffect(() => {
+    if (!showModelSurfaceSelector) {
+      setSurfaceSelectorError(null);
+      resetFailedDomain("modelSurface3d");
+      return;
+    }
+    return subscribeDomain("modelSurface3d", () => {
+      const snap = getDomainSnapshot("modelSurface3d");
+      setSurfaceSelectorError((prev) => {
+        if (!prev || prev.kind !== "load") return prev;
+        if (snap.status === "loaded" || snap.generation > prev.generation) {
+          setSurfaceSelectorAttempt((attempt) => attempt + 1);
+          return null;
+        }
+        return prev;
+      });
+    });
+  }, [showModelSurfaceSelector]);
   const modelSurfaceArtworkAsset = useMemo(
     () =>
       resolveModelSurfaceArtworkAsset({
@@ -1113,7 +1178,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
     ],
   );
   const modelSurfaceBusy =
-    showModelSurfaceSelector && (modelSurfaceLoading || modelSurfaceSelecting);
+    showModelSurfaceSelector && (modelSurfaceLoading || modelSurfaceSelecting || modelSurfaceRecomputingCandidates);
   const modelBounds = useConverterStore((s) => s.modelBounds);
   const modelPreviewSpace = useMemo(
     () => (modelBounds ? createPreviewSpace(modelBounds, scaleX, scaleY) : null),
@@ -1125,6 +1190,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   const showKeychainOverlay = keychainPreviewMatchesSize && Boolean(previewGlbUrl);
   const keychainAnchor = useKeychainAnchor(
     showKeychainOverlay ? sessionId : null, previewGlbUrl, loopWidth, loopLength, loopHole, loopAngle, loopPositionPreset,
+    enableOutline ? outlineWidth : 0,
   );
   const keychainDisplayAnchor = keychainAnchor && modelPreviewSpace ? {
     x: modelPreviewSpace.center.x + keychainAnchor.x,
@@ -1681,26 +1747,45 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
           onReadyChange={setBedReady}
         />
         {showModelSurfaceSelector && modelSurfacePreviewUrl && modelSurfaceFile ? (
-          <ModelSurfaceSelector3D
-            file={modelSurfaceFile}
-            artworkAsset={modelSurfaceArtworkAsset}
-            footprint={modelSurfaceFootprint}
-            surfaceCandidates={modelSurfaceCandidates}
-            placement={modelSurfacePlacement}
-            modelRotation={modelSurfaceModelRotation}
-            selectionId={modelSurfaceSelectionId}
-            bedGridVisible={modelSurfaceBedGridVisible}
-            selectionReady={Boolean(modelSurfaceSelectionId)}
-            selecting={modelSurfaceLoading || modelSurfaceSelecting}
-            onSelectFace={(faceIndex, candidateId) => {
-              void selectModelSurfaceFace(faceIndex, candidateId);
-            }}
-            onUpdatePlacement={updateModelSurfacePlacement}
-            onUpdateModelRotation={updateModelSurfaceModelRotation}
-            onFitArtwork={fitModelSurfaceArtwork}
-            onBedGridVisibleChange={setModelSurfaceBedGridVisible}
-            onReadyChange={handleModelReadyChange}
-          />
+          <SceneErrorBoundary
+            key={surfaceSelectorAttempt}
+            onError={handleSurfaceSelectorError}
+            fallback={null}
+          >
+            <Suspense fallback={null}>
+              <LazyModelSurfaceSelector3D
+                file={modelSurfaceFile}
+                artworkAsset={modelSurfaceArtworkAsset}
+                footprint={modelSurfaceFootprint}
+                surfaceCandidates={modelSurfaceCandidates}
+                placement={modelSurfacePlacement}
+                modelRotation={modelSurfaceModelRotation}
+                selectionId={modelSurfaceSelectionId}
+                bedGridVisible={modelSurfaceBedGridVisible}
+                selectionReady={Boolean(modelSurfaceSelectionId)}
+                selecting={
+                  modelSurfaceLoading ||
+                  modelSurfaceSelecting ||
+                  modelSurfaceRecomputingCandidates
+                }
+                planeToleranceMm={modelSurfacePlaneToleranceMm}
+                expectedFaceCount={
+                  modelSurfaceSummary
+                    ? modelSurfaceSummary.face_count +
+                      (modelSurfaceSummary.cleanup?.removed_degenerate_faces ?? 0)
+                    : null
+                }
+                onSelectFace={(faceIndex, candidateId) => {
+                  void selectModelSurfaceFace(faceIndex, candidateId);
+                }}
+                onUpdatePlacement={updateModelSurfacePlacement}
+                onUpdateModelRotation={updateModelSurfaceModelRotation}
+                onFitArtwork={fitModelSurfaceArtwork}
+                onBedGridVisibleChange={setModelSurfaceBedGridVisible}
+                onReadyChange={handleModelReadyChange}
+              />
+            </Suspense>
+          </SceneErrorBoundary>
         ) : showPlatePreview ? (
           <PlatePreviewModels
             objects={placedPlateObjects}
@@ -1719,7 +1804,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
               colorHeightMap={colorHeightMap}
               baseHeight={baseHeight}
               enableRelief={enableRelief}
-              spacerThick={spacerThick}
+              spacerThick={rawSpacerThick}
               structureMode={structureMode}
               enableOutline={enableOutline}
               outlineWidth={outlineWidth}
@@ -1743,7 +1828,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
               enableRelief={enableRelief}
               scaleX={scaleX}
               scaleY={scaleY}
-              spacerThick={spacerThick}
+              spacerThick={rawSpacerThick}
               structureMode={structureMode}
               enableOutline={enableOutline}
               outlineWidth={outlineWidth}
@@ -1770,10 +1855,12 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
               enableRelief={enableRelief}
               scaleX={scaleX}
               scaleY={scaleY}
-              spacerThick={spacerThick}
+              spacerThick={rawSpacerThick}
               structureMode={structureMode}
               enableOutline={enableOutline}
               outlineWidth={outlineWidth}
+              separateBacking={separateBacking}
+              outlineThroughBacking={outlineThroughBacking}
               enableCloisonne={enableCloisonne && (!customWireMap || Boolean(wireMapUrl))}
               wireMapUrl={customWireMap ? wireMapUrl : null}
               invertWireMap={invertWireMap}
@@ -1794,7 +1881,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
               heightmapReliefMaxHeightMm={heightmapMaxHeight}
               enableCoating={enableCoating}
               coatingHeightMm={coatingHeightMm}
-              printingLayerHeightMm={layerHeightMm ?? 0.08}
+              printingLayerHeightMm={layerHeightMm}
             />
             <SceneAssetReady onReadyChange={handleModelReadyChange} />
           </Suspense>
@@ -1914,6 +2001,52 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
         >
           <span>{t("viewer_lighting_fallback")}</span>
           <Button label={t("viewer_retry_lighting")} size="sm" onClick={retryEnvironment} />
+        </div>
+      )}
+      {showModelSurfaceSelector && surfaceSelectorError && (
+        <div
+          role="alert"
+          data-testid="model-surface-selector-error"
+          className="absolute inset-x-0 top-14 z-[60] mx-auto flex w-fit max-w-md flex-wrap items-center justify-center gap-2 rounded-xl border border-slate-200/80 px-4 py-2.5 text-xs shadow-lg dark:border-slate-700/80"
+          style={{
+            background: "var(--surface-panel-strong)",
+            color: "var(--surface-text-muted)",
+          }}
+        >
+          <span>
+            {t(
+              surfaceSelectorError.kind === "load"
+                ? "lazy_domain_surface_load_failed"
+                : "app_3d_scene_error",
+            )}
+          </span>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            label={t("resources_retry")}
+            onClick={retrySurfaceSelector}
+          />
+          {surfaceSelectorError.stale && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              label={t("lazy_domain_reload_app")}
+              onClick={reloadApp}
+            />
+          )}
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            label={t("common_close")}
+            onClick={() => {
+              setSurfaceSelectorError(null);
+              setSurfaceSelectorDismissed(true);
+              resetFailedDomain("modelSurface3d");
+            }}
+          />
         </div>
       )}
       {visibleSnapshot && (

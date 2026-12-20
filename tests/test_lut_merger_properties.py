@@ -18,7 +18,6 @@ from core.lut_merger import LUTMerger, _SIZE_TO_MODE, _MODE_PRIORITY
 # Strategies
 # ---------------------------------------------------------------------------
 
-standard_sizes = st.sampled_from([32, 1024, 1296, 2468, 2738])
 non_standard_sizes = st.integers(min_value=1, max_value=5000).filter(
     lambda x: x not in {32, 1024, 1296, 2468, 2738} and not (30 <= x <= 36)
 )
@@ -27,13 +26,19 @@ all_modes_with_low = st.sampled_from(["BW", "4-Color"])
 high_modes = st.sampled_from(["6-Color", "8-Color"])
 
 
-# Small RGB arrays for fast testing
-def rgb_array(size):
-    return np.random.randint(0, 256, size=(size, 3), dtype=np.uint8)
+# Small RGB arrays for fast testing. Content is a pure function of the
+# arguments, so a Hypothesis failure replays with byte-identical arrays.
+def rgb_array(size, seed=0):
+    rng = np.random.default_rng((seed, size, 3))
+    return rng.integers(0, 256, size=(size, 3), dtype=np.uint8)
 
 
-def stack_array(size, max_id=7):
-    return np.random.randint(0, max_id + 1, size=(size, 5), dtype=np.int32)
+def stack_array(size, max_id=7, seed=0):
+    rng = np.random.default_rng((seed, size, max_id))
+    return rng.integers(0, max_id + 1, size=(size, 5), dtype=np.int32)
+
+
+_rgb_triplets = st.tuples(st.integers(0, 255), st.integers(0, 255), st.integers(0, 255))
 
 
 # ---------------------------------------------------------------------------
@@ -48,8 +53,7 @@ class TestColorModeDetection:
     **Validates: Requirements 2.2**
     """
 
-    @given(size=standard_sizes)
-    @settings(max_examples=100)
+    @pytest.mark.parametrize("size", [32, 1024, 1296, 2468, 2738])
     def test_standard_size_detection(self, size):
         """For any standard LUT size, detect_color_mode returns the correct mode."""
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -161,38 +165,20 @@ class TestMergeConcatenation:
     """
 
     @given(
-        n1=st.integers(min_value=1, max_value=20),
-        n2=st.integers(min_value=1, max_value=20),
+        colors=st.lists(_rgb_triplets, min_size=2, max_size=40, unique=True),
+        seed=st.integers(min_value=0, max_value=2**32 - 1),
+        data=st.data(),
     )
     @settings(max_examples=100)
-    def test_no_dedup_preserves_all(self, n1, n2):
+    def test_no_dedup_preserves_all(self, colors, seed, data):
         """With threshold=0 and no exact duplicates, merged count = sum of inputs."""
-        # Generate unique RGB values to avoid exact duplicates
-        total = n1 + n2
-        all_colors = set()
-        rgb1_list = []
-        rgb2_list = []
-
-        for _ in range(n1):
-            while True:
-                c = tuple(np.random.randint(0, 256, 3))
-                if c not in all_colors:
-                    all_colors.add(c)
-                    rgb1_list.append(c)
-                    break
-
-        for _ in range(n2):
-            while True:
-                c = tuple(np.random.randint(0, 256, 3))
-                if c not in all_colors:
-                    all_colors.add(c)
-                    rgb2_list.append(c)
-                    break
-
-        rgb1 = np.array(rgb1_list, dtype=np.uint8)
-        rgb2 = np.array(rgb2_list, dtype=np.uint8)
-        stacks1 = stack_array(n1, max_id=5)
-        stacks2 = stack_array(n2, max_id=7)
+        split = data.draw(st.integers(min_value=1, max_value=len(colors) - 1), label="split")
+        total = len(colors)
+        n1, n2 = split, total - split
+        rgb1 = np.array(colors[:split], dtype=np.uint8)
+        rgb2 = np.array(colors[split:], dtype=np.uint8)
+        stacks1 = stack_array(n1, max_id=5, seed=seed)
+        stacks2 = stack_array(n2, max_id=7, seed=seed)
 
         entries = [
             (rgb1, stacks1, "6-Color"),
@@ -220,16 +206,17 @@ class TestMaterialIDRange:
 
     @given(
         n=st.integers(min_value=2, max_value=20),
+        seed=st.integers(min_value=0, max_value=2**32 - 1),
     )
     @settings(max_examples=100)
-    def test_material_ids_in_range(self, n):
+    def test_material_ids_in_range(self, n, seed):
         """All material IDs in merged stacks are within valid range."""
         # Mix BW (0-1) and 6-Color (0-5)
-        rgb_bw = rgb_array(min(n, 5))
-        stacks_bw = np.random.randint(0, 2, size=(min(n, 5), 5), dtype=np.int32)
+        rgb_bw = rgb_array(min(n, 5), seed=seed)
+        stacks_bw = stack_array(min(n, 5), max_id=1, seed=seed)
 
-        rgb_6c = rgb_array(n)
-        stacks_6c = np.random.randint(0, 6, size=(n, 5), dtype=np.int32)
+        rgb_6c = rgb_array(n, seed=seed + 1)
+        stacks_6c = stack_array(n, max_id=5, seed=seed + 1)
 
         entries = [
             (rgb_bw, stacks_bw, "BW"),
@@ -391,9 +378,9 @@ class TestMergeStatsConsistency:
     def test_stats_add_up(self, n1, n2):
         """total_before >= total_after, and exact_dupes + similar_removed = total_before - total_after."""
         rgb1 = rgb_array(n1)
-        rgb2 = rgb_array(n2)
+        rgb2 = rgb_array(n2, seed=1)
         stacks1 = stack_array(n1, max_id=5)
-        stacks2 = stack_array(n2, max_id=7)
+        stacks2 = stack_array(n2, max_id=7, seed=1)
 
         entries = [
             (rgb1, stacks1, "6-Color"),

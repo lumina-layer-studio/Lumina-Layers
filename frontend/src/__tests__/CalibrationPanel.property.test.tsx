@@ -7,7 +7,6 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, cleanup } from "@testing-library/react";
-import * as fc from "fast-check";
 import CalibrationPanel from "../components/CalibrationPanel";
 import { useCalibrationStore } from "../stores/calibrationStore";
 import { CalibrationColorMode } from "../api/types";
@@ -39,28 +38,17 @@ afterEach(() => {
   cleanup();
 });
 
-// Generator: enumerate all CalibrationColorMode values
-const arbCalibrationColorMode = fc.constantFrom(
-  ...Object.values(CalibrationColorMode)
-);
-
 describe("Feature: calibration-swatch-config, Property 2: Block_Size, Gap, and Backing Thickness sliders follow mode rules", () => {
-  it("All sliders are always enabled regardless of color mode", () => {
-    fc.assert(
-      fc.property(arbCalibrationColorMode, (mode) => {
-        useCalibrationStore.setState({ color_mode: mode });
+  it.each(Object.values(CalibrationColorMode))(
+    "keeps every slider enabled in %s",
+    (mode) => {
+      useCalibrationStore.setState({ color_mode: mode });
 
-        const { unmount } = render(<CalibrationPanel />);
+      render(<CalibrationPanel />);
 
-        const sliders = screen.getAllByRole("slider");
-
-        expect(sliders.length).toBeGreaterThanOrEqual(3);
-
-        sliders.forEach((slider) => expect(slider).not.toBeDisabled());
-
-        unmount();
-      }),
-      { numRuns: 100 }
-    );
-  }, 15000);
+      const sliders = screen.getAllByRole("slider");
+      expect(sliders.length).toBeGreaterThanOrEqual(3);
+      sliders.forEach((slider) => expect(slider).not.toBeDisabled());
+    },
+  );
 });

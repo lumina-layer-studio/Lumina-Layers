@@ -3,6 +3,54 @@
 import json
 from pathlib import Path
 
+from scripts.fatcat_packaging_contract import FATCAT_REQUIRED_DATA_FILES
+
+
+# Target file prefix of each native slicer in Fat Cat's translation data.
+_TARGET_SLUGS = {
+    "BambuStudio": "bambu-studio", "OrcaSlicer": "orca-slicer", "QIDIStudio": "qidi-studio",
+    "ElegooSlicer": "elegoo-slicer", "AnycubicSlicerNext": "anycubic-slicer-next",
+    "FlashStudio": "flash-studio", "SnapmakerOrca": "snapmaker-orca", "PrusaSlicer": "prusa-slicer",
+}
+
+
+def _packaged_target_files():
+    names = [path.name for path in FATCAT_REQUIRED_DATA_FILES
+             if path.parent == Path("translations/targets")]
+    files = {}
+    for slicer, slug in _TARGET_SLUGS.items():
+        matches = [name for name in names
+                   if name.startswith(f"{slug}-") and name.endswith(".json")
+                   and name.removeprefix(f"{slug}-")[:1].isdigit()]
+        assert len(matches) == 1, f"{slicer}: expected one packaged target, found {matches}"
+        files[slicer] = matches[0]
+    assert sorted(files.values()) == sorted(names), "unmapped packaged target file"
+    return files
+
+
+# Native slicer source versions come from the single packaging contract in
+# scripts/fatcat_packaging_contract.py; tests must not repeat them as literals.
+NATIVE_TARGET_FILES = _packaged_target_files()
+NATIVE_SOURCE_VERSIONS = {
+    slicer: name.removeprefix(f"{_TARGET_SLUGS[slicer]}-").removesuffix(".json")
+    for slicer, name in NATIVE_TARGET_FILES.items()
+}
+
+# Bambu machines first routed in B7, and the P1P/X1-family aliases added in
+# B73 (registry machine suffix -> Lumina printer id).
+B7_MACHINES = ("a1-mini", "a1", "p1s")
+B73_PRINTERS = {"p1p": "bambu-p1p", "x1": "bambu-lab-x1",
+                "x1-carbon": "bambu-x1c", "x1e": "bambu-x1e"}
+
+
+def bambu_registry_devices(machines):
+    """Registry devices for the given Bambu machines on BambuStudio and OrcaSlicer."""
+    from core.machine_registry import load_machine_registry, resolve_machine_registry_root
+
+    registry = load_machine_registry(resolve_machine_registry_root() / "registry.json")
+    selected = {f"{s}:bbl:bambu-lab-{m}" for s in ("BambuStudio", "OrcaSlicer") for m in machines}
+    return [d for d in registry.devices_by_id.values() if d.machine_profile_id in selected]
+
 
 def complete_native_project(writer, material_types, colours=None, *, material_plate_uid=None):
     """Compose a full native slot set and give it the imported-3MF list shape.
@@ -54,10 +102,7 @@ def assert_source_material_snapshot(final, source, *, slicer, output_slots):
     """Compare custom-source material fields using their declared slot roles."""
     import fatcat_metadata
 
-    target_name = {
-        "BambuStudio": "bambu-studio-02.09.02.62.json",
-        "OrcaSlicer": "orca-slicer-2.5.3.json",
-    }[slicer]
+    target_name = NATIVE_TARGET_FILES[slicer]
     target = json.loads((Path(fatcat_metadata.__file__).parent / "fatcat_metadata_data"
                          / "translations" / "targets" / target_name).read_text(encoding="utf-8"))
     rules = target["package_dialect"]["filament_snapshot"]["array_rules"]

@@ -22,47 +22,18 @@ describe("Feature: swatch-style-toggle, Property 1: paletteMode persistence roun
     resetStore();
   });
 
-  it("setPaletteMode writes to store state correctly", () => {
-    fc.assert(
-      fc.property(arbPaletteMode, (mode) => {
-        // Reset before each iteration
-        localStorage.clear();
-        useSettingsStore.setState({ ...DEFAULT_SETTINGS });
+  it.each(["swatch", "card"] as const)(
+    "setPaletteMode(%s) updates the store and persists to localStorage",
+    (mode) => {
+      useSettingsStore.getState().setPaletteMode(mode);
 
-        // Write via the action (Req 1.1: paletteMode field exists, Req 1.2: persists)
-        useSettingsStore.getState().setPaletteMode(mode);
-
-        // Verify store state matches
-        const storeValue = useSettingsStore.getState().paletteMode;
-        expect(storeValue).toBe(mode);
-      }),
-      { numRuns: 100 }
-    );
-  });
-
-  it("paletteMode persists to localStorage and can be restored (round-trip)", () => {
-    fc.assert(
-      fc.property(arbPaletteMode, (mode) => {
-        // Reset before each iteration
-        localStorage.clear();
-        useSettingsStore.setState({ ...DEFAULT_SETTINGS });
-
-        // Write via the action
-        useSettingsStore.getState().setPaletteMode(mode);
-
-        // Read persisted data from localStorage (Req 1.2: persist to localStorage)
-        const raw = localStorage.getItem("lumina-settings");
-        expect(raw).not.toBeNull();
-
-        const parsed = JSON.parse(raw!);
-        const persisted: SettingsState = parsed.state;
-
-        // Verify localStorage round-trip (Req 1.3: restore on reload)
-        expect(persisted.paletteMode).toBe(mode);
-      }),
-      { numRuns: 100 }
-    );
-  });
+      expect(useSettingsStore.getState().paletteMode).toBe(mode);
+      const raw = localStorage.getItem("lumina-settings");
+      expect(raw).not.toBeNull();
+      const persisted: SettingsState = JSON.parse(raw!).state;
+      expect(persisted.paletteMode).toBe(mode);
+    },
+  );
 
   it("sequential paletteMode changes always reflect the last written value", () => {
     fc.assert(

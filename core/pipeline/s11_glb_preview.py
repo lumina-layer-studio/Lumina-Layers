@@ -1397,6 +1397,7 @@ def generate_segmented_glb(
     max_meshes: int = 128,
     *,
     outline_mesh: trimesh.Trimesh | None = None,
+    backing_part: trimesh.Trimesh | None = None,
     total_layers: int = 25,
 ) -> Optional[str]:
     """Generate a color-segmented GLB with a bounded scene-node contract.
@@ -1802,7 +1803,7 @@ def generate_segmented_glb(
         check_task_cancelled()
         _t = time.perf_counter()
         backing_source_mask = backing_mask if backing_mask is not None else mask_solid
-        backing_mesh = _build_backing_plate_mesh(
+        backing_mesh = backing_part if backing_part is not None else _build_backing_plate_mesh(
             mask_solid=backing_source_mask,
             height=height,
             pixel_scale=pixel_scale,
@@ -2078,6 +2079,25 @@ def run(ctx: dict) -> dict:
         ctx.setdefault("_hifi_timings", {})["glb_preview_s"] = time.perf_counter() - _t0
         return ctx
 
+    if ctx.get("workshop_form_plan") is not None and ctx.get("scene") is not None:
+        from uuid import uuid4
+        from core.pipeline.workshop_form_assembly import export_workshop_form_preview_glb
+        path = os.path.join(OUTPUT_DIR, f"workshop_form_{uuid4().hex}.glb")
+        try:
+            export_workshop_form_preview_glb(
+                ctx["scene"],
+                path,
+                preview_colors=ctx.get("preview_colors"),
+                valid_slot_names=ctx.get("slot_names") or ctx.get("valid_slot_names"),
+            )
+        except (OSError, ValueError, RuntimeError, TypeError):
+            if os.path.isfile(path):
+                os.unlink(path)
+            raise
+        ctx["glb_path"] = path
+        ctx.setdefault("_hifi_timings", {})["glb_preview_s"] = time.perf_counter() - _t0
+        return ctx
+
     reusable_glb_path = ctx.get("preview_glb_path")
     if (
         isinstance(reusable_glb_path, str)
@@ -2123,7 +2143,8 @@ def run(ctx: dict) -> dict:
         if glb_mesh_budget > 128:
             cache["glb_max_meshes"] = glb_mesh_budget
     batch_preview_options = (
-        {"outline_mesh": ctx.get("preview_outline_mesh"), "total_layers": ctx["total_layers"]}
+        {"outline_mesh": ctx.get("preview_outline_mesh"), "total_layers": ctx["total_layers"],
+         **({"backing_part": ctx["preview_backing_mesh"]} if "preview_backing_mesh" in ctx else {})}
         if ctx.get("batch_preview", False) else {}
     )
     glb_path = generate_segmented_glb(cache, output_path=out_path, **batch_preview_options)

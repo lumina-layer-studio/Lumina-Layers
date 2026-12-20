@@ -6,6 +6,7 @@ import { resolveConverterSettings } from "./project";
 import { cloisonneProcess } from "../../utils/cloisonneLimits";
 import { normalizePublicColorMode } from "./legacyLutSelection";
 import { FRIDGE_MAGNET_LAYER_HEIGHT_MM, resolveFridgeMagnetSpacerThick } from "../../constants/fridgeMagnets";
+import { effectiveBackingThicknessMm } from "../../utils/printLayers";
 
 export { normalizePublicColorMode };
 
@@ -156,9 +157,13 @@ export function getMaterialArchiveReliefMinimumExtraHeight(
   state: MaterialArchiveReliefMinimumState,
 ): number {
   const minimumTotalHeight = getMaterialArchiveReliefMinimumTotalHeight(state);
+  const pitch = state.source_version === "material" ? (state.materialLayerHeightMm ?? 0.08) : 0.08;
+  const effectiveSpacerThickness = state.source_version === "material"
+    ? effectiveBackingThicknessMm(state.spacer_thick, pitch)
+    : state.spacer_thick;
   return clampValue(
-    minimumTotalHeight - state.spacer_thick,
-    state.source_version === "material" ? (state.materialLayerHeightMm ?? 0.08) : RELIEF_MIN_EXTRA_HEIGHT_MM,
+    Number((minimumTotalHeight - effectiveSpacerThickness).toFixed(8)),
+    state.source_version === "material" ? pitch : RELIEF_MIN_EXTRA_HEIGHT_MM,
     RELIEF_MAX_EXTRA_HEIGHT_MM,
   );
 }
@@ -707,6 +712,10 @@ export function viewingFaceLock(state: ConverterState): "fixed_up" | "model_surf
   return null;
 }
 
+export function effectiveCoatingEnabled(state: ConverterState): boolean {
+  return state.enable_coating && !state.modelSurfaceEnabled;
+}
+
 export function effectiveViewingFace(state: ConverterState): "up" | "down" | "double" {
   switch (viewingFaceLock(state)) {
     case "fixed_up": return "up";
@@ -720,6 +729,14 @@ export function exportsSeparateBackingProject(state: ConverterState): boolean {
   return state.separate_backing && state.backingOutput === "separate_project" &&
     state.structure_mode === StructureMode.SINGLE_SIDED && effectiveConverterColorMode(state) !== ColorModeEnum.FIVE_COLOR_EXT &&
     !state.enable_relief && !state.batchMode && !state.puzzleEnabled && !state.largeFormatEnabled && !state.modelSurfaceEnabled;
+}
+
+export function canExtendOutline(state: ConverterState): boolean {
+  return state.enable_outline && state.separate_backing && !exportsSeparateBackingProject(state) && !state.modelSurfaceEnabled;
+}
+
+export function extendOutlineThroughBacking(state: ConverterState): boolean {
+  return canExtendOutline(state) && state.outline_through_backing === true;
 }
 
 export function resolveEffectiveConverterSpec(
@@ -741,10 +758,18 @@ export function resolveEffectiveConverterSpec(
   const structure = fiveColor || state.modelSurfaceEnabled || state.enable_fridge_magnet ||
     state.enable_cloisonne || (relief && state.modeling_mode === ModelingModeEnum.VECTOR)
     ? StructureMode.SINGLE_SIDED : state.structure_mode;
+  const activePitch = layerHeight ?? effectiveConverterLayerHeight(state);
+  const rawSpacerThickness = resolveFridgeMagnetSpacerThick(
+    state.spacer_thick,
+    state.enable_fridge_magnet,
+    state.fridge_magnets,
+    activePitch,
+  );
+  const spacerThickness = effectiveBackingThicknessMm(rawSpacerThickness, activePitch);
   return {
     source, settings: resolveConverterSettings(state, settings), colorMode,
-    spacerThickness: resolveFridgeMagnetSpacerThick(state.spacer_thick, state.enable_fridge_magnet,
-      state.fridge_magnets, layerHeight ?? effectiveConverterLayerHeight(state)),
+    spacerThickness,
+    reliefBaseThickness: spacerThickness,
     colorLayers: resolveRecipeAwareLayerCount(state, layers ?? undefined), layerHeight: layerHeight ?? undefined,
     reliefMinimum: getMaterialArchiveReliefMinimumTotalHeight(state), relief, structure,
     separateProject: exportsSeparateBackingProject(state),

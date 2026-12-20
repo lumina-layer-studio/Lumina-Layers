@@ -1,11 +1,20 @@
 import type { ColorReplacementItem, LutColorEntry, PaletteEntry } from "../../api/types";
+import { normalizeCoatingHeightMm } from "../../constants/coating";
 import { svgHoleCompensationOptions } from "../../constants/svgHoleCompensation";
 import { computeAutoHeightMap, reliefHeightKey, toAbsoluteReliefHeightMap } from "../../utils/colorUtils";
+import { ensureWorkshopV3Bootstrapped } from "../../workshop/v3/bootstrap";
+import {
+  buildWorkflowSnapshotFromConverter,
+  generateActiveFormPlan,
+  resolveConverterWorkflowRevision,
+} from "../../workshop/v3/workflowBridge";
 import type { SettingsState } from "../settingsStore";
 import { newestEditorContentRevision } from "./editorRevision";
 import { externalSpoolMaterial, scopedNativeFilamentProfiles } from "./nativeMaterialSelection";
 import {
   buildConversionSourceParams,
+  effectiveCoatingEnabled,
+  extendOutlineThroughBacking,
   clampAbsoluteReliefHeightMap,
   resolveEffectiveConverterSpec,
   type EffectiveConverterSpec,
@@ -32,6 +41,7 @@ function buildConversionInputParams(
     enable_cleanup: state.enable_cleanup,
     enable_outline: state.enable_outline,
     outline_width: state.outline_width,
+    outline_through_backing: extendOutlineThroughBacking(state),
     svg_pixels_per_mm: spec.settings.svgPixelsPerMm,
     ...svgHoleCompensationOptions(state),
     ...resolveColorMatchingWeights(state),
@@ -54,8 +64,8 @@ function buildOutputParams(
     separate_backing: state.separate_backing,
     backing_output: spec.separateProject ? "separate_project" as const : "same_project" as const,
     enable_relief: spec.relief,
-    enable_coating: state.enable_coating && !state.modelSurfaceEnabled,
-    coating_height_mm: state.coating_height_mm,
+    enable_coating: effectiveCoatingEnabled(state),
+    coating_height_mm: normalizeCoatingHeightMm(state.coating_height_mm),
     printer_id: settings.printerModel,
     slicer: settings.slicerSoftware,
     nozzle_size: settings.nozzleSize,
@@ -96,7 +106,7 @@ function buildReliefParams(state: ConverterState, spec: EffectiveConverterSpec) 
   const reliefMinimumTotalHeight = spec.reliefMinimum;
   const reliefHeightmapMaxHeight = spec.relief
     ? Math.max(
-      state.spacer_thick + state.heightmap_max_height,
+      spec.reliefBaseThickness + state.heightmap_max_height,
       reliefMinimumTotalHeight,
     )
     : state.heightmap_max_height;
@@ -105,7 +115,7 @@ function buildReliefParams(state: ConverterState, spec: EffectiveConverterSpec) 
       ? clampAbsoluteReliefHeightMap(
         toAbsoluteReliefHeightMap(
           state.color_height_map,
-          state.spacer_thick,
+          spec.reliefBaseThickness,
         ),
         reliefMinimumTotalHeight,
       )
@@ -140,6 +150,59 @@ export function buildPreviewParams(
       ? { replacement_regions: previewReplacementRegions }
       : {}),
     ...buildSurfaceParams(state),
+  };
+}
+
+export async function buildPreviewParamsWithWorkshopForm(
+  state: ConverterState,
+  settings: SettingsState,
+  sourceParams: SourceParams,
+  previewReplacementRegions: ColorReplacementItem[],
+  signal?: AbortSignal,
+  getCurrentState?: () => ConverterState,
+) {
+  const basePreviewParams = buildPreviewParams(
+    state,
+    settings,
+    sourceParams,
+    previewReplacementRegions,
+  );
+  if (!state.workshopForm) {
+    return basePreviewParams;
+  }
+  await ensureWorkshopV3Bootstrapped();
+  const revision = resolveConverterWorkflowRevision(state);
+  const formSnapshot = buildWorkflowSnapshotFromConverter(
+    {
+      imageFile: state.imageFile,
+      target_width_mm: state.target_width_mm,
+      target_height_mm: state.aspectRatio
+        ? state.target_width_mm / state.aspectRatio
+        : state.target_width_mm,
+      face_orientation: state.face_orientation === "up" ? "up" : "down",
+      layer_height_mm: state.layer_height_mm ?? 0.08,
+      workshopForm: state.workshopForm,
+      palette: (state.palette ?? []).map((entry, idx) => ({
+        hex: entry.matched_hex || entry.quantized_hex || "",
+        name: `Slot ${idx + 1}`,
+      })),
+    },
+    revision,
+  );
+  const plan = await generateActiveFormPlan(
+    formSnapshot,
+    signal ?? new AbortController().signal,
+    {
+      getCurrentRevision: () =>
+        resolveConverterWorkflowRevision(getCurrentState ? getCurrentState() : state),
+    },
+  );
+  if (!plan) {
+    return basePreviewParams;
+  }
+  return {
+    ...basePreviewParams,
+    workshop_form_plan: plan as unknown as Record<string, unknown>,
   };
 }
 

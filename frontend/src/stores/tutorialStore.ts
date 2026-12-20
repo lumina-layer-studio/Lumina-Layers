@@ -36,6 +36,14 @@ interface TutorialState {
   stepIndex: number;
   trigger: TutorialTrigger;
   startedAtMs: number | null;
+  /**
+   * Session-only guard set when the user exits a failed tutorial chunk load.
+   * Stops App's `canAutoOffer` flip from immediately re-triggering first-run
+   * welcome in a loop, without persisting any fake completion record.
+   * 仅存内存的会话级防重弹标记：用户在引导分块加载失败后点击退出时置位，
+   * 阻止 canAutoOffer 翻回 true 导致死循环重弹，同时不写入任何持久化完成记录。
+   */
+  autoOfferAbortedOnLoadError: boolean;
   /** Open the welcome dialog once per device. 每台设备只自动弹出一次欢迎窗。 */
   offerFirstRun: () => void;
   startTour: (trigger: TutorialTrigger) => void;
@@ -55,6 +63,13 @@ interface TutorialState {
    * 恢复因刷新而中断的引导留下的工作区改动。
    */
   recoverInterruptedTour: () => void;
+  /**
+   * Abort tutorial cleanly when its lazy chunk fails to load: restores the
+   * user's workspace and returns to idle WITHOUT recording completion or skip.
+   */
+  abortOnLoadError: () => void;
+  /** Clear the session-only load-error abort guard (e.g. on explicit retry). */
+  clearAutoOfferAbortedOnLoadError: () => void;
 }
 
 const TOTAL_STEPS = TUTORIAL_STEPS.length;
@@ -250,10 +265,12 @@ export const useTutorialStore = create<TutorialState>()((set, get) => {
     stepIndex: 0,
     trigger: "auto",
     startedAtMs: null,
+    autoOfferAbortedOnLoadError: false,
     confirmMaterialPicker: null,
 
     offerFirstRun: () => {
-      if (get().phase !== "idle" || hasTutorialBeenCompleted()) {
+      const { phase, autoOfferAbortedOnLoadError } = get();
+      if (phase !== "idle" || autoOfferAbortedOnLoadError || hasTutorialBeenCompleted()) {
         return;
       }
       set({ phase: "welcome", trigger: "auto", stepIndex: 0, startedAtMs: null });
@@ -261,11 +278,22 @@ export const useTutorialStore = create<TutorialState>()((set, get) => {
     },
 
     startTour: (trigger) => {
-      if (get().phase === "touring") {
+      const current = get();
+      if (current.phase === "touring") {
+        return;
+      }
+      // Never allow a manual tour entry to overwrite an active mandatory first-run
+      // welcome, which would downgrade trigger to "manual" and permit single-Escape bypass.
+      if (current.phase === "welcome" && current.trigger === "auto" && trigger === "manual") {
         return;
       }
       captureWorkspace();
-      set({ phase: "touring", trigger, startedAtMs: Date.now() });
+      set({
+        phase: "touring",
+        trigger,
+        startedAtMs: Date.now(),
+        autoOfferAbortedOnLoadError: false,
+      });
       trackLuminaEvent("lumina_tutorial_started", { trigger });
       goToStep(0);
     },
@@ -367,6 +395,26 @@ export const useTutorialStore = create<TutorialState>()((set, get) => {
         return;
       }
       restoreWorkspace();
+    },
+
+    abortOnLoadError: () => {
+      if (get().phase === "idle") {
+        return;
+      }
+      restoreWorkspace();
+      set({
+        phase: "idle",
+        stepIndex: 0,
+        startedAtMs: null,
+        autoOfferAbortedOnLoadError: true,
+      });
+    },
+
+    clearAutoOfferAbortedOnLoadError: () => {
+      if (!get().autoOfferAbortedOnLoadError) {
+        return;
+      }
+      set({ autoOfferAbortedOnLoadError: false });
     },
   };
 });

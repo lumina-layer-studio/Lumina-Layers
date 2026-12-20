@@ -456,7 +456,6 @@ def test_blockwise_top_k_shares_matrix_workspace_across_workers(
         material_cache_module,
         "_NEIGHBOR_COHERENCE_WORKSPACE_BYTES",
         workspace_bytes,
-        raising=False,
     )
     monkeypatch.setattr(material_cache_module, "ThreadPoolExecutor", _RecordingExecutor)
     monkeypatch.setattr(material_cache_module, "_top_k_candidate_block", record_block)

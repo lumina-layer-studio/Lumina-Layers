@@ -26,7 +26,6 @@ def test_cli_keeps_server_entry_point(
     monkeypatch.setenv("LUMINA_API_PORT", "18000")
     monkeypatch.setattr(
         api_server, "_run_server", lambda env: calls.append(dict(env)),
-        raising=False,
     )
     assert api_server.main([]) == 0
     assert calls[0]["LUMINA_API_HOST"] == "127.0.0.1"

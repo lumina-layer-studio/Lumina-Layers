@@ -10,7 +10,6 @@ and truncate the A4 tables around each test.
 
 from __future__ import annotations
 
-import errno
 import os
 import subprocess
 import sys
@@ -21,10 +20,13 @@ from typing import Iterator
 
 import numpy as np
 import pytest
+from helpers_fs import symlink_or_skip
 
 
 ROOT = Path(__file__).resolve().parents[1]
 ALEMBIC_INI = ROOT / "api" / "migrations" / "alembic.ini"
+# The in-memory variants stay in the fast tier; only the database variant needs Postgres.
+_POSTGRES = pytest.param("postgres", marks=pytest.mark.integration)
 
 
 def _integration_db_url() -> str:
@@ -64,6 +66,7 @@ def postgres_engine(monkeypatch: pytest.MonkeyPatch) -> Iterator[object]:
         engine.dispose()
 
 
+@pytest.mark.integration
 def test_postgres_session_backend_crud_and_close(postgres_engine: object) -> None:
     """Postgres session backend should support CRUD, temp-file cleanup, and close.
     Postgres session 后端应支持 CRUD、临时文件清理和关闭。
@@ -116,6 +119,7 @@ def test_postgres_session_backend_crud_and_close(postgres_engine: object) -> Non
     assert session_id in store.get_registry_cleanup_candidate_session_ids()
 
 
+@pytest.mark.integration
 def test_postgres_fit_result_commit_requires_active_session(postgres_engine, monkeypatch, tmp_path):
     from api.session_store_postgres import PostgresSessionBackend
 
@@ -142,6 +146,7 @@ def test_postgres_fit_result_commit_requires_active_session(postgres_engine, mon
     assert store.get_temp_file_paths(session_id) == []
 
 
+@pytest.mark.integration
 def test_postgres_file_registry_register_resolve_and_cleanup(postgres_engine: object) -> None:
     """Postgres registry should register, resolve, and clean session files.
     Postgres registry 应能注册、解析并清理 session 文件。
@@ -168,6 +173,7 @@ def test_postgres_file_registry_register_resolve_and_cleanup(postgres_engine: ob
     assert os.path.exists(path) is False
 
 
+@pytest.mark.integration
 def test_concurrent_cleanup_keeps_final_file_until_last_postgres_owner(postgres_engine, tmp_path):
     from concurrent.futures import ThreadPoolExecutor
     from api.file_registry_postgres import PostgresFileRegistryBackend
@@ -176,7 +182,7 @@ def test_concurrent_cleanup_keeps_final_file_until_last_postgres_owner(postgres_
     path = tmp_path / "layer.png"
     path.write_bytes(b"layer")
     alias = tmp_path / "alternative.png"
-    alias.symlink_to(path)
+    symlink_or_skip(alias, path)
     ids = [registry.register_path(f"session-{i}", str(alias if i % 2 else path)) for i in range(7)]
     ids.append(registry.register_path("last", str(path)))
     # A row from a previous server keeps its original spelling during a rolling upgrade.
@@ -191,6 +197,7 @@ def test_concurrent_cleanup_keeps_final_file_until_last_postgres_owner(postgres_
     assert not path.exists()
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("previous_revision", ["003", "004"])
 def test_file_path_migration_preserves_legacy_downloads(postgres_engine, tmp_path, previous_revision):
     from sqlalchemy import text
@@ -199,7 +206,7 @@ def test_file_path_migration_preserves_legacy_downloads(postgres_engine, tmp_pat
     path = tmp_path / "cached.png"
     path.write_bytes(b"preview")
     alias = tmp_path / "old-spelling.png"
-    alias.symlink_to(path)
+    symlink_or_skip(alias, path)
     registry = PostgresFileRegistryBackend(postgres_engine)
     old = registry.register_path("old", str(alias))
     kept = registry.register_path("kept", str(path))
@@ -220,6 +227,7 @@ def test_file_path_migration_preserves_legacy_downloads(postgres_engine, tmp_pat
     assert registry.resolve(kept) == (str(path), path.name)
 
 
+@pytest.mark.integration
 def test_postgres_file_registry_preserves_non_uuid_owner_ids(postgres_engine: object) -> None:
     """Postgres registry should retain arbitrary FileRegistry owner IDs.
     Postgres registry 应保留任意 FileRegistry owner ID。
@@ -243,7 +251,7 @@ def test_postgres_file_registry_preserves_non_uuid_owner_ids(postgres_engine: ob
     assert os.path.exists(path) is False
 
 
-@pytest.fixture(params=["memory", "postgres"])
+@pytest.fixture(params=["memory", _POSTGRES])
 def file_stores(request):
     from api.file_registry import FileRegistry
     from api.session_store import SessionStore
@@ -280,18 +288,6 @@ def test_shared_file_survives_periodic_session_directory_cleanup(file_stores, tm
     assert not unused.exists()
 
 
-def _symlink_or_skip(alias: Path, target: Path) -> None:
-    try:
-        alias.symlink_to(target)
-    except OSError as exc:
-        # Skip only when the platform refuses symlinks; other failures are real.
-        if getattr(exc, "winerror", None) != 1314 and exc.errno not in {
-            errno.EOPNOTSUPP, errno.ENOTSUP,
-        }:
-            raise
-        pytest.skip("File symlink creation is unavailable")
-
-
 def test_directory_release_keeps_target_until_last_link_download_closes(file_stores, tmp_path):
     store, registry = file_stores
     session = store.create()
@@ -301,7 +297,7 @@ def test_directory_release_keeps_target_until_last_link_download_closes(file_sto
     target.write_bytes(b"retained")
     store.register_temp_file(session, str(owned))
     alias = tmp_path / "link"
-    _symlink_or_skip(alias, target)
+    symlink_or_skip(alias, target)
     download = registry.register_path("other", str(alias))
     store.close(session, registry=registry)
     assert Path(registry.resolve(download)[0]).read_bytes() == b"retained"
@@ -328,7 +324,7 @@ def test_last_symlink_releases_registered_names_only(file_stores, tmp_path, last
     _, registry = file_stores
     target, alias = tmp_path/"owned.bin", tmp_path/"registered-link"
     target.write_bytes(b"owned")
-    _symlink_or_skip(alias, target)
+    symlink_or_skip(alias, target)
     first = registry.register_path("first", str(target))
     last = registry.register_path("last", str(alias), ttl_seconds=0 if last_expires else None)
     assert registry.cleanup_file(first) == 1 and alias.read_bytes() == b"owned"
@@ -392,7 +388,7 @@ def test_registration_fails_after_last_cleanup_wins_the_path_lock(file_stores, t
             new.result(timeout=5)
 
 
-@pytest.mark.parametrize("backend", ["memory", "postgres"])
+@pytest.mark.parametrize("backend", ["memory", _POSTGRES])
 def test_active_wire_map_retention_and_replacement_during_export(backend, request, monkeypatch):
     from io import BytesIO
 
@@ -481,7 +477,7 @@ def _convert_after_session_change(image, lut, params, gate):
     return worker_generate_model(image, lut, params)
 
 
-@pytest.mark.parametrize("backend", ["memory", "postgres"])
+@pytest.mark.parametrize("backend", ["memory", _POSTGRES])
 def test_queued_export_download_survives_session_retirement(backend, request, tmp_path, monkeypatch):
     import asyncio
     import io
@@ -600,3 +596,46 @@ def test_queued_export_download_survives_session_retirement(backend, request, tm
                 if url := result.json().get(key):
                     registry.cleanup_file(url.rsplit("/", 1)[1])
     client.close()
+
+
+@pytest.mark.integration
+def test_postgres_file_registry_in_place_overwrite_and_unreadable_blocked(
+    postgres_engine: object,
+    tmp_path: Path,
+) -> None:
+    """PostgresFileRegistryBackend must reject same-inode in-place overwrites with
+    FileIdentityMismatchError and chmod 000 with SourceFileUnreadableError."""
+    from api.file_registry import FileIdentityMismatchError, SourceFileUnreadableError
+    from api.file_registry_postgres import PostgresFileRegistryBackend
+
+    registry = PostgresFileRegistryBackend(engine=postgres_engine)
+    target = tmp_path / "pg_inplace.3mf"
+    payload_a = b"PK\x03\x04_PAYLOAD_AAAA_1111"
+    payload_b = b"PK\x03\x04_PAYLOAD_BBBB_2222"
+    assert len(payload_a) == len(payload_b)
+    target.write_bytes(payload_a)
+
+    fid = registry.register_path(session_id="pg-n1-n2", path=str(target), filename="pg_inplace.3mf")
+    entry = registry.get_entry(fid)
+    assert entry is not None and entry.get("content_sha256") is not None
+
+    with open(target, "r+b") as fh:
+        fh.seek(0)
+        fh.write(payload_b)
+        fh.flush()
+
+    with pytest.raises(FileIdentityMismatchError):
+        with registry.read_lease(str(target), file_id=fid):
+            pass
+
+    if os.name != "nt" and (not hasattr(os, "geteuid") or os.geteuid() != 0):
+        target2 = tmp_path / "pg_unreadable.3mf"
+        target2.write_bytes(payload_a)
+        fid2 = registry.register_path(session_id="pg-n2", path=str(target2), filename="pg_unreadable.3mf")
+        os.chmod(target2, 0o000)
+        try:
+            with pytest.raises(SourceFileUnreadableError):
+                with registry.read_lease(str(target2), file_id=fid2):
+                    pass
+        finally:
+            os.chmod(target2, 0o600)

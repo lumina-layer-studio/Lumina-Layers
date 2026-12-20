@@ -51,6 +51,18 @@ SVG_DIAGNOSIS_ASSET_TESTS = {
 
 
 @pytest.fixture(autouse=True)
+def _isolate_local_library_root(
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Prevent tests from writing into the host user's real library directory."""
+    lib_base = tmp_path_factory.mktemp("lumina_test_library")
+    monkeypatch.setenv("LUMINA_LIBRARY_ROOT", str(lib_base / "v1"))
+    monkeypatch.setenv("LUMINA_LIBRARY_CACHE_DIR", str(lib_base / "cache"))
+    monkeypatch.setenv("LUMINA_LIBRARY_CACHE_ROOT", str(lib_base / "cache"))
+
+
+@pytest.fixture(autouse=True)
 def _finish_preview_jobs_before_capture_closes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[None]:
@@ -82,15 +94,18 @@ def pytest_configure(config: pytest.Config) -> None:
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """Mark selected fast, high-signal tests as smoke for PR gate runs."""
+    """Mark smoke tests, and mark external-asset tests as integration (skipped when absent)."""
     smoke_marker = pytest.mark.smoke
     for item in items:
         filename = Path(str(item.fspath)).name
         if filename in SMOKE_TEST_FILES:
             item.add_marker(smoke_marker)
+        asset_root = None
         if filename in REFERENCE_ASSET_TESTS and item.name in REFERENCE_ASSET_TESTS[filename]:
-            if not REFERENCE_ROOT.exists():
-                item.add_marker(pytest.mark.skip(reason=f"requires external test asset: {REFERENCE_ROOT}"))
+            asset_root = REFERENCE_ROOT
         if filename == "test_vector_engine_stroke_unit.py" and item.name in SVG_DIAGNOSIS_ASSET_TESTS:
-            if not SVG_DIAGNOSIS_ROOT.exists():
-                item.add_marker(pytest.mark.skip(reason=f"requires external test asset: {SVG_DIAGNOSIS_ROOT}"))
+            asset_root = SVG_DIAGNOSIS_ROOT
+        if asset_root is not None:
+            item.add_marker(pytest.mark.integration)
+            if not asset_root.exists():
+                item.add_marker(pytest.mark.skip(reason=f"requires external test asset: {asset_root}"))

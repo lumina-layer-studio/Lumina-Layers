@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { StructureMode } from "../../api/types";
+import { StructureMode, ColorMode, ModelingMode } from "../../api/types";
 import { uploadImagePreview } from "../../api/system";
 import { fetchBedSizes } from "../../api/converter";
 import { captureProjectSettings } from "../converter/project";
+import { fitTargetDimensions, getTargetDimensionLimits } from "../converter/dimensions";
+import { DEFAULT_SETTINGS } from "../settingsStore";
+import type { ConverterState } from "../converter";
 
 vi.mock("../../api/system", () => ({ uploadImagePreview: vi.fn() }));
 vi.mock("../../api/converter", async (importOriginal) => ({
@@ -275,5 +278,110 @@ describe("remembered output settings", () => {
     expect(() => store.getState().setTargetWidthMm(150)).not.toThrow();
     expect(() => store.getState().setSpacerThick(2.4)).not.toThrow();
     expect(store.getState()).toMatchObject({ target_width_mm: 150, spacer_thick: 2.4 });
+  });
+});
+
+const requestedSize = { target_width_mm: 360, target_height_mm: 240 };
+const dimensionContext = {
+  bedSizes: [
+    { label: "Wide", printer_id: "wide-bed", width_mm: 300, height_mm: 120, is_default: false },
+    { label: "Default", printer_id: "square-bed", width_mm: 256, height_mm: 256, is_default: true },
+  ],
+  bed_label: "Default",
+  aspectRatio: 1.5,
+  largeFormatEnabled: false,
+  projectSettings: { ...captureProjectSettings(DEFAULT_SETTINGS), printerModel: "wide-bed" },
+};
+
+describe("converter target dimensions", () => {
+  it("preserves saved dimensions until the machine catalog arrives", () => {
+    const waiting = { ...dimensionContext, bedSizes: [] };
+    expect(getTargetDimensionLimits(waiting, "square-bed")).toEqual({ width: Infinity, height: Infinity });
+    expect(fitTargetDimensions(requestedSize, waiting, "square-bed")).toEqual(requestedSize);
+  });
+
+  it("uses the project's rectangular bed to limit both dimensions proportionally", () => {
+    expect(getTargetDimensionLimits(dimensionContext, "square-bed")).toEqual({ width: 180, height: 120 });
+    expect(fitTargetDimensions(requestedSize, dimensionContext, "square-bed")).toEqual({
+      target_width_mm: 180, target_height_mm: 120,
+    });
+  });
+
+  it("clamps axes independently before an image provides an aspect ratio", () => {
+    const withoutImage = { ...dimensionContext, aspectRatio: null };
+    expect(fitTargetDimensions(requestedSize, withoutImage, "square-bed")).toEqual({
+      target_width_mm: 300, target_height_mm: 120,
+    });
+  });
+
+  it("preserves requestedSize dimensions for large-format tiled output", () => {
+    expect(fitTargetDimensions(requestedSize, { ...dimensionContext, largeFormatEnabled: true }, "square-bed")).toEqual(requestedSize);
+  });
+});
+
+const STORAGE_KEY = "lumina_structureMode";
+
+describe("structure mode preference", () => {
+  it.each([StructureMode.SINGLE_SIDED, StructureMode.DOUBLE_SIDED])(
+    "remembers a manual %s choice after restarting the converter",
+    async (mode) => {
+      const store = (await startConverter()).store;
+      store.getState().setStructureMode(mode);
+
+      expect(localStorage.getItem(STORAGE_KEY)).toBe(mode);
+      const restarted = (await startConverter()).store;
+      expect(restarted.getState().structure_mode).toBe(mode);
+    },
+  );
+
+  it.each([null, "", "invalid", "single-sided"])(
+    "defaults to single-sided when the saved preference is %s",
+    async (saved) => {
+      if (saved !== null) localStorage.setItem(STORAGE_KEY, saved);
+      const store = (await startConverter()).store;
+      expect(store.getState().structure_mode).toBe(StructureMode.SINGLE_SIDED);
+    },
+  );
+
+  it("starts normally if reading browser storage fails", async () => {
+    const getItem = localStorage.getItem.bind(localStorage);
+    vi.spyOn(localStorage, "getItem").mockImplementation((key) => {
+      if (key === STORAGE_KEY) throw new Error("Storage unavailable");
+      return getItem(key);
+    });
+    const store = (await startConverter()).store;
+    expect(store.getState().structure_mode).toBe(StructureMode.SINGLE_SIDED);
+  });
+
+  it("still switches modes and invalidates the download if saving fails", async () => {
+    const store = (await startConverter()).store;
+    store.setState({ downloadUrl: "/api/files/old.3mf", threemfDiskPath: "/old.3mf" });
+    vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+      throw new Error("Storage unavailable");
+    });
+
+    expect(() => store.getState().setStructureMode(StructureMode.SINGLE_SIDED)).not.toThrow();
+    expect(store.getState()).toMatchObject({
+      structure_mode: StructureMode.SINGLE_SIDED,
+      downloadUrl: null,
+      threemfDiskPath: null,
+    });
+  });
+
+  it.each<[string, Partial<ConverterState>]>([
+    ["fridge magnets", { enable_fridge_magnet: true }],
+    ["model surfaces", { modelSurfaceEnabled: true }],
+    ["vector relief", { enable_relief: true, modeling_mode: ModelingMode.VECTOR }],
+    ["5-color extended", { source_version: "legacy", color_mode: ColorMode.FIVE_COLOR_EXT }],
+  ])("keeps the saved preference when %s requires a single side", async (_, constraint) => {
+    const store = (await startConverter()).store;
+    store.getState().setStructureMode(StructureMode.DOUBLE_SIDED);
+    store.setState(constraint);
+    store.getState().setStructureMode(StructureMode.SINGLE_SIDED);
+
+    expect(store.getState().structure_mode).toBe(StructureMode.SINGLE_SIDED);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(StructureMode.DOUBLE_SIDED);
+    const restarted = (await startConverter()).store;
+    expect(restarted.getState().structure_mode).toBe(StructureMode.DOUBLE_SIDED);
   });
 });

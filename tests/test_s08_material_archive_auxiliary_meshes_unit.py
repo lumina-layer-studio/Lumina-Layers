@@ -7,6 +7,7 @@ import pytest
 import trimesh
 
 from core.pipeline import s08_auxiliary_meshes
+from core.mesh_generators import VoxelMesher
 
 
 class _FakeMesher:
@@ -37,10 +38,10 @@ def test_material_archive_backing_and_outline_use_inferred_white_slot() -> None:
         "total_layers": 2,
         "preview_colors": preview_colors,
         "transform": np.eye(4),
-        "mesher": _FakeMesher(),
+        "mesher": VoxelMesher(),
         "separate_backing": True,
         "enable_cloisonne": False,
-        "backing_metadata": {},
+        "backing_metadata": {"backing_z_range": (1, 1)},
         "enable_coating": False,
         "enable_outline": True,
         "outline_width": 0.1,
@@ -52,6 +53,8 @@ def test_material_archive_backing_and_outline_use_inferred_white_slot() -> None:
         "slot_names": ["PLA Green", "PLA White"],
     }
 
+    ctx["full_matrix"][0, mask_solid] = 0
+    ctx["full_matrix"][1, mask_solid] = -2
     result = s08_auxiliary_meshes.run(ctx)
 
     backing_mesh = result["scene"].geometry["Backing"]
@@ -172,7 +175,7 @@ def test_keychain_loop_resolves_name_keyed_runtime_material_style() -> None:
     assert result["preview_colors"]["Keychain_Loop"] == existing_aux_color
 
 
-def test_direct_s08_unresolved_loop_material_warns_once_and_aborts(caplog) -> None:
+def test_direct_s08_unresolved_loop_material_warns_once_and_aborts(caplog, monkeypatch) -> None:
     private_material_name = "Private Custom Material"
     ctx = {
         "scene": trimesh.Scene(),
@@ -209,6 +212,7 @@ def test_direct_s08_unresolved_loop_material_warns_once_and_aborts(caplog) -> No
         "slot_names": ["White", private_material_name],
     }
     target_logger = logging.getLogger(s08_auxiliary_meshes._log.name)
+    monkeypatch.setattr(target_logger, "propagate", False)
     target_logger.addHandler(caplog.handler)
     caplog.set_level(logging.WARNING, logger=target_logger.name)
 
@@ -233,10 +237,7 @@ def test_direct_s08_unresolved_loop_material_warns_once_and_aborts(caplog) -> No
     assert "Keychain_Loop" not in ctx["scene"].geometry
 
 
-def test_keychain_geometry_failure_warns_and_keeps_the_model(
-    monkeypatch,
-    caplog,
-) -> None:
+def test_keychain_geometry_failure_aborts_without_overwriting_the_material(monkeypatch) -> None:
     existing_aux_color = [91, 81, 71, 255]
     ctx = {
         "scene": trimesh.Scene(),
@@ -280,24 +281,7 @@ def test_keychain_geometry_failure_warns_and_keeps_the_model(
         "create_keychain_loop",
         lambda **_kwargs: None,
     )
-    target_logger = logging.getLogger(s08_auxiliary_meshes._log.name)
-    target_logger.addHandler(caplog.handler)
-    caplog.set_level(logging.WARNING, logger=target_logger.name)
-
-    try:
-        result = s08_auxiliary_meshes.run(ctx)
-    finally:
-        target_logger.removeHandler(caplog.handler)
-
-    assert result["loop_added"] is False
-    assert "Keychain_Loop" not in result["scene"].geometry
-    assert result["preview_colors"]["Keychain_Loop"] == existing_aux_color
-    records = [
-        record
-        for record in caplog.records
-        if getattr(record, "event", None)
-        == "s08_keychain_loop_creation_failed"
-    ]
-    assert len(records) == 1
-    assert records[0].error_type == "RuntimeError"
-    assert records[0].material_id == 1
+    with pytest.raises(ValueError, match="Could not create Keychain_Loop"):
+        s08_auxiliary_meshes.run(ctx)
+    assert "Keychain_Loop" not in ctx["scene"].geometry
+    assert ctx["preview_colors"]["Keychain_Loop"] == existing_aux_color

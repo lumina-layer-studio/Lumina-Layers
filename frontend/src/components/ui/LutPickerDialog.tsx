@@ -11,6 +11,7 @@ import { LibraryBrandLogo, LibraryCardIdentity } from "./LibraryDetails";
 import { resourceColorMode } from "../../utils/resourcePresentation";
 import CalibrationThumbnail from "./CalibrationThumbnail";
 import {
+  useCallback,
   useEffect,
   useId,
   useMemo,
@@ -21,7 +22,10 @@ import { createPortal } from "react-dom";
 import Button from "./Button";
 import type { ResourceSource } from "../../api/resources";
 import type { LocalLutVersion } from "../../api/types";
-import ResourceCatalogPanel from "../ResourceCatalogPanel";
+import { LazyDomainBoundary } from "../LazyDomainBoundary";
+import { LazyResourceCatalogPanel, prefetchTab } from "../lazyDomains";
+import { useCloudSearchFocusHandoff } from "../../hooks/useCloudSearchFocusHandoff";
+import { useTopModalEscape } from "../../hooks/useTopModalEscape";
 import ResourceLibraryEmpty from "./ResourceLibraryEmpty";
 import TransientBanner from "./TransientBanner";
 import { useWidgetStore } from "../../stores/widgetStore";
@@ -202,26 +206,38 @@ export default function LutPickerDialog({
     };
   }, [open]);
 
-  // Keyboard: Escape → cancel; Tab → trap focus inside dialog
   useEffect(() => {
-    if (!cloudOpen) return;
-    const timer = window.setTimeout(() => dialogRef.current?.querySelector<HTMLInputElement>('input[type="search"]')?.focus(), 0);
-    return () => window.clearTimeout(timer);
-  }, [cloudOpen]);
+    if (open) prefetchTab("lut-cloud-sync");
+  }, [open]);
+
+  const {
+    beginHandoff: beginCloudFocusHandoff,
+    onSearchInputReady: handleCloudSearchInputReady,
+  } = useCloudSearchFocusHandoff(open && cloudOpen, dialogRef);
+  const openCloudCatalog = useCallback(
+    (source: ResourceSource) => {
+      beginCloudFocusHandoff(document.activeElement);
+      setCatalogSource(source);
+    },
+    [beginCloudFocusHandoff],
+  );
+
+  // Keyboard: Escape → cancel (top-most modal only); Tab → trap focus inside dialog
+  useTopModalEscape(open, () => {
+    if (document.querySelector("[data-resource-dialog]")) return false;
+    if (cloudOpen) {
+      setCatalogSource(null);
+      window.setTimeout(() => searchRef.current?.focus(), 0);
+    } else {
+      onCancel();
+    }
+  });
 
   useEffect(() => {
     if (!open) return undefined;
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (document.querySelector("[data-resource-dialog]")) return;
-      if (e.key === "Escape") {
-        e.preventDefault();
-        if (cloudOpen) {
-          setCatalogSource(null);
-          window.setTimeout(() => searchRef.current?.focus(), 0);
-        } else onCancel();
-        return;
-      }
       if (e.key !== "Tab") return;
       const container = dialogRef.current;
       if (!container) return;
@@ -342,11 +358,11 @@ export default function LutPickerDialog({
           </div>
         </div>
 
-        {cloudOpen ? <div className="min-h-0 flex-1"><ResourceCatalogPanel kind="luts" initialSource={catalogSource ?? "cloud"} initialPersonalFilter={personalFilter} initialQuery={query} onQueryChange={setQuery} onInstalled={async () => {
+        {cloudOpen ? <div className="min-h-0 flex-1"><LazyDomainBoundary domain="cloudCatalog" resetKey="lut-picker-cloud" variant="panel"><LazyResourceCatalogPanel kind="luts" initialSource={catalogSource ?? "cloud"} initialPersonalFilter={personalFilter} initialQuery={query} onQueryChange={setQuery} onSearchInputReady={handleCloudSearchInputReady} onInstalled={async () => {
           if (onInstalled) await onInstalled();
           else onRefresh();
           setSuccess(t("resources_installed_pick"));
-        }} /></div> : <>
+        }} /></LazyDomainBoundary></div> : <>
         <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
           {/* Brand sidebar */}
           <aside
@@ -462,7 +478,7 @@ export default function LutPickerDialog({
                   {labels.loadingHint}
                 </p>
               ) : brands.length === 0 ? (
-                !loadError && <ResourceLibraryEmpty kind="luts" onBrowse={setCatalogSource} onImport={onUploadClick} importing={uploading}
+                !loadError && <ResourceLibraryEmpty kind="luts" onBrowse={openCloudCatalog} onImport={onUploadClick} importing={uploading}
                   onCalibrate={calibrate} />
               ) : !selectedBrand && !searchingCatalog ? (
                 <p className="flex min-h-32 items-center justify-center text-center text-sm text-slate-500 dark:text-slate-400">
@@ -562,7 +578,7 @@ export default function LutPickerDialog({
             </span>
           </p>
           <div className="flex flex-wrap items-center gap-2">
-            {brands.length > 0 && <Button label={t(personalFilter === "saved" ? "community_saved_browse" : "resources_browse_public")} disabled={uploading} onClick={() => setCatalogSource("cloud")} />}
+            {brands.length > 0 && <Button label={t(personalFilter === "saved" ? "community_saved_browse" : "resources_browse_public")} disabled={uploading} onClick={() => openCloudCatalog("cloud")} />}
             <Button
               label={labels.deselectAll}
               onClick={() => setStaged([])}

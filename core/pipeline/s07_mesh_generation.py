@@ -19,6 +19,7 @@ from core.pipeline.pipeline_utils import load_piece_boundary
 
 from core.print_layers import resolve_layer_height_mm
 from core.mesh_generators import get_mesher
+from core.raster_frame import prepare_raster_frame
 from core.system_capacity import get_effective_memory_capacity
 from core.task_parallelism import (
     resolve_task_parallelism_plan,
@@ -174,7 +175,7 @@ def run(ctx: dict) -> dict:
     piece_boundary_geometry_path = ctx.get("piece_boundary_geometry_path")
     disable_material_dilation = bool(ctx.get("disable_material_dilation", True))
     boundary_geometry = (ctx["boundary_geometry"] if "cloisonne_design" in ctx
-                         else load_piece_boundary(piece_boundary_geometry_path))
+                         else load_piece_boundary(piece_boundary_geometry_path) if piece_boundary_geometry_path else ctx.get("boundary_geometry"))
 
     _bench_enabled = ctx.get("_bench_enabled", True)
     _mesh_t0 = time.perf_counter() if _bench_enabled else None
@@ -209,6 +210,10 @@ def run(ctx: dict) -> dict:
         mesher.__class__.__name__,
         extra={"event": "s07_mesher_resolved", "mesher": mesher.__class__.__name__},
     )
+
+    ctx["boundary_geometry"] = boundary_geometry
+    if ctx.get("enable_outline") and "cloisonne_design" not in ctx:
+        ctx["raster_frame"] = prepare_raster_frame(ctx, mesher.boundary_mask)
 
     if "cloisonne_design" in ctx:
         from core.cloisonne_mesh import make_print_parts

@@ -321,6 +321,7 @@ function buildSyncedObjectChanges(
 ): ObjectChanges {
   const changes: ObjectChanges = {
     outline: {
+      ...object.outline,
       enabled: resolved.enable_outline,
       widthMm: resolved.outline_width,
     },

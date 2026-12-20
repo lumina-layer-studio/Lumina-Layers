@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+from fatcat_native_source_fixtures import NATIVE_TARGET_FILES
+
 
 _STRUCTURAL_KEYS = {
     "type", "instantiation", "inherits", "include", "setting_id", "name",
@@ -231,10 +233,7 @@ def assert_native_materials(
 def _native_target(slicer_id, directory="targets"):
     import fatcat_metadata
 
-    target_name = {
-        "BambuStudio": "bambu-studio-02.09.02.62.json",
-        "OrcaSlicer": "orca-slicer-2.5.3.json",
-    }[slicer_id]
+    target_name = NATIVE_TARGET_FILES[slicer_id]
     path = Path(fatcat_metadata.__file__).parent / "fatcat_metadata_data" / "translations" / directory / target_name
     return json.loads(path.read_text(encoding="utf-8"))
 

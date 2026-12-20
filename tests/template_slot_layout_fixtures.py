@@ -12,6 +12,7 @@ from typing import Any, Mapping
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
+from fatcat_native_source_fixtures import NATIVE_SOURCE_VERSIONS
 from utils.fatcat_metadata import (
     build_builtin_project_settings_request,
     compose_builtin_project_settings,
@@ -20,7 +21,7 @@ from utils.fatcat_metadata import (
 
 
 P2S_SOURCE_VERSION = "02.08.02.61"
-H2C_SOURCE_VERSION = "02.09.02.62"
+H2C_SOURCE_VERSION = NATIVE_SOURCE_VERSIONS["BambuStudio"]
 VARIANT_NAMES = ("Direct Drive Standard", "Direct Drive High Flow", "Direct Drive E3D High Flow")
 H2C_DEVICE_WIDTHS = {
     "filament_dev_ams_drying_ams_limitations": 4,

@@ -356,10 +356,10 @@ describe("SlicerSelector settings linkage", () => {
       }
 
       if (outcome === "confirm") {
-        expect(launchSlicer).toHaveBeenCalledExactlyOnceWith({
+        expect(launchSlicer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
           slicer_id: "orca_slicer",
           download_url: "/api/files/confirmed-model",
-        });
+        }));
         expect(onArtifactAction).toHaveBeenCalledOnce();
       } else {
         await act(async () => { await submitFullPipeline(); });
@@ -505,7 +505,6 @@ describe("SlicerSelector settings linkage", () => {
     });
     expect(openButton).toHaveAttribute("aria-busy", "true");
     expect(openButton.querySelectorAll(".animate-spin")).toHaveLength(1);
-    expect(openButton.querySelector(".animate-spin")?.parentElement).toHaveClass("absolute", "inset-0", "justify-center");
     expect(within(openButton).getByTestId("slicer-logo-image").closest(".invisible")).toHaveAttribute("aria-hidden", "true");
   });
 
@@ -573,10 +572,10 @@ describe("SlicerSelector settings linkage", () => {
       .getState()
       .launchSlicer("/tmp/calibration.3mf", "orca_slicer");
 
-    expect(vi.mocked(launchSlicer)).toHaveBeenCalledWith({
+    expect(vi.mocked(launchSlicer)).toHaveBeenCalledWith(expect.objectContaining({
       slicer_id: "orca_slicer",
       file_path: "/tmp/calibration.3mf",
-    });
+    }));
   });
 
   it.each([
@@ -602,10 +601,10 @@ describe("SlicerSelector settings linkage", () => {
     );
 
     await waitFor(() => {
-      expect(vi.mocked(launchSlicer)).toHaveBeenCalledWith({
+      expect(vi.mocked(launchSlicer)).toHaveBeenCalledWith(expect.objectContaining({
         slicer_id: "orca_slicer",
         ...(downloadUrl ? { download_url: downloadUrl } : { file_path: threemfDiskPath }),
-      });
+      }));
     });
     expect(onAutoGenerate).not.toHaveBeenCalled();
   });

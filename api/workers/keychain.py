@@ -4,6 +4,7 @@ import numpy as np
 import shapely
 from shapely.affinity import scale
 
+from core.vector_structure import outline_envelope
 from core.keychain_attachment import LoopProfile, solve_raster_loop, solve_vector_loop
 
 
@@ -39,16 +40,18 @@ def worker_keychain_anchor(
     profile: LoopProfile, preset: str,
     preview_mask_path: str | None = None,
     use_raster_preview_center: bool = False,
+    outline_width: float = 0.,
 ) -> tuple[float, float]:
     source = np.load(path, mmap_mode="r", allow_pickle=False)
     if vector_mm_per_unit is None:
         mask = source if backing_path is None else (
             source | np.load(backing_path, mmap_mode="r", allow_pickle=False)
         )
-        (x, y), (cx, cy) = solve_raster_loop(mask, pixel_scale, pixel_scale, profile, preset)
+        (x, y), (cx, cy) = solve_raster_loop(mask, pixel_scale, pixel_scale, profile, preset, outline_width=outline_width)
     else:
         body = scale(shapely.from_wkb(source.tobytes()), vector_mm_per_unit, -vector_mm_per_unit, origin=(0, 0))
-        x, y = solve_vector_loop(body, profile, preset)
+        envelope = outline_envelope(body, outline_width)
+        x, y = solve_vector_loop(envelope, profile, preset)
         preview_center = (
             _raster_mask_artwork_center(preview_mask_path, backing_path, pixel_scale)
             if use_raster_preview_center

@@ -152,3 +152,22 @@ describe("OutlineSettings — vector outline exploration (Task 1.1)", () => {
     expect(useConverterStore.getState().enable_outline).toBe(true);
   });
 });
+
+it("only offers a through wall with an outline and a same-project backing", () => {
+  const store = useConverterStore;
+  store.setState({ separate_backing: true, backingOutput: "same_project", enable_outline: true,
+    outline_through_backing: false, enable_relief: false, modelSurfaceEnabled: false });
+  const { unmount } = render(<OutlineSettings />);
+  const control = () => screen.queryByRole("checkbox", { name: /外轮廓贯穿底板|Extend Outline Through Backing/ });
+  expect(control()).not.toBeChecked();
+  fireEvent.click(control()!);
+  expect(store.getState().outline_through_backing).toBe(true);
+  unmount();
+  for (const flags of [{ enable_outline: false }, { separate_backing: false }, { backingOutput: "separate_project" as const }]) {
+    store.setState({ separate_backing: true, backingOutput: "same_project", enable_outline: true, ...flags });
+    const view = render(<OutlineSettings />);
+    expect(control()).toBeNull();
+    view.unmount();
+  }
+  store.setState({ separate_backing: false, backingOutput: "same_project", enable_outline: false, outline_through_backing: false });
+});

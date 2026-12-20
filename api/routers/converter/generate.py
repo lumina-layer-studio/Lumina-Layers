@@ -30,6 +30,7 @@ from PIL import Image
 from pydantic import BaseModel, StrictBool, TypeAdapter, ValidationError
 
 from core.color_modes import is_five_color_extended_mode
+from core.print_layers import MAX_COATING_HEIGHT_MM, MIN_COATING_HEIGHT_MM
 from core.projects.export import embed_project_in_generated_file
 from api.project_export import revision_bytes
 from api.dependencies import get_file_registry, get_session_store, get_worker_pool
@@ -122,7 +123,12 @@ from core.material_dynamic_solver import (
     DynamicMaterialSolverError,
 )
 from core.single_stage import record_material_usage
-from utils.bambu_3mf_writer import ANYCUBIC_FINE_LAYER_NOTICE, read_export_warnings
+from utils.bambu_3mf_writer import (
+    ANYCUBIC_FINE_LAYER_NOTICE,
+    COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE,
+    format_coating_alignment_warning_message,
+    read_export_warnings,
+)
 from utils.lut_manager import LUTManager
 from .export_inputs import ExportInputs, await_input_consumer, export_resources
 from .wire_map_assets import pin_session_wire_map
@@ -351,10 +357,18 @@ _SELECT_ALL_COLOR_REGION_PREFIX = "__select_all_color__:"
 
 def _batch_export_notices(paths: Iterable[Path]) -> list[WarningEntry]:
     codes = dict.fromkeys(code for path in paths for code in read_export_warnings(path))
-    return [
-        WarningEntry(code=code, message=BATCH_EXPORT_NOTICE_MESSAGES[code])
-        for code in codes if code in BATCH_EXPORT_NOTICE_MESSAGES
-    ]
+    entries: list[WarningEntry] = []
+    for code in codes:
+        if code in BATCH_EXPORT_NOTICE_MESSAGES:
+            entries.append(WarningEntry(code=code, message=BATCH_EXPORT_NOTICE_MESSAGES[code]))
+        elif code.startswith(COATING_STEPPED_ROOF_ALIGNMENT_WARNING_CODE):
+            entries.append(
+                WarningEntry(
+                    code=code,
+                    message=format_coating_alignment_warning_message(code),
+                )
+            )
+    return entries
 
 
 def _failure_log_message(exc: Exception) -> str:
@@ -2518,6 +2532,7 @@ async def convert_generate(
         "material_min_layer_count": dynamic_material_settings[1],
         "material_max_layer_count": dynamic_material_settings[2],
         "material_delta_e00_tolerance": dynamic_material_settings[3],
+        **({"embed_lumina_materials_metadata": False} if generated_color_card_svg else {}),
     }
     cached_scale = cache.get("pixel_scale")
     if (
@@ -2527,9 +2542,38 @@ async def convert_generate(
     ):
         params["cached_raster_pixel_scale"] = float(cached_scale)
     if session_material_source == "material_archive":
+        from core.material_lut_provider import load_materials
+        from core.material_lut_synthesis import (
+            material_output_names,
+            verify_locked_material_revisions,
+        )
+
         selected_materials = session_data.get("selected_materials") or []
-        params["material_backing_material_dir_name"] = session_data.get("material_backing_material_dir_name")
+        backing_dir_name = session_data.get("material_backing_material_dir_name")
+        locked_revisions = session_data.get("selected_material_revisions")
+        if isinstance(locked_revisions, (list, tuple)) and locked_revisions:
+            output_names = material_output_names(selected_materials, backing_dir_name)
+            try:
+                current_materials = load_materials(
+                    output_names,
+                    **(
+                        {"materials_dir": session_data["project_materials_dir"]}
+                        if session_data.get("project_materials_dir")
+                        else {}
+                    ),
+                )
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Selected materials are no longer available or valid since preview: {exc}",
+                ) from exc
+            mismatch_error = verify_locked_material_revisions(locked_revisions, current_materials)
+            if mismatch_error is not None:
+                raise HTTPException(status_code=409, detail=mismatch_error)
+        params["material_backing_material_dir_name"] = backing_dir_name
         params["selected_materials"] = selected_materials
+        if locked_revisions is not None:
+            params["selected_material_revisions"] = locked_revisions
         params["material_layer_count"] = session_data.get("material_layer_count")
         params["material_layer_height_mm"] = session_data.get("material_layer_height_mm")
         # Plumb the opt-in exhaustive-cache grid_resolution from preview time
@@ -3298,7 +3342,7 @@ async def _generate_large_format_raster(
     total_height_mm: float,
     tile_width_mm: float,
     tile_height_mm: float,
-    request,
+    request: LargeFormatConvertGenerateRequest,
     session_data: dict,
     project_revision: bytes | None = None,
     sid: str,
@@ -3535,6 +3579,8 @@ async def _generate_large_format_raster(
     shared_params["reuse_preview_analysis"] = False
     if request.enable_cloisonne:
         # Keep a named floor on every tile, including flat palette enamel.
+        if not request.separate_backing:
+            shared_params["outline_through_backing"] = True
         shared_params["separate_backing"] = True
     if (
         (
@@ -3552,6 +3598,24 @@ async def _generate_large_format_raster(
     )
 
     try:
+        frame_source = None
+        if shared_params.get("enable_outline"):
+            cache = session_data.get("preview_cache") or {}
+            from .relief import tiled_frame_schedule
+            from core.print_layers import resolve_layer_height_mm
+
+            frame_schedule = tiled_frame_schedule(cache, request, hm_gray, resolve_layer_height_mm(shared_params))
+            frame_source = mask_solid_path or get_preview_cache_field_path(cache, "mask_solid")
+            if frame_source is None and full_img is not None:
+                from config import MIN_PRINTABLE_ALPHA
+
+                fd, frame_source = tempfile.mkstemp(suffix=".npy", dir=TEMP_DIR)
+                os.close(fd)
+                route_local_cleanup_paths.add(frame_source)
+                mask = cache.get("mask_solid")
+                if mask is None:
+                    mask = np.asarray(full_img.convert("RGBA").getchannel("A")) >= MIN_PRINTABLE_ALPHA
+                np.save(frame_source, mask)
         futures = []
         tile_labels: list[str] = []
         tile_ids: list[str] = []
@@ -3602,6 +3666,31 @@ async def _generate_large_format_raster(
                     route_local_cleanup_paths.add(tile_path)
 
                 tile_params = dict(shared_params, target_width_mm=cur_tile_w)
+                if shared_params.get("enable_outline"):
+                    bounds = (x0_mm / total_width_mm, y0_mm / total_height_mm,
+                              x1_mm / total_width_mm, y1_mm / total_height_mm)
+                    path = frame_source
+                    if path is None:
+                        from config import MIN_PRINTABLE_ALPHA
+
+                        margin = request.outline_width + 1
+                        a, b = max(0., x0_mm - margin), max(0., y0_mm - margin)
+                        u, v = min(total_width_mm, x1_mm + margin), min(total_height_mm, y1_mm + margin)
+                        halo = _rasterize_svg_fallback_tile(
+                            svg_path=svg_fallback_path, total_width_mm=total_width_mm,
+                            total_height_mm=total_height_mm, x0_mm=a, y0_mm=b, x1_mm=u, y1_mm=v,
+                            pixels_per_mm=request.svg_pixels_per_mm,
+                        )
+                        path = halo + ".npy"
+                        route_local_cleanup_paths.update((halo, path))
+                        with Image.open(halo) as im:
+                            np.save(path, np.asarray(im.getchannel("A")) >= MIN_PRINTABLE_ALPHA)
+                        bounds = ((x0_mm - a) / (u - a), (y0_mm - b) / (v - b),
+                                  (x1_mm - a) / (u - a), (y1_mm - b) / (v - b))
+                    tile_params["frame_crop"] = {
+                        "path": path, "bounds": bounds, "label": f"R{r+1}C{c+1}", "schedule": frame_schedule,
+                        "exterior": (c == 0, r == 0, c + 1 == cols, r + 1 == rows),
+                    }
                 if custom_wire_params:
                     tile_params.update(custom_wire_params, cloisonne_tiled_export=True, cloisonne_wire_map_box=(
                         x0_mm / total_width_mm, y0_mm / total_height_mm,
@@ -4582,10 +4671,16 @@ async def convert_batch(
     registry: FileRegistry = Depends(get_file_registry),
     pool: WorkerPoolManager = Depends(get_worker_pool),
     enable_coating: bool = Form(False, description="启用透明镀层"),
-    coating_height_mm: float = Form(0.08, ge=0.04, le=0.12, description="透明镀层厚度 (mm)"),
+    coating_height_mm: float = Form(
+        0.08,
+        ge=MIN_COATING_HEIGHT_MM,
+        le=MAX_COATING_HEIGHT_MM,
+        description="透明镀层厚度 (mm)",
+    ),
     coating_material: str | None = Form(None),
     backing_output: Literal["same_project", "separate_project"] = Form("same_project"),
     enable_outline: bool = Form(False, description="启用外边框"),
+    outline_through_backing: bool = Form(False),
     outline_width: float = Form(2.0, ge=0.5, le=10.0, allow_inf_nan=False, description="外边框宽度 (mm)"),
     enable_cloisonne: Annotated[bool, Form()] = False,
     cloisonne_wire_width_mm: Annotated[float, Form()] = 0.4,
@@ -4942,6 +5037,7 @@ async def convert_batch(
         cloisonne_options,
         face_orientation,
         independent,
+        enable_outline and separate_backing and outline_through_backing,
     )
     batch_size = max(1, int(pool.max_workers))
     workers_completed = False

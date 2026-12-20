@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEventHandler, type ReactNo
 import { createPortal } from "react-dom";
 import { motion } from "framer-motion";
 import { useDialogFocusTrap } from "../../hooks/useDialogFocusTrap";
+import { useTopModalEscape } from "../../hooks/useTopModalEscape";
 import { useI18n } from "../../i18n/context";
 import CloseButton from "./CloseButton";
 import { cx } from "./panelPrimitives";
@@ -59,16 +60,10 @@ export default function ResourceDialog({
     timer.current = setTimeout(() => latest.current.onClose(), 160);
   };
 
+  useTopModalEscape(true, close);
+
   useEffect(() => {
-    const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      event.preventDefault();
-      event.stopPropagation();
-      close();
-    };
-    document.addEventListener("keydown", escape);
     return () => {
-      document.removeEventListener("keydown", escape);
       if (timer.current !== null) clearTimeout(timer.current);
     };
   }, []);

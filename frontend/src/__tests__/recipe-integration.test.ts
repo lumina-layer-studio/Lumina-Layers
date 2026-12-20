@@ -391,7 +391,7 @@ describe("recipe integration", () => {
       expect(restored.lut_name).toBe("SixColorLUT");
       expect(restored.target_width_mm).toBe(200);
       expect(restored.enable_coating).toBe(true);
-      expect(restored.coating_height_mm).toBe(0.15);
+      expect(restored.coating_height_mm).toBe(0.16);
       expect(warnings).toHaveLength(0);
     });
   });

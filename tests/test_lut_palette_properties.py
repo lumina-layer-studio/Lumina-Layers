@@ -6,7 +6,7 @@ Uses Hypothesis to verify correctness properties across arbitrary inputs.
 Feature: lut-palette-integration
 """
 
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from config import LUTMetadata, PaletteEntry
@@ -770,6 +770,12 @@ def test_merge_infers_missing_palette(color_mode, explicit_palette):
     width1=st.floats(min_value=0.1, max_value=2.0, allow_nan=False, allow_infinity=False),
     width2=st.floats(min_value=0.1, max_value=2.0, allow_nan=False, allow_infinity=False),
 )
+# Independent random floats almost never collide, so the compatible and
+# single-field mismatch branches are pinned explicitly.
+@example(height1=0.08, height2=0.08, width1=0.42, width2=0.42)
+@example(height1=0.08, height2=0.08000001, width1=0.42, width2=0.42000004)
+@example(height1=0.08, height2=0.12, width1=0.42, width2=0.42)
+@example(height1=0.08, height2=0.08, width1=0.42, width2=0.5)
 @settings(max_examples=100)
 def test_print_param_validation(height1, height2, width1, width2):
     """Property 10: 当 layer_height_mm 或 line_width_mm 不一致时，

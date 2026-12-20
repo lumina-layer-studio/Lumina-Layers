@@ -405,7 +405,11 @@ def test_lut_details_detail_endpoint_sanitizes_bytes_in_raw_metadata(tmp_path: P
     lut_router_module._lut_details_service = None
     try:
         response = client.get("/api/lut/Bambulab - PLA - bytes_meta/details")
-        assert response.status_code == 200
+        assert response.status_code == 200, response.text
+        raw_metadata = response.json()["raw_metadata"]
+        # Bytes become a size summary; ordinary metadata passes through.
+        assert raw_metadata["custom_blob"] == "<3 bytes>"
+        assert raw_metadata["palette"] == {"White": {"material": "PLA Basic"}}
     finally:
         lut_router_module._lut_details_service = original_service
         lut_router_module.get_lut_details_service = original_factory
@@ -459,7 +463,15 @@ def test_lut_details_detail_endpoint_sanitizes_model_package_binary_metadata(tmp
     lut_router_module._lut_details_service = None
     try:
         response = client.get("/api/lut/Bambulab - PLA - package/details")
-        assert response.status_code == 200
+        assert response.status_code == 200, response.text
+        body = response.json()
+        # Binary mode tensors stay out of raw metadata but still define the modes.
+        assert body["raw_metadata"] == {
+            "scope": {"vendor": "Bambulab", "material_type": "PLA Basic"},
+            "channel_keys": [build_channel_key("White", "PLA Basic")],
+        }
+        assert [mode["mode_key"] for mode in body["supported_modes"]] == ["0.08x8"]
+        assert body["color_count"] == 1
     finally:
         lut_router_module._lut_details_service = original_service
         lut_router_module.get_lut_details_service = original_factory

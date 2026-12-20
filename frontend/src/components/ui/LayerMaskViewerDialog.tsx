@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 
 import { useI18n } from "../../i18n/context"
+import { useTopModalEscape } from "../../hooks/useTopModalEscape"
 import type { CanvasPreviewHoverSample } from "./canvasPreviewUtils"
 import CanvasPreviewSurface, { type CanvasPreviewSurfaceReadyPayload } from "./CanvasPreviewSurface"
 import PreviewHoverInspector from "./PreviewHoverInspector"
@@ -124,16 +125,13 @@ export default function LayerMaskViewerDialog({
     clearHoverDelayTimer()
   }, [clearHoverDelayTimer])
 
+  useTopModalEscape(open && activeIndex !== null, onClose)
+
   useEffect(() => {
     if (!open || activeIndex === null) {
       return
     }
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault()
-        onClose()
-        return
-      }
       if (event.key === "ArrowLeft" && activeIndex > 0) {
         event.preventDefault()
         onChangeIndex(activeIndex - 1)

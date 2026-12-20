@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from helpers_fs import symlink_or_skip
 
 from api.feedback_assembler import (
     SyncCollectionResult,
@@ -731,10 +732,7 @@ def test_shared_cloud_copy_survives_full_ticket_finalization(
             outside = tmp_path / "outside.json"
             outside.write_bytes(original)  # Matching bytes must not bypass containment.
             source.unlink()
-            try:
-                source.symlink_to(outside)
-            except OSError:
-                pytest.skip("File symlink creation is unavailable")
+            symlink_or_skip(source, outside)
         asyncio.run(finalize_ticket_async(ticket_dir, _MockFileRegistry({})))
         finalized = json.loads(ticket_json.read_text(encoding="utf-8"))
         attachment = finalized["attachments"]["lut"]
@@ -1366,10 +1364,7 @@ def test_shared_cloud_lut_lookup_preserves_attachment_containment(
     if escape:
         outside = tmp_path / "outside.json"
         outside.write_bytes(b"PRIVATE")
-        try:
-            source.symlink_to(outside)
-        except OSError:
-            pytest.skip("File symlink creation is unavailable")
+        symlink_or_skip(source, outside)
     else:
         source.write_bytes(b"SHARED_CLOUD")
     monkeypatch.setenv("LUMINA_CLOUD_LUT_DIR", str(cloud))

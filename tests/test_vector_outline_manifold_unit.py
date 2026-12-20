@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from shapely.geometry import MultiPolygon, Polygon, box
 
-import core.pipeline.vector_branch as vector_branch
+import core.vector_engine as vector_branch
 
 
 def _edge_incidence_counts(mesh) -> np.ndarray:
@@ -49,47 +49,17 @@ def _near_duplicate_boundary_polygon() -> Polygon:
     )
 
 
-def _outline_analysis() -> SimpleNamespace:
-    return SimpleNamespace(
-        matched_shapes=[{"geometry": box(-20.0, -20.0, -10.0, -10.0)}],
-        scale_factor=1.0,
-        bbox=(0.0, 0.0, 30.0, 30.0),
-        num_layers=1,
-    )
-
-
-def _outline_context() -> dict[str, object]:
-    return {
-        "spacer_thick": 1.0,
-        "structure_mode": "Single-sided",
-        "color_mode": "4-Color RYBW",
-        "enable_coating": False,
-    }
-
-
-def _patch_ring(monkeypatch: pytest.MonkeyPatch, ring) -> None:
-    from core.vector_structure import VectorStructurePlan
+def _build_outline(monkeypatch: pytest.MonkeyPatch, ring):
+    from core.outline_backing_policy import plan_frame_layers
     from shapely import set_precision
 
-    source = box(-20.0, -20.0, -10.0, -10.0)
-    monkeypatch.setattr(
-        vector_branch,
-        "resolve_structure_plan",
-        lambda _analysis, _width: VectorStructurePlan(
-            source, source.union(ring), set_precision(ring, 0.0001), 1.0,
-        ),
+    slabs = vector_branch._frame_slabs(
+        set_precision(ring, .0001), plan_frame_layers(13, [(0, 1)], through=True), "outline", .08,
     )
-
-
-def _build_outline(monkeypatch: pytest.MonkeyPatch, ring):
-    _patch_ring(monkeypatch, ring)
-    return vector_branch._generate_vector_outline_mesh(
-        analysis=_outline_analysis(),
-        outline_width_mm=1.0,
-        base_aux_color=[255, 255, 255, 255],
-        base_aux_material_name="White",
-        ctx=_outline_context(),
+    slots = vector_branch.VectorProcessor._materialize_vector_slabs(
+        {"Outline": {"slabs": slabs, "mat_id": 1}}, scale_factor=1.,
     )
+    return slots["Outline"]["meshes"][0]
 
 
 @pytest.mark.parametrize(
@@ -114,7 +84,6 @@ def test_vector_outline_uses_the_canonical_layered_builder(
     ring = box(0.0, 0.0, 10.0, 10.0).difference(
         box(2.0, 2.0, 8.0, 8.0)
     )
-    _patch_ring(monkeypatch, ring)
     real_builder = vector_branch.build_vector_layered_volume
     calls: list[str] = []
 
@@ -157,7 +126,6 @@ def test_vector_outline_never_hides_a_failed_geometry_build(
     ring = box(0.0, 0.0, 10.0, 10.0).difference(
         box(2.0, 2.0, 8.0, 8.0)
     )
-    _patch_ring(monkeypatch, ring)
     monkeypatch.setattr(
         vector_branch,
         "build_vector_layered_volume",

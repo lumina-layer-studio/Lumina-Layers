@@ -1,5 +1,4 @@
-import { useState, useEffect, useCallback, useRef, Suspense, Component, lazy } from "react";
-import type { ReactNode } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import apiClient from "./api/client";
 import { useApplicationMenuCommand, useApplicationMenuLanguage } from "./integrations/applicationMenu";
 import type { HealthResponse } from "./api/types";
@@ -17,17 +16,13 @@ import { useReproMode } from "./hooks/useReproMode";
 import { useWorkspaceMode } from "./hooks/useWorkspaceMode";
 import { useHeaderNavFit } from "./hooks/useHeaderNavFit";
 import { useDocumentThemeClass } from "./hooks/useDocumentThemeClass";
+import { useModalOpen } from "./hooks/useModalOpen";
 import { useOutsideInteraction } from "./hooks/useOutsideInteraction";
 import { useSharedSettingsPersistence } from "./hooks/useSharedSettingsPersistence";
 import { useConversionPreferences } from "./hooks/useConversionPreferences";
-import Scene3D from "./components/Scene3D";
-import ExtractorCanvas from "./components/ExtractorCanvas";
 import LoadingSpinner from "./components/LoadingSpinner";
-import AnnouncementDialog from "./components/ui/AnnouncementDialog";
-import NativeMaterialSelectionDialog from "./components/ui/NativeMaterialSelectionDialog";
 import { I18nProvider, useI18n } from "./i18n/context";
 import { IssueFeedbackDialog } from "./components/IssueFeedback";
-import { BugReportModal } from "./components/BugReportModal";
 import { ErrorTicketPrompt } from "./components/ErrorTicketPrompt";
 import { buildErrorTicketDescription } from "./utils/errorTicketDescription";
 import { useErrorTicketPromptCapture } from "./hooks/useErrorTicketPromptCapture";
@@ -40,6 +35,7 @@ import { ThemeToggle } from "./components/ThemeToggle";
 import { TutorialHost } from "./components/tutorial/TutorialHost";
 import StudioWorkspacePage from "./studio/StudioWorkspacePage";
 import StudioProjectToolbar from "./studio/ProjectToolbar";
+import { useTutorialStore } from "./stores/tutorialStore";
 import { useWidgetStore, WIDGET_REGISTRY, TAB_WIDGET_MAP, CONVERTER_SUB_TAB_WIDGET_MAP } from "./stores/widgetStore";
 import TabNavBar, { hasSubTabs } from "./components/widget/TabNavBar";
 import SubTabBar from "./components/widget/SubTabBar";
@@ -52,23 +48,34 @@ import {
   subTabsCenterShift,
 } from "./components/widget/headerNavLayout";
 import { useSettingsStore } from "./stores/settingsStore";
-import CalibrationPanel from "./components/CalibrationPanel";
-import ExtractorPanel from "./components/ExtractorPanel";
-import ColorcheckerConfirmDialogExtractor from "./components/ColorcheckerConfirmDialog";
-import GradientCardGeneratePanel from "./components/GradientCardGeneratePanel";
-import GradientCardExtractPanel from "./components/GradientCardExtractPanel";
-import ResourceCatalogPanel from "./components/ResourceCatalogPanel";
-import MaterialLibraryPanel from "./components/MaterialLibraryPanel";
-import MaterialRecipeQueryPanel from "./components/MaterialRecipeQueryPanel";
-import MaterialGamutPanel from "./components/materialWorkbench/MaterialGamutPanel";
-import MaterialCachePanel from "./components/materialWorkbench/MaterialCachePanel";
-import LutLibraryPanel from "./components/LutLibraryPanel";
-import LutComparePanel from "./components/LutComparePanel";
-import LutManagerPanel from "./components/LutManagerPanel";
-import FiveColorQueryPanel from "./components/FiveColorQueryPanel";
-import SettingsPanel from "./components/SettingsPanel";
-import VectorizerPanel from "./components/VectorizerPanel";
-import WorkshopPanel from "./workshop/WorkshopPanel";
+import { LazyDomainBoundary, OverlayErrorShell } from "./components/LazyDomainBoundary";
+import {
+  LazyAboutDialog,
+  LazyAnnouncementDialog,
+  LazyBugReportModal,
+  LazyCalibrationPanel,
+  LazyColorcheckerConfirmDialogExtractor,
+  LazyExtractorCanvas,
+  LazyExtractorPanel,
+  LazyFiveColorQueryPanel,
+  LazyGradientCardExtractPanel,
+  LazyGradientCardGeneratePanel,
+  LazyLutComparePanel,
+  LazyLutDetailsPanel,
+  LazyLutLibraryPanel,
+  LazyLutManagerPanel,
+  LazyMaterialCachePanel,
+  LazyMaterialGamutPanel,
+  LazyMaterialLibraryPanel,
+  LazyMaterialRecipeQueryPanel,
+  LazyNativeMaterialSelectionDialog,
+  LazyResourceCatalogPanel,
+  LazyScene3D,
+  LazySettingsPanel,
+  LazyVectorizerPanel,
+  LazyWorkshopPanel,
+  TAB_DOMAIN_MAP,
+} from "./components/lazyDomains";
 import { useWorkshopProjectRuntime } from "./project/workshopRuntime";
 import { useSingleStageStore } from "./stores/singleStageStore";
 import { useExtractorStore } from "./stores/extractorStore";
@@ -83,39 +90,7 @@ import {
   HEADER_MENU_PANEL_CLASS,
 } from "./components/ui/headerControls";
 
-import LutDetailsPanel from "./components/LutDetailsPanel";
-
 const HEALTH_RECHECK_MS = 5_000;
-const AboutDialog = lazy(() => import("./credits/AboutDialog"));
-
-/* ---------- Error Boundary ---------- */
-
-interface ErrorBoundaryProps {
-  children: ReactNode;
-  fallback: ReactNode;
-}
-
-interface ErrorBoundaryState {
-  hasError: boolean;
-}
-
-class SceneErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
-  constructor(props: ErrorBoundaryProps) {
-    super(props);
-    this.state = { hasError: false };
-  }
-
-  static getDerivedStateFromError(): ErrorBoundaryState {
-    return { hasError: true };
-  }
-
-  render() {
-    if (this.state.hasError) {
-      return this.props.fallback;
-    }
-    return this.props.children;
-  }
-}
 
 /* ---------- Widget Toggle Buttons ---------- */
 
@@ -307,7 +282,6 @@ function AppContent({ connected, feedbackUploadEnabled }: {
     ? "px-3 sm:px-4"
     : "px-3 sm:px-4 lg:px-6";
 
-  const [announcementReady, setAnnouncementReady] = useState(false);
   const workshopMounted = useWorkshopProjectRuntime((state) => state.mounted);
   const [bugReportOpen, setBugReportOpen] = useState(false);
   const [infoPage, setInfoPage] = useState<"about" | "credits" | null>(null);
@@ -366,6 +340,46 @@ function AppContent({ connected, feedbackUploadEnabled }: {
     // Ignore completion from an earlier entry interrupted by another click.
     setDeferredConverterEntry((current) => current === deferredConverterEntry ? null : current);
   }, [deferredConverterEntry]);
+  const extractorColorcheckerOpen = useExtractorStore(
+    (s) =>
+      s.colorchecker_enabled &&
+      s.imageFile !== null &&
+      (s.colorchecker_phase === "calibrating" || s.colorchecker_phase === "confirming"),
+  );
+  const closeExtractorColorcheckerDialog = useExtractorStore(
+    (s) => s.closeColorcheckerDialog,
+  );
+  const nativeMaterialSelectionOpen = useConverterStore(
+    (s) => s.nativeMaterialSelection !== null,
+  );
+  const cancelNativeMaterialSelection = useConverterStore(
+    (s) => s.cancelNativeMaterialSelection,
+  );
+  const tutorialActive = useTutorialStore((s) => s.phase !== "idle");
+  const mandatoryWelcomeActive = useTutorialStore(
+    (s) => s.phase === "welcome" && s.trigger === "auto",
+  );
+  const backgroundInert = infoOpen || mandatoryWelcomeActive;
+  const otherModalOpen = useModalOpen(true, {
+    excludeSelector: '[data-startup-announcement="true"]',
+  });
+  const activeModalBlocksStartup =
+    infoOpen ||
+    bugReportOpen ||
+    tutorialActive ||
+    extractorColorcheckerOpen ||
+    nativeMaterialSelectionOpen ||
+    otherModalOpen;
+  const announcementPending = announcement.status === "checking" || announcement.status === "error";
+  const announcementOpen =
+    !activeModalBlocksStartup &&
+    !reproMode.enabled &&
+    announcement.status === "ready" &&
+    announcement.visible;
+  const announcementLoadErrorOpen =
+    !activeModalBlocksStartup &&
+    !reproMode.enabled &&
+    announcement.status === "error";
   const extractorColorcheckerFullIds = useExtractorStore(
     useShallow((s) => [
       s.colorchecker_phase === "done" ? s.calibratedFullFileId : null,
@@ -439,11 +453,6 @@ function AppContent({ connected, feedbackUploadEnabled }: {
     });
   }, [activeTab, activeConverterSubTab, workspace.mode]);
 
-  useEffect(() => {
-    const timer = window.setTimeout(() => setAnnouncementReady(true), 600);
-    return () => window.clearTimeout(timer);
-  }, []);
-
   const subTabNavigation = hasSubTabs(activeTab) && (
     <AlignedNavStrip
       alignment={headerNavAlignment}
@@ -457,8 +466,8 @@ function AppContent({ connected, feedbackUploadEnabled }: {
     <div className="flex h-screen flex-col overflow-hidden bg-slate-200 text-slate-900 dark:bg-slate-950 dark:text-white">
       <header
         ref={headerRef}
-        inert={infoOpen}
-        aria-hidden={infoOpen || undefined}
+        inert={backgroundInert}
+        aria-hidden={backgroundInert || undefined}
         style={electronAPI?.platform === "darwin" ? {
           paddingLeft: "calc(env(titlebar-area-x, 80px) + 12px)",
         } : electronAPI?.platform === "win32" ? {
@@ -535,7 +544,7 @@ function AppContent({ connected, feedbackUploadEnabled }: {
           </AlignedNavStrip>
         </div>
       </header>
-      {!reproMode.enabled && <div inert={infoOpen} aria-hidden={infoOpen || undefined} className="shrink-0">
+      {!reproMode.enabled && <div inert={backgroundInert} aria-hidden={backgroundInert || undefined} className="shrink-0">
         <ProjectWorkspace className={headerPaddingXClass} style={
           headerNavAlignment === "left"
             ? { paddingLeft: headerNavFit.primaryTabsInsetPx }
@@ -543,7 +552,7 @@ function AppContent({ connected, feedbackUploadEnabled }: {
         }>{activeTab === "converter" ? <StudioProjectToolbar inline /> : subTabNavigation}</ProjectWorkspace>
       </div>}
 
-      <main inert={infoOpen || projectOpening} aria-hidden={infoOpen || undefined} aria-busy={projectOpening || undefined}
+      <main inert={backgroundInert || projectOpening} aria-hidden={backgroundInert || undefined} aria-busy={projectOpening || undefined}
         style={{ visibility: infoOpen ? "hidden" : undefined }}
         className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-slate-50 dark:bg-slate-950">
         {reproMode.enabled && hasSubTabs(activeTab) && (
@@ -565,68 +574,128 @@ function AppContent({ connected, feedbackUploadEnabled }: {
         {activeTab === 'converter' && (
           <div className="h-full min-h-0">
             <StudioWorkspacePage hideToolbar={!reproMode.enabled}>
-              <SceneErrorBoundary
-                fallback={
-                  <div className="absolute inset-0 flex items-center justify-center bg-slate-50 dark:bg-slate-950">
-                    <p className="text-red-400 text-sm">{t("app_3d_scene_error")}</p>
-                  </div>
-                }
+              <LazyDomainBoundary
+                domain="converter3d"
+                resetKey={activeTab}
+                variant="canvas3d"
+                errorLabel={t("lazy_domain_3d_load_failed")}
+                renderErrorLabel={t("app_3d_scene_error")}
+                fallback={<LoadingSpinner />}
               >
-                <Suspense fallback={<LoadingSpinner />}>
-                  <Scene3D deferInitialization={deferredConverterEntry !== null} suspended={infoOpen} />
-                </Suspense>
-              </SceneErrorBoundary>
+                <LazyScene3D deferInitialization={deferredConverterEntry !== null} suspended={infoOpen} />
+              </LazyDomainBoundary>
             </StudioWorkspacePage>
           </div>
         )}
 
-        {activeTab === 'calibration' && <CalibrationPanel />}
-        {activeTab === 'gradient-card-generate' && <GradientCardGeneratePanel />}
-        {activeTab === 'gradient-card-extract' && <GradientCardExtractPanel />}
-        {activeTab === 'material-library' && <MaterialLibraryPanel />}
-        {activeTab === 'material-cloud-sync' && <ResourceCatalogPanel kind="materials" hideSourceBar={!reproMode.enabled} />}
-        {activeTab === 'material-recipe' && <MaterialRecipeQueryPanel />}
-        {activeTab === 'material-gamut' && <MaterialGamutPanel />}
-        {activeTab === 'material-cache' && <MaterialCachePanel />}
+        {activeTab !== 'converter' && activeTab !== 'workshop' && (
+          <LazyDomainBoundary domain={TAB_DOMAIN_MAP[activeTab]} resetKey={activeTab} variant="panel">
+            {activeTab === 'calibration' && <LazyCalibrationPanel />}
+            {activeTab === 'gradient-card-generate' && <LazyGradientCardGeneratePanel />}
+            {activeTab === 'gradient-card-extract' && <LazyGradientCardExtractPanel />}
+            {activeTab === 'material-library' && <LazyMaterialLibraryPanel />}
+            {activeTab === 'material-cloud-sync' && <LazyResourceCatalogPanel kind="materials" hideSourceBar={!reproMode.enabled} />}
+            {activeTab === 'material-recipe' && <LazyMaterialRecipeQueryPanel />}
+            {activeTab === 'material-gamut' && <LazyMaterialGamutPanel />}
+            {activeTab === 'material-cache' && <LazyMaterialCachePanel />}
 
-        {activeTab === 'extractor' && (
-          <div className="flex h-full min-h-0 flex-col xl:flex-row">
-            <ExtractorPanel />
-            <div className="relative min-h-[min(54vh,40rem)] flex-1 overflow-hidden border-t border-slate-200/70 dark:border-slate-800/80 xl:min-h-0 xl:border-l xl:border-t-0">
-              <ExtractorCanvas />
-            </div>
+            {activeTab === 'extractor' && (
+              <div className="flex h-full min-h-0 flex-col xl:flex-row">
+                <LazyExtractorPanel />
+                <div className="relative min-h-[min(54vh,40rem)] flex-1 overflow-hidden border-t border-slate-200/70 dark:border-slate-800/80 xl:min-h-0 xl:border-l xl:border-t-0">
+                  <LazyExtractorCanvas />
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'lut-library' && <LazyLutLibraryPanel />}
+            {activeTab === 'lut-manager' && <LazyLutManagerPanel />}
+            {activeTab === 'lut-cloud-sync' && <LazyResourceCatalogPanel kind="luts" hideSourceBar={!reproMode.enabled} />}
+            {activeTab === 'lut-details' && <LazyLutDetailsPanel />}
+            {activeTab === 'lut-compare' && <LazyLutComparePanel />}
+            {activeTab === 'five-color' && (
+              <div className="flex h-full min-h-0">
+                <LazyFiveColorQueryPanel />
+              </div>
+            )}
+            {activeTab === 'vectorizer' && <LazyVectorizerPanel />}
+            {activeTab === 'settings' && <LazySettingsPanel />}
+          </LazyDomainBoundary>
+        )}
+        {(workshopMounted || activeTab === "workshop") && (
+          <div className={activeTab === "workshop" ? "h-full min-h-0" : "hidden"}>
+            <LazyDomainBoundary
+              domain="workshop"
+              active={activeTab === "workshop"}
+              resetKey="workshop"
+              variant="panel"
+            >
+              <LazyWorkshopPanel />
+            </LazyDomainBoundary>
           </div>
         )}
-
-        {activeTab === 'lut-library' && <LutLibraryPanel />}
-        {activeTab === 'lut-manager' && <LutManagerPanel />}
-        {activeTab === 'lut-cloud-sync' && <ResourceCatalogPanel kind="luts" hideSourceBar={!reproMode.enabled} />}
-        {activeTab === 'lut-details' && <LutDetailsPanel />}
-        {activeTab === 'lut-compare' && <LutComparePanel />}
-        {activeTab === 'five-color' && (
-          <div className="flex h-full min-h-0">
-            <FiveColorQueryPanel />
-          </div>
-        )}
-        {activeTab === 'vectorizer' && <VectorizerPanel />}
-        {(workshopMounted || activeTab === "workshop") && <div className={activeTab === "workshop" ? "h-full min-h-0" : "hidden"}><WorkshopPanel /></div>}
-        {activeTab === 'settings' && <SettingsPanel />}
         </div>
       </main>
-      {infoPage && <Suspense fallback={<LoadingSpinner />}><AboutDialog page={infoPage} onNavigate={setInfoPage} onClose={closeAbout} /></Suspense>}
-      <AnnouncementDialog
-        open={!infoOpen && announcementReady && announcement.visible}
-        entries={announcement.entries}
-        entry={announcement.entry}
-        onClose={announcement.close}
-        onDismissVersion={announcement.dismissThisVersion}
-      />
-      {feedbackUploadEnabled ? (
-        <BugReportModal
-          open={bugReportOpen}
-          onClose={closeBugReport}
-          presetDescription={bugReportPreset}
+      {infoPage && (
+        <LazyDomainBoundary
+          domain="aboutDialog"
+          resetKey={infoPage}
+          variant="overlay"
+          onDismiss={closeAbout}
+          dismissLabel={t("common_close")}
+          fallback={<LoadingSpinner />}
+        >
+          <LazyAboutDialog page={infoPage} onNavigate={setInfoPage} onClose={closeAbout} />
+        </LazyDomainBoundary>
+      )}
+      {announcementLoadErrorOpen && (
+        <OverlayErrorShell
+          errorLabel={t("resource_feedback_load_failed")}
+          staleHintLabel={t("lazy_domain_stale_hint")}
+          retryLabel={t("resources_retry")}
+          reloadLabel={t("lazy_domain_reload_app")}
+          dismissLabel={t("common_close")}
+          modalOwner="startup-announcement"
+          showReload
+          onRetry={announcement.retry}
+          onReload={() => window.location.reload()}
+          onDismiss={announcement.close}
         />
+      )}
+      {announcementOpen && (
+        <LazyDomainBoundary
+          domain="announcementDialog"
+          resetKey="announcement"
+          variant="overlay"
+          modalOwner="startup-announcement"
+          onDismiss={announcement.close}
+          dismissLabel={t("common_close")}
+        >
+          <LazyAnnouncementDialog
+            open={announcementOpen}
+            entries={announcement.entries}
+            entry={announcement.entry}
+            onClose={announcement.close}
+            onDismissVersion={announcement.dismissThisVersion}
+          />
+        </LazyDomainBoundary>
+      )}
+      {feedbackUploadEnabled ? (
+        bugReportOpen && (
+          <LazyDomainBoundary
+            domain="settingsTools"
+            resetKey="bug-report"
+            variant="overlay"
+            onDismiss={closeBugReport}
+            dismissLabel={t("common_close")}
+          >
+            <LazyBugReportModal
+              open={bugReportOpen}
+              onClose={closeBugReport}
+              presetDescription={bugReportPreset}
+            />
+          </LazyDomainBoundary>
+        )
       ) : bugReportOpen && <IssueFeedbackDialog onClose={closeBugReport} />}
       {/* Ask whether to file a ticket after an unexpected error; hidden while
           the report form is open and during bug-report reproduction runs. */}
@@ -644,7 +713,7 @@ function AppContent({ connected, feedbackUploadEnabled }: {
       {/* Beginner tutorial: offered once after the release announcement is
           gone, and never during bug-report reproduction sessions. */}
       <TutorialHost
-        canAutoOffer={!infoOpen && announcementReady && !announcement.visible && !reproMode.enabled}
+        canAutoOffer={!activeModalBlocksStartup && !reproMode.enabled && !announcementPending && !announcement.visible}
       />
       {/* Extractor ColorChecker calibration popup. Mounted at the app root so
           it appears regardless of whether the extractor is opened as the
@@ -653,8 +722,28 @@ function AppContent({ connected, feedbackUploadEnabled }: {
       {/* 提取器 ColorChecker 校色弹窗：挂载在应用根部，无论提取器是以整页标签
           还是可停靠 widget 形式打开都能弹出；其显隐由提取器 store 的
           colorchecker 阶段自行控制。 */}
-      <ColorcheckerConfirmDialogExtractor />
-      <NativeMaterialSelectionDialog />
+      {extractorColorcheckerOpen && (
+        <LazyDomainBoundary
+          domain="calibration"
+          resetKey="extractor-colorchecker"
+          variant="overlay"
+          onDismiss={closeExtractorColorcheckerDialog}
+          dismissLabel={t("common_cancel")}
+        >
+          <LazyColorcheckerConfirmDialogExtractor />
+        </LazyDomainBoundary>
+      )}
+      {nativeMaterialSelectionOpen && (
+        <LazyDomainBoundary
+          domain="settingsTools"
+          resetKey="native-material-selection"
+          variant="overlay"
+          onDismiss={cancelNativeMaterialSelection}
+          dismissLabel={t("common_cancel")}
+        >
+          <LazyNativeMaterialSelectionDialog />
+        </LazyDomainBoundary>
+      )}
     </div>
   );
 }

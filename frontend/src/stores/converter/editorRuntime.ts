@@ -36,6 +36,8 @@ const sourceFields: Record<keyof ConverterSourceRuntimeState, true> = {
   modelSurfaceSelectionId: true,
   modelSurfaceFootprint: true,
   modelSurfaceCandidates: true,
+  modelSurfaceAngleToleranceDeg: true,
+  modelSurfacePlaneToleranceMm: true,
   selectedLutInfo: true,
   heightmapThumbnailUrl: true,
   heightmapUploadSessionId: true,

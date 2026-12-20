@@ -18,6 +18,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from core.resource_paths import resource_path
+
 import msgpack
 import numpy as np
 
@@ -56,7 +58,7 @@ _lut_preset_cache_value: dict[str, str] | None = None
 _INT32_MIN = -(2**31)
 _INT32_MAX = 2**31 - 1
 _RECONSTRUCTABLE_LUT_COUNTS = frozenset({32, 1024, 1296, 2468, 2738})
-_LEGACY_LUT_MIGRATION_PATH = Path(__file__).resolve().parent.parent / "assets/legacy-lut-migration.json"
+_LEGACY_LUT_MIGRATION_PATH = resource_path("assets/legacy-lut-migration.json")
 
 
 def _looks_like_missing_keyed_stacks(stacks: object, color_count: int) -> bool:
@@ -182,7 +184,7 @@ class _NativeBrandIndexItem:
 class LUTManager:
     """LUT preset manager"""
     
-    _BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    _BASE_DIR = str(resource_path("."))
     LUT_PRESET_DIR = os.path.join(_BASE_DIR, "lut-preset")
 
     @classmethod

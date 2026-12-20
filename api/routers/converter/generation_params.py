@@ -77,6 +77,7 @@ def build_common_generation_params(request: ConvertGenerateRequest) -> dict:
         "enable_cleanup": request.enable_cleanup,
         "enable_outline": request.enable_outline,
         "outline_width": request.outline_width,
+        "outline_through_backing": request.enable_outline and request.separate_backing and request.outline_through_backing,
         **build_cloisonne_options(request),
         "enable_coating": request.enable_coating,
         "coating_height_mm": request.coating_height_mm,
@@ -93,6 +94,7 @@ def build_common_generation_params(request: ConvertGenerateRequest) -> dict:
         "native_filament_profiles": dict(request.native_filament_profiles),
         "enable_base_layer_height_modifier": request.enable_base_layer_height_modifier,
         "enable_wipe_tower_auto_placement": request.enable_wipe_tower_auto_placement,
+        "workshop_form_plan": request.workshop_form_plan,
     }
 
 

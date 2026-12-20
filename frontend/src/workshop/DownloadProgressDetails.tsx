@@ -11,7 +11,16 @@ export function DownloadProgressDetails({
   const total = fileOnly ? download.file_total_bytes : download.total_bytes;
   const received = fileOnly ? download.file_received_bytes ?? 0 : download.received_bytes;
   const remaining = download.eta_seconds;
-  const etaKey = fileOnly ? "workshop.backend.downloadFileEta" : "workshop.backend.downloadEta";
+  const etaKey =
+    remaining == null
+      ? null
+      : fileOnly
+        ? remaining < 60
+          ? "workshop.backend.downloadFileEtaSeconds"
+          : "workshop.backend.downloadFileEtaMinutes"
+        : remaining < 60
+          ? "workshop.backend.downloadEtaSeconds"
+          : "workshop.backend.downloadEtaMinutes";
   const source = uploading ? t("workshop.manager.archive.localFile") : downloadSourceName(download.source, t);
   const bytesKey = uploading
     ? "workshop.manager.archive.uploadedBytes"
@@ -41,8 +50,8 @@ export function DownloadProgressDetails({
         {download.bytes_per_second ? (
           <span>{t("workshop.backend.downloadSpeed").replace("{speed}", formatBytes(download.bytes_per_second))}</span>
         ) : null}
-        {remaining != null ? (
-          <span>{t(etaKey + (remaining < 60 ? "Seconds" : "Minutes"))
+        {remaining != null && etaKey ? (
+          <span>{t(etaKey)
             .replace("{count}", String(remaining < 60 ? remaining : Math.ceil(remaining / 60)))}</span>
         ) : null}
       </p>

@@ -1,3 +1,5 @@
+import { backingThicknessMm } from "../utils/printLayers";
+import { displayFrameBands, type OutlineFrame } from "../stores/converter/useOutlineFrame";
 import { StrictMode, createElement } from "react";
 import { act, render } from "@testing-library/react";
 import { afterEach, describe, it, expect, vi } from "vitest";
@@ -14,6 +16,8 @@ import {
   createRingMask,
   greedyRectMerge,
   extrudeRectangles,
+  extrudeRectanglesZIntervals,
+  resolveOutlinePreviewZPlan,
   extractBoundaryContour,
   offsetContour,
   createOutlineRingGeometry,
@@ -766,6 +770,88 @@ describe("OutlineFrame3D — Unit Tests", () => {
       expect(outlineGeo!.getAttribute("position").count).toBeGreaterThan(0);
     });
   });
+
+  // ---- Issue #420: separateBacking Z-interval isolation ----
+
+  describe("resolveOutlinePreviewZPlan and extrudeRectanglesZIntervals (Issue #420)", () => {
+    it("preserves full-height outline [0, modelMaxZ] when separateBacking is false", () => {
+      const plan = resolveOutlinePreviewZPlan({
+        modelMaxZ: 1.6,
+        spacerThick: 1.2,
+        separateBacking: false,
+        isDoubleSided: false,
+      });
+      expect(plan.backingInterval).toBeNull();
+      expect(plan.outlineIntervals).toEqual([{ zMin: 0, zMax: 1.6 }]);
+    });
+
+    it("spans [-colorHeight, modelMaxZ] for double-sided when separateBacking is false", () => {
+      const plan = resolveOutlinePreviewZPlan({
+        modelMaxZ: 2.0,
+        spacerThick: 1.2,
+        separateBacking: false,
+        isDoubleSided: true,
+      });
+      expect(plan.backingInterval).toBeNull();
+      expect(plan.outlineIntervals.length).toBe(1);
+      expect(plan.outlineIntervals[0].zMin).toBeCloseTo(-0.4, 6);
+      expect(plan.outlineIntervals[0].zMax).toBeCloseTo(1.6, 6);
+    });
+
+    it("isolates single-sided separateBacking into backing [0, spacerThick] and outline [spacerThick, modelMaxZ]", () => {
+      const plan = resolveOutlinePreviewZPlan({
+        modelMaxZ: 1.6,
+        spacerThick: 1.2,
+        separateBacking: true,
+        isDoubleSided: false,
+      });
+      expect(plan.backingInterval).toEqual({ zMin: 0, zMax: 1.2 });
+      expect(plan.outlineIntervals.length).toBe(1);
+      expect(plan.outlineIntervals[0].zMin).toBeCloseTo(1.2, 6);
+      expect(plan.outlineIntervals[0].zMax).toBeCloseTo(1.6, 6);
+
+      const rects: [number, number, number, number][] = [[0, 0, 2, 2]];
+      const supportGeo = extrudeRectanglesZIntervals(rects, 0, 0, 1, [plan.backingInterval!], 0);
+      const outlineGeo = extrudeRectanglesZIntervals(rects, 0, 0, 1, plan.outlineIntervals, 0);
+      expect(supportGeo).not.toBeNull();
+      expect(outlineGeo).not.toBeNull();
+      supportGeo!.computeBoundingBox();
+      outlineGeo!.computeBoundingBox();
+      expect(supportGeo!.boundingBox!.min.z).toBeCloseTo(0, 6);
+      expect(supportGeo!.boundingBox!.max.z).toBeCloseTo(1.2, 6);
+      expect(outlineGeo!.boundingBox!.min.z).toBeCloseTo(1.2, 6);
+      expect(outlineGeo!.boundingBox!.max.z).toBeCloseTo(1.6, 6);
+      supportGeo!.dispose();
+      outlineGeo!.dispose();
+    });
+
+    it("splits double-sided separateBacking outline into [-colorHeight, 0] and [spacerThick, modelMaxZ]", () => {
+      const plan = resolveOutlinePreviewZPlan({
+        modelMaxZ: 2.0,
+        spacerThick: 1.2,
+        separateBacking: true,
+        isDoubleSided: true,
+      });
+      expect(plan.backingInterval).toEqual({ zMin: 0, zMax: 1.2 });
+      expect(plan.outlineIntervals.length).toBe(2);
+      expect(plan.outlineIntervals[0].zMin).toBeCloseTo(-0.4, 6);
+      expect(plan.outlineIntervals[0].zMax).toBeCloseTo(0, 6);
+      expect(plan.outlineIntervals[1].zMin).toBeCloseTo(1.2, 6);
+      expect(plan.outlineIntervals[1].zMax).toBeCloseTo(1.6, 6);
+
+      const rects: [number, number, number, number][] = [[0, 0, 2, 1]];
+      const outlineGeo = extrudeRectanglesZIntervals(rects, 0, 0, 1, plan.outlineIntervals, 0);
+      expect(outlineGeo).not.toBeNull();
+      // 2 intervals * 8 vertices per rect = 16 vertices, with zero vertices strictly inside (0, 1.2)
+      const pos = outlineGeo!.getAttribute("position");
+      expect(pos.count).toBe(16);
+      for (let i = 0; i < pos.count; i++) {
+        const z = pos.getZ(i);
+        expect(z <= 1e-6 || z >= 1.2 - 1e-6).toBe(true);
+      }
+      outlineGeo!.dispose();
+    });
+  });
 });
 
 // ========== i18n Translation Tests ==========
@@ -786,4 +872,48 @@ describe("i18n translations", () => {
   it('conv_outline_width.zh === "外轮廓厚度(mm)"', () => {
     expect(translations["conv_outline_width"].zh).toBe("外轮廓厚度(mm)");
   });
+});
+
+it("reuses a session ring when switching between split and through walls", () => {
+  const frame = {
+    session_id: "frame", editor_content_revision: 1,
+    positions: [0, 0, 0, 0, 1, 0, 1, 0, 1], indices: [0, 1, 2],
+    face: "double", total: 25, pitch: 0.08, color_layers: 5,
+    bands: [
+      { start: 0, stop: 5, owner: "outline" },
+      { start: 5, stop: 20, owner: "backing" },
+      { start: 20, stop: 25, owner: "outline" },
+    ],
+  } satisfies OutlineFrame;
+  const props = { frame, enabled: true, outlineWidth: 1, backingPlateMesh: null,
+    modelMaxZ: 2, separateBacking: true, isDoubleSided: true };
+  const build = vi.spyOn(THREE.BufferGeometry.prototype, "computeVertexNormals");
+  const view = render(createElement(OutlineFrame3D, props));
+  expect(view.container.querySelectorAll("mesh")).toHaveLength(3);
+  expect(displayFrameBands(frame, false).map(b => [b.zMin, b.zMax])).toEqual([[-0.4, 0], [0, 1.2], [1.2, 1.6]]);
+  view.rerender(createElement(OutlineFrame3D, { ...props, through: true }));
+  expect(view.container.querySelectorAll("mesh")).toHaveLength(1);
+  expect(displayFrameBands(frame, true)).toEqual([{ owner: "outline", zMin: -0.4, zMax: 1.6 }]);
+  view.rerender(createElement(OutlineFrame3D, props));
+  expect(view.container.querySelectorAll("mesh")).toHaveLength(3);
+  expect(build).toHaveBeenCalledTimes(1);
+  view.unmount();
+  build.mockRestore();
+});
+
+it("aligns double-sided model and frame on the active 0.10 mm layer grid", () => {
+  const backing = backingThicknessMm(0.96, 0.1);
+  expect(backing).toBe(1);
+  const fallback = resolveOutlinePreviewZPlan({
+    modelMaxZ: backing + 1, spacerThick: backing, separateBacking: true, isDoubleSided: true,
+  });
+  const frame = displayFrameBands({
+    session_id: "material", editor_content_revision: 1, positions: [], indices: [],
+    face: "double", pitch: 0.1, color_layers: 5, total: 20,
+    bands: [{ start: 0, stop: 5, owner: "outline" }, { start: 5, stop: 15, owner: "backing" },
+            { start: 15, stop: 20, owner: "outline" }],
+  }, false);
+  expect(frame.map(b => [b.zMin, b.zMax])).toEqual([[-0.5, 0], [0, 1], [1, 1.5]]);
+  expect(fallback.backingInterval).toEqual({ zMin: 0, zMax: 1 });
+  expect(fallback.outlineIntervals).toEqual([{ zMin: -0.5, zMax: 0 }, { zMin: 1, zMax: 1.5 }]);
 });

@@ -143,7 +143,7 @@ def test_layer_cap_cell_reduction_agrees_with_full_prefix_measurements(
         [40, 40, 255], [178, 30, 20], [128, 180, 220], [255, 255, 255],
     ], dtype=np.uint8)
     counts = np.asarray([8, 5, 9, 7, 5, 6, 8, 7], dtype=np.int16)
-    monkeypatch.setattr(gamut, "_COVERAGE_BLOCK_ROWS", 3, raising=False)
+    monkeypatch.setattr(gamut, "_COVERAGE_BLOCK_ROWS", 3)
     actual = gamut._measure_layer_cap_coverage(gamut.rgb_to_lab(colors), counts, 5, 10)
     assert [item.coverage for item in actual] == [
         gamut.measure_srgb_coverage(colors[counts <= cap]) for cap in range(5, 11)

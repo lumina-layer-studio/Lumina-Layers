@@ -7,6 +7,7 @@ import ReactCropper from "react-cropper";
 import type { ReactCropperElement } from "react-cropper";
 import { ArrowUturnLeftIcon, ArrowUturnRightIcon } from "@heroicons/react/24/outline";
 import { useI18n } from "../../i18n/context";
+import { useTopModalEscape } from "../../hooks/useTopModalEscape";
 import type { ImageRotationDegrees } from "../../utils/imageRotation";
 import Button from "./Button";
 import { compactFieldClass, cx } from "./panelPrimitives";
@@ -103,14 +104,10 @@ function CropModalContent({
     };
   }, []);
 
+  useTopModalEscape(true, onClose);
+
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-        return;
-      }
-
       // Focus trap: Tab / Shift+Tab
       if (e.key === "Tab" && modalRef.current) {
         const focusable = modalRef.current.querySelectorAll<HTMLElement>(

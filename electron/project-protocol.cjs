@@ -20,11 +20,39 @@ const TERMINAL_PROJECT_OPEN_STATES = new Set([
   "failed",
 ]);
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const RUNTIME_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+function validateUuid(value, fieldName = "id") {
+  if (typeof value !== "string" || !UUID_RE.test(value)) {
+    throw new Error(`Invalid ${fieldName}`);
+  }
+  return value.toLowerCase();
+}
+
+function validateRuntimeKey(value) {
+  if (typeof value !== "string" || !value || value.includes("..") || !RUNTIME_KEY_RE.test(value)) {
+    return null;
+  }
+  return value;
+}
+
+function isManagedRuntimeEnv(env = process.env) {
+  return (
+    typeof env.LUMINA_MANAGED_USER_DATA === "string" &&
+    path.isAbsolute(env.LUMINA_MANAGED_USER_DATA) &&
+    validateRuntimeKey(env.LUMINA_MANAGED_RUNTIME_KEY) !== null
+  );
+}
+
 function validateRequestId(value) {
   if (typeof value !== "string" || value.length === 0 || value.length > 128) {
     throw new Error("Invalid project request id");
   }
-  if (!/^[A-Za-z0-9._:-]+$/.test(value)) {
+  if (value.includes("/") || value.includes("\\") || value.includes("..") || value.includes("\0")) {
+    throw new Error("Invalid project request id");
+  }
+  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value)) {
     throw new Error("Invalid project request id");
   }
   return value;
@@ -191,7 +219,12 @@ module.exports = {
   MAX_PROJECT_BYTES,
   PROJECT_OPEN_STATES,
   ProjectOpenBroker,
+  RUNTIME_KEY_RE,
   TERMINAL_PROJECT_OPEN_STATES,
+  UUID_RE,
+  isManagedRuntimeEnv,
   validateProjectPath,
   validateRequestId,
+  validateRuntimeKey,
+  validateUuid,
 };

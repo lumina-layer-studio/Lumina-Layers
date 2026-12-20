@@ -19,6 +19,7 @@ import { useProjectExportStore } from "../../project/generationExport"
 import { useWorkspaceMode } from "../../hooks/useWorkspaceMode"
 import { getProjectWorkspace } from "../../plate/workspace"
 import { usePlatePreviewStore } from "../../plate/platePreview"
+import { formatCoatingAlignmentWarning } from "../../constants/coating"
 
 const EMPTY_LAYER_IMAGES: { layer_index: number; name: string; url: string }[] = []
 
@@ -451,7 +452,8 @@ export default function ActionBar({
         </div>
       )}
 
-      {downloadUrl &&
+      {!batchMode &&
+        downloadUrl &&
         generateWarnings.includes("wipe_tower_manual_adjustment_required") && (
           <StatusBanner
             tone="warning"
@@ -461,9 +463,29 @@ export default function ActionBar({
           </StatusBanner>
         )}
 
-      {downloadUrl && generateWarnings.includes("anycubic_save_copy_fine_layer_notice") && (
-        <StatusBanner tone="info">{t("anycubic_save_copy_fine_layer_notice")}</StatusBanner>
-      )}
+      {!batchMode &&
+        downloadUrl &&
+        generateWarnings.includes("anycubic_save_copy_fine_layer_notice") && (
+          <StatusBanner tone="info">{t("anycubic_save_copy_fine_layer_notice")}</StatusBanner>
+        )}
+
+      {!batchMode &&
+        downloadUrl &&
+        generateWarnings
+          .map((warning) => ({
+            warning,
+            message: formatCoatingAlignmentWarning(warning, t),
+          }))
+          .filter((item): item is { warning: string; message: string } => item.message !== null)
+          .map(({ warning, message }) => (
+            <StatusBanner
+              key={warning}
+              tone="warning"
+              title={t("coating_stepped_roof_alignment_warning_title")}
+            >
+              {message}
+            </StatusBanner>
+          ))}
 
       <div data-tutorial="print-output">
         <Checkbox

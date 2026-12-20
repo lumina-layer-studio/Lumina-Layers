@@ -170,6 +170,27 @@ def test_storage_error_preserves_queue_and_replay(client, tmp_path, monkeypatch,
         assert len(list((directory / ".history").glob("*.json"))) == 1
 
 
+def test_late_capture_keeps_its_job_when_another_pair_has_started(client, tmp_path):
+    late = dict(bare("white"), job_id="A", op_id="late")
+    current = dict(bare("black"), job_id="B", op_id="current")
+    assert client.post("measurements", json=current).json()["draft"]
+    assert client.post("measurements", json=late).json()["draft"]
+    assert all(row["draft"] for row in client.get("backings").json()["backings"])
+    payloads = [json.loads(path.read_text())["payload"] for path in tmp_path.rglob("backings/*.json")]
+    assert {row["op_id"]: row["job_id"] for row in payloads} == {"late": "A", "current": "B"}
+
+
+def test_library_exposes_bound_versions_without_raw_measurements(client):
+    from api.schemas.responses import SavedMaterialLibraryItemResponse, public_material_response_item
+
+    ref = make_pair(client)
+    store.submit_measurement(material(backing_ref=ref))
+    [item] = library.list_saved_stage_a_material_archives()
+    row = SavedMaterialLibraryItemResponse.model_validate(public_material_response_item(item)).model_dump()
+    assert row["backing_ref"] == ref
+    assert "measurement" not in row and "backing_snapshot" not in row
+
+
 def test_immutable_versions_zip_reuse_conflict_and_public_optics(client, tmp_path, monkeypatch):
     ref = make_pair(client)
     receipt = store.submit_measurement(material(backing_ref=ref))

@@ -1224,6 +1224,7 @@ export interface SavedMaterialVerificationHistoryItem {
 }
 
 export interface SavedMaterialLibraryItem {
+  backing_ref?: import("../workshop/v3/hostApi").BackingRef | null;
   material_name: string;
   display?: Record<string, unknown> | null;
   directory_name: string;

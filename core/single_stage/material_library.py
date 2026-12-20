@@ -281,6 +281,7 @@ def _saved_material_library_item_from_archive(
         "mean_delta_e": overall_validation.get("mean_delta_e"),
         "verification_count": verification_count,
         "verification_history": verification_history,
+        "backing_ref": archive_payload.get("backing_ref"),
         # Usage statistics (sidecar file, never gates main flow):
         # 使用次数（边车文件，缺失/损坏时回退为 0，不阻塞主流程）
         "usage_total": int(usage_payload.get("total") or 0),

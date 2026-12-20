@@ -65,6 +65,8 @@ import {
   LazyMaterialCachePanel,
   LazyMaterialGamutPanel,
   LazyMaterialLibraryPanel,
+  LazyMeasurementRecordsPanel,
+  LazyMaterialPluginPanel,
   LazyMaterialRecipeQueryPanel,
   LazyNativeMaterialSelectionDialog,
   LazyResourceCatalogPanel,
@@ -586,11 +588,13 @@ function AppContent({ connected, feedbackUploadEnabled }: {
         )}
 
         {activeTab !== 'converter' && activeTab !== 'workshop' && (
-          <LazyDomainBoundary domain={TAB_DOMAIN_MAP[activeTab]} resetKey={activeTab} variant="panel">
+          <LazyDomainBoundary domain={activeTab.startsWith("material-plugin:") ? "materials" : TAB_DOMAIN_MAP[activeTab]} resetKey={activeTab} variant="panel">
             {activeTab === 'calibration' && <LazyCalibrationPanel />}
             {activeTab === 'gradient-card-generate' && <LazyGradientCardGeneratePanel />}
             {activeTab === 'gradient-card-extract' && <LazyGradientCardExtractPanel />}
             {activeTab === 'material-library' && <LazyMaterialLibraryPanel />}
+            {activeTab === 'material-measurements' && <LazyMeasurementRecordsPanel />}
+            {activeTab.startsWith('material-plugin:') && <LazyMaterialPluginPanel tabId={activeTab} />}
             {activeTab === 'material-cloud-sync' && <LazyResourceCatalogPanel kind="materials" hideSourceBar={!reproMode.enabled} />}
             {activeTab === 'material-recipe' && <LazyMaterialRecipeQueryPanel />}
             {activeTab === 'material-gamut' && <LazyMaterialGamutPanel />}

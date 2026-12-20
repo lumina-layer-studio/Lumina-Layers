@@ -1,3 +1,5 @@
+import MeasurementAction from "./materialWorkbench/MeasurementAction";
+import BackingVersions from "./materialWorkbench/BackingVersions";
 import { LibraryIdentity, LibraryFields, LibraryCardIdentity } from "./ui/LibraryDetails";
 import ResourceDetailsPanel from "./ui/ResourceDetailsPanel";
 import CalibrationThumbnail from "./ui/CalibrationThumbnail";
@@ -511,6 +513,18 @@ export default function MaterialLibraryPanel() {
             { label: t("mat_gradient_library_verification_count_label"), value: Math.max(1, Number(item.verification_count ?? 1)) },
           ]} />
         </div>
+        {item.backing_ref && (
+          <div className="grid gap-3 border-t panel-divider pt-3.5">
+            <BackingVersions pair={item.backing_ref} />
+            <MeasurementAction key={item.directory_name} label={t("measure_material")} job={{
+              kind: "material_capture", backing_ref: item.backing_ref,
+              material: {
+                name: item.material_name, directory_name: item.directory_name,
+                brand: item.brand ?? undefined, material_type: item.material_type ?? undefined,
+              },
+            }} />
+          </div>
+        )}
         <div data-testid="material-library-item-usage" className="grid gap-3 border-t panel-divider pt-3.5">
           <LibraryFields rows={[{ label: t("mat_gradient_library_usage_count_label"), value: Number(item.usage_total ?? 0) }]} />
           {item.usage_by_color_mode && <ul className="grid gap-1 text-xs text-slate-500 dark:text-slate-400">{Object.entries(item.usage_by_color_mode).sort((left, right) => right[1] - left[1]).map(([mode, count]) => <li key={mode} className="flex justify-between gap-2"><span>{mode}</span><span>{count}</span></li>)}</ul>}

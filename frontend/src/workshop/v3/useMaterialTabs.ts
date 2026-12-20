@@ -1,0 +1,9 @@
+import { useSyncExternalStore } from "react";
+import { workshopV3Registry } from "./registry";
+
+const subscribe = (listener: () => void) => workshopV3Registry.subscribe(listener);
+
+export function useMaterialTabs() {
+  useSyncExternalStore(subscribe, workshopV3Registry.getRevision);
+  return workshopV3Registry.listBySlot("materials.tab");
+}

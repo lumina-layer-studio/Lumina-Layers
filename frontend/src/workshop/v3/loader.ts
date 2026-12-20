@@ -1,7 +1,9 @@
 import type { SerialLeaseHandle } from "../serial/types";
-import { createV3HostApi, type ManagedV3HostApi, type V3PluginHostApi } from "./hostApi";
+import { createV3HostApi, type ManagedV3HostApi, type MeasurementJobOffer, type V3PluginHostApi } from "./hostApi";
 import type { V3ContributionSlot } from "./registry";
 import type { WorkflowSnapshot } from "./workflowTypes";
+
+export type { MeasurementJobOffer } from "./hostApi";
 
 export interface V3PluginManifest {
   manifestVersion: 3;
@@ -22,6 +24,7 @@ export interface V3PluginModuleExports {
     container: HTMLElement,
     toolbar?: HTMLElement | null,
   ): (() => void) | void;
+  onJobOffer?(offer: MeasurementJobOffer | null): void;
   onSerialLease?(lease: SerialLeaseHandle): Promise<void> | void;
   dispose?(): Promise<void> | void;
 }
@@ -33,6 +36,7 @@ export interface ActivateV3Options {
   fetchImpl?: typeof fetch;
   onNotify?: (level: "info" | "success" | "warning" | "error", message: string) => void;
   cacheBustToken?: string;
+  reuseActive?: boolean;
 }
 
 interface ActivePluginInstance {
@@ -43,6 +47,7 @@ interface ActivePluginInstance {
   readonly managedHost: ManagedV3HostApi;
   readonly abortController: AbortController;
   readonly activeMounts: Map<string, () => void>;
+  jobOffer?: MeasurementJobOffer | null;
   desktopSerialOwnerId?: string | null;
   disposed: boolean;
 }
@@ -171,6 +176,13 @@ export class WorkshopV3Runtime {
     );
 
     return this.enqueueModuleOp(manifest.id, async () => {
+      if (options.reuseActive) {
+        const active = this.getActiveInstance(manifest.id);
+        if (active) {
+          if (active.manifest.version !== manifest.version) throw new Error("active_instance_version_stale");
+          return active.instanceKey;
+        }
+      }
       await this.disposeImmediate(manifest.id);
 
       this.generation += 1;
@@ -292,6 +304,33 @@ export class WorkshopV3Runtime {
     if (!inst || inst.disposed) return;
     inst.desktopSerialOwnerId = hostOwnerInstanceId;
     inst.managedHost.bindDesktopSerialOwner(hostOwnerInstanceId);
+  }
+
+  getJobOffer(moduleId: string): MeasurementJobOffer | null {
+    return this.instances.get(moduleId)?.jobOffer ?? null;
+  }
+
+  activeMeasurementModule(): string | undefined {
+    let candidate: string | undefined;
+    for (const [id, inst] of this.instances) {
+      if (!inst.exports.onJobOffer || !inst.managedHost.hasCapability("materials")) continue;
+      candidate = id;
+      if (inst.managedHost.hasCapability("serial") && inst.managedHost.api.serial.getActiveLeases().some(lease => lease.isOpen)) {
+        return id;
+      }
+    }
+    return candidate;
+  }
+
+  dispatchJobOffer(moduleId: string, offer: MeasurementJobOffer | null): Promise<boolean> {
+    // Resolve the instance inside the activation queue. Pending submissions keep their own payload.
+    return this.enqueueModuleOp(moduleId, async () => {
+      const inst = this.instances.get(moduleId);
+      if (!inst?.exports.onJobOffer || !inst.managedHost.hasCapability("materials")) return false;
+      inst.exports.onJobOffer(offer);
+      inst.jobOffer = offer;
+      return true;
+    });
   }
 
   async attachSerialLease(moduleId: string, lease: SerialLeaseHandle): Promise<void> {

@@ -8,7 +8,9 @@
  */
 import { useI18n } from '../../i18n/context';
 import type { TabId, ConverterSubTabId } from '../../types/widget';
-import { resolvePrimaryTab } from './TabNavBar';
+import { ClipboardDocumentListIcon, PuzzlePieceIcon } from '@heroicons/react/24/outline';
+import { useMaterialTabs } from '../../workshop/v3/useMaterialTabs';
+import { resolvePrimaryTab, type MaterialSubTabId } from './TabNavBar';
 import { useWidgetStore } from '../../stores/widgetStore';
 import { motion } from 'framer-motion';
 import { prefetchConverterSubTab, prefetchTab } from '../lazyDomains';
@@ -21,14 +23,6 @@ import {
 } from './navTabStyles';
 
 type LutSubTabId = 'lut-library' | 'calibration' | 'extractor' | 'lut-manager' | 'lut-cloud-sync' | 'lut-details' | 'lut-compare' | 'five-color';
-type MaterialSubTabId =
-  | 'gradient-card-generate'
-  | 'gradient-card-extract'
-  | 'material-library'
-  | 'material-cloud-sync'
-  | 'material-recipe'
-  | 'material-gamut'
-  | 'material-cache';
 
 const CONVERTER_SUB_TAB_ICONS: Record<ConverterSubTabId, React.ReactNode> = {
   core: (
@@ -100,6 +94,7 @@ const SECONDARY_TAB_ICONS: Record<LutSubTabId | MaterialSubTabId, React.ReactNod
       <path strokeLinecap="round" strokeLinejoin="round" d="M12 16V4m0 12l-4-4m4 4l4-4M6 20h12" />
     </svg>
   ),
+  'material-measurements': <ClipboardDocumentListIcon />,
   'material-library': (
     <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
       <path strokeLinecap="round" strokeLinejoin="round" d="M3 7.5A2.5 2.5 0 015.5 5H9l1.5 2H18.5A2.5 2.5 0 0121 9.5v7A2.5 2.5 0 0118.5 19h-13A2.5 2.5 0 013 16.5v-9z" />
@@ -151,6 +146,7 @@ const MATERIAL_SECONDARY_TAB_LIST: { id: MaterialSubTabId; titleKey: string }[] 
   { id: 'material-cloud-sync', titleKey: 'tab.materialCloudSync' },
   { id: 'gradient-card-generate', titleKey: 'tab.gradientCardGenerate' },
   { id: 'gradient-card-extract', titleKey: 'tab.gradientCardExtract' },
+  { id: 'material-measurements', titleKey: 'tab.materialMeasurements' },
   { id: 'material-recipe', titleKey: 'tab.materialRecipe' },
   { id: 'material-gamut', titleKey: 'tab.materialGamut' },
   { id: 'material-cache', titleKey: 'tab.materialCache' },
@@ -163,7 +159,8 @@ interface SubTabBarProps {
 }
 
 export default function SubTabBar({ activeTab, onTabChange, compact = false }: SubTabBarProps) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const materialTabs = useMaterialTabs();
   const primaryTab = resolvePrimaryTab(activeTab);
   const activeConverterSubTab = useWidgetStore((s) => s.activeConverterSubTab);
   const setActiveConverterSubTab = useWidgetStore((s) => s.setActiveConverterSubTab);
@@ -211,6 +208,18 @@ export default function SubTabBar({ activeTab, onTabChange, compact = false }: S
               onSelect={() => onTabChange(id)}
             />
           ))}
+      {showMaterialSubTabs && materialTabs.map((tab) => (
+        <SubTabButton
+          key={tab.qualifiedId}
+          testId={`subtab-material-plugin-${tab.qualifiedId}`}
+          label={tab.titleByLocale?.[lang] ?? tab.title}
+          icon={<PuzzlePieceIcon />}
+          isActive={activeTab === `material-plugin:${tab.qualifiedId}`}
+          indicatorLayoutId="active-secondary-tab-indicator"
+          compact={compact}
+          onSelect={() => onTabChange(`material-plugin:${tab.qualifiedId}`)}
+        />
+      ))}
     </NavTabStrip>
   );
 }

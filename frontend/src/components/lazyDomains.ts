@@ -50,6 +50,8 @@ export const LazyResourceCatalogPanel = createDomainLazy(
   (m) => m.ResourceCatalogPanel,
 );
 
+export const LazyMeasurementRecordsPanel = createDomainLazy("materials", "MeasurementRecordsPanel", (m) => m.MeasurementRecordsPanel);
+export const LazyMaterialPluginPanel = createDomainLazy("materials", "MaterialPluginPanel", (m) => m.MaterialPluginPanel);
 export const LazyMaterialLibraryPanel = createDomainLazy("materials", "MaterialLibraryPanel", (m) => m.MaterialLibraryPanel);
 export const LazyMaterialRecipeQueryPanel = createDomainLazy(
   "materials",
@@ -144,6 +146,7 @@ export const TAB_DOMAIN_MAP: Partial<Record<TabId, DomainId>> = {
   "gradient-card-generate": "calibration",
   "gradient-card-extract": "calibration",
   "material-library": "materials",
+  "material-measurements": "materials",
   "material-cloud-sync": "cloudCatalog",
   "material-recipe": "materials",
   "material-gamut": "materials",

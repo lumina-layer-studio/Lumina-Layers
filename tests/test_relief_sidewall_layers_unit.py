@@ -236,3 +236,89 @@ def test_double_frame_uses_export_grid_for_off_step_backing(preview):
                                     material_source="material_archive", material_layer_height_mm=.1))
     assert plan.base_height_mm == 1.
     assert frame["total"] * frame["pitch"] == plan.base_height_mm + 2 * plan.color_height_mm
+
+
+@pytest.mark.parametrize(
+    ("requested", "pitch", "expected_mm", "expected_layers"),
+    [
+        (0.24, 0.10, 0.20, 2),
+        (0.20, 0.10, 0.20, 2),
+        (0.20, 0.08, 0.24, 3),
+        (0.96, 0.10, 1.00, 10),
+        (1.06, 0.10, 1.10, 11),
+    ],
+)
+def test_backing_quantization_preserves_minimum_floor_across_layer_pitches(
+    requested: float,
+    pitch: float,
+    expected_mm: float,
+    expected_layers: int,
+):
+    from core.print_layers import backing_layers, backing_thickness_mm, resolve_export_plan
+
+    assert backing_layers(requested, pitch) == expected_layers
+    assert backing_thickness_mm(requested, pitch) == pytest.approx(expected_mm)
+    plan = resolve_export_plan(
+        {
+            "spacer_thick": requested,
+            "material_source": "material_archive",
+            "material_layer_height_mm": pitch,
+        }
+    )
+    assert plan.base_height_mm == pytest.approx(expected_mm)
+
+
+def test_relief_outline_preview_and_s06_share_quantized_backing_base(preview):
+    from core.pipeline.s06_voxel_building import relief_columns
+    from core.print_layers import backing_thickness_mm
+
+    client, store, sid, cache = preview
+    cache.update(
+        pixel_scale=0.1,
+        target_width_mm=0.2,
+        material_matrix=np.ones((2, 2, 5), dtype=np.int16),
+        matched_rgb=np.full((2, 2, 3), [0xE8, 0x4C, 0x73], dtype=np.uint8),
+        mask_solid=np.ones((2, 2), dtype=bool),
+        slot_names=["White", "Pink"],
+    )
+    store.put(sid, "preview_cache", cache)
+
+    pitch = 0.10
+    quantized_backing = backing_thickness_mm(0.96, pitch)
+    assert quantized_backing == pytest.approx(1.00)
+    absolute_height = round(quantized_backing + 0.32, 8)
+    assert absolute_height == pytest.approx(1.32)
+
+    resp = client.post(
+        f"/api/convert/outline-frame/{sid}",
+        json={
+            "editor_content_revision": 4,
+            "face": "down",
+            "width": 1.0,
+            "pitch": pitch,
+            "backing": quantized_backing,
+            "optical": 0.50,
+            "scale_x": 1.0,
+            "scale_y": 1.0,
+            "heights": {"e84c73": absolute_height},
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    frame = resp.json()
+    assert frame["total"] == 14
+    assert frame["bands"] == [
+        {"start": 0, "stop": 9, "owner": "backing"},
+        {"start": 9, "stop": 14, "owner": "outline"},
+    ]
+
+    start_z, _, _, total_layers, _ = relief_columns(
+        cache["matched_rgb"],
+        cache["material_matrix"],
+        cache["mask_solid"],
+        {"#e84c73": absolute_height},
+        quantized_backing,
+        pitch,
+        minimum_backing_layers=1,
+    )
+    assert int(start_z[0, 0]) == 9
+    assert int(total_layers) == 14

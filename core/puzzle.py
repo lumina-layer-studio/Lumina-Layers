@@ -23,6 +23,8 @@ from shapely.geometry import GeometryCollection, MultiPolygon, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
+from config import ModelingMode, PrinterConfig
+
 PuzzleStyle = Literal["regular", "irregular"]
 PuzzleSizingMode = Literal["piece_size", "grid", "piece_count"]
 PuzzleConnectorStyle = Literal["classic", "easy_cut"]
@@ -1663,6 +1665,36 @@ def _min_neck_pixels(config: PuzzleLayoutConfig) -> float:
     px_per_mm_y = config.height_px / max(config.total_height_mm, 1e-6)
     px_per_mm = min(px_per_mm_x, px_per_mm_y)
     return max(1.0, config.min_neck_width_mm * px_per_mm)
+
+
+HIGH_FIDELITY_PIXELS_PER_MM = 10.0
+
+
+def puzzle_piece_pixel_scale(
+    modeling_mode: ModelingMode | str = ModelingMode.HIGH_FIDELITY,
+    *,
+    material_source: str | None = None,
+) -> float:
+    """Resolve the physical mm/px spacing used when meshing a puzzle piece."""
+    mode_value = modeling_mode.value if hasattr(modeling_mode, "value") else str(modeling_mode)
+    if mode_value == ModelingMode.PIXEL.value and material_source != "material_archive":
+        return float(PrinterConfig.NOZZLE_WIDTH)
+    return 1.0 / HIGH_FIDELITY_PIXELS_PER_MM
+
+
+def resolve_puzzle_piece_raster_grid(
+    piece: PuzzlePiece,
+    modeling_mode: ModelingMode | str = ModelingMode.HIGH_FIDELITY,
+    *,
+    material_source: str | None = None,
+) -> tuple[int, int, float]:
+    """Resolve the shared ``(width_px, height_px, pixel_scale_mm)`` worker grid for one piece."""
+    pixel_scale = puzzle_piece_pixel_scale(modeling_mode, material_source=material_source)
+    width_mm = max(0.0, float(piece.bbox_mm[2] - piece.bbox_mm[0]))
+    height_mm = max(0.0, float(piece.bbox_mm[3] - piece.bbox_mm[1]))
+    target_w = max(1, int(round(width_mm / pixel_scale)))
+    target_h = max(1, int(round(height_mm / pixel_scale)))
+    return target_w, target_h, pixel_scale
 
 
 def puzzle_frame_mask(layout: PuzzleLayout, piece: PuzzlePiece, size: tuple[int, int], radius: int) -> np.ndarray:

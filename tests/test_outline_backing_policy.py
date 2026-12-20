@@ -91,3 +91,61 @@ def test_split_zip_rejects_through_request_with_actionable_422():
     response = client.post("/generate", json=payload)
     assert response.status_code == 422
     assert "disable Extend Outline Through Backing" in response.text
+
+
+@pytest.mark.parametrize(
+    ("mode", "width_mm", "height_mm", "outline_width", "expected_scale", "expected_radius"),
+    [
+        ("pixel", 40.0, 20.0, 1.0, 0.42, 2),
+        ("high-fidelity", 40.3, 20.15, 1.25, 0.10, 12),
+    ],
+)
+def test_shared_puzzle_grid_and_radius_preserve_seam_clearance(
+    mode: str,
+    width_mm: float,
+    height_mm: float,
+    outline_width: float,
+    expected_scale: float,
+    expected_radius: int,
+):
+    import numpy as np
+    from shapely import contains_xy
+    from shapely.geometry import box
+    from core.puzzle import (
+        PuzzleLayoutConfig,
+        build_puzzle_layout,
+        puzzle_frame_mask,
+        resolve_puzzle_piece_raster_grid,
+    )
+    from core.raster_frame import outline_radius_px
+
+    preview_w = max(1, int(width_mm / expected_scale))
+    preview_h = max(1, int(round(preview_w * (height_mm / width_mm))))
+    layout = build_puzzle_layout(
+        PuzzleLayoutConfig(
+            width_px=preview_w,
+            height_px=preview_h,
+            total_width_mm=width_mm,
+            total_height_mm=height_mm,
+            sizing_mode="grid",
+            rows=1,
+            cols=2,
+            seed=0,
+        )
+    )
+    for piece in layout.pieces:
+        w, h, scale = resolve_puzzle_piece_raster_grid(piece, mode)
+        assert scale == pytest.approx(expected_scale)
+        radius = outline_radius_px(outline_width, scale)
+        assert radius == expected_radius
+        pad = radius + 1
+        ring = puzzle_frame_mask(layout, piece, (w, h), radius)
+        assert ring.shape == (h + 2 * pad, w + 2 * pad)
+        assert ring.any()
+        # No outline cell may enter the puzzle interior canvas.
+        x0, y0, x1, y1 = piece.bbox_px
+        sx, sy = w / (x1 - x0), h / (y1 - y0)
+        ry, rx = np.nonzero(ring)
+        px = (rx - pad + 0.5) / sx + x0
+        py = (ry - pad + 0.5) / sy + y0
+        assert not contains_xy(box(0, 0, preview_w, preview_h), px, py).any()

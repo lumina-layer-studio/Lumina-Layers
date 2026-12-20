@@ -49,6 +49,7 @@ import { sidewallRevision } from "../stores/converter/useReliefWallLayers";
 import { currentPreviewGlbRender } from "../utils/vectorPreviewRenderer";
 import { useSettingsStore } from "../stores/settingsStore";
 import { resolveConverterSettings } from "../stores/converter/project";
+import { clampedBackingThicknessMm } from "../utils/printLayers";
 import { computeScaleFactor } from "../utils/scaleUtils";
 import { computePreviewCameraOrbitConfig, createPreviewSpace, type PreviewSpaceBounds } from "../utils/previewSpace";
 import { useKeychainAnchor } from "../hooks/useKeychainAnchor";
@@ -1018,7 +1019,10 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   const generatePerformanceTiming = useConverterStore((s) => s.generatePerformanceTiming);
   const colorRemapMap = useConverterStore((s) => s.colorRemapMap);
   const colorHeightMap = useConverterStore((s) => s.color_height_map);
-  const baseHeight = useConverterStore((s) => s.spacer_thick);
+  const layerHeightMm = useConverterStore(effectiveConverterLayerHeight);
+  const rawSpacerThick = useConverterStore((s) => s.spacer_thick);
+  const spacerThick = clampedBackingThicknessMm(rawSpacerThick, layerHeightMm);
+  const baseHeight = spacerThick;
   const enableRelief = useConverterStore((s) => s.enable_relief);
   const autoHeightMode = useConverterStore((s) => s.autoHeightMode);
   const heightmapThumbnailUrl = useConverterStore((s) => s.heightmapThumbnailUrl);
@@ -1029,7 +1033,6 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   const wallSessionId = useConverterStore((s) =>
     s.contentCommitStatus === "pending" || s.contentCommitStatus === "unknown" ? null : s.sessionId);
   const wallBackingSlot = useConverterStore((s) => s.source_version === "material" ? materialBackingSlot(s) : undefined);
-  const spacerThick = useConverterStore((s) => s.spacer_thick);
   const structureMode = useConverterStore((s) => s.structure_mode);
   const enableOutline = useConverterStore((s) => s.enable_outline);
   const outlineWidth = useConverterStore((s) => s.outline_width);
@@ -1042,7 +1045,6 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   const colorLayers = useConverterStore((s) => resolveRecipeAwareLayerCount(
     s, s.source_version === "material" ? resolveMaterialPrintLayerCount(s) : s.color_layers ?? undefined,
   ));
-  const layerHeightMm = useConverterStore(effectiveConverterLayerHeight);
   const puzzleEnabled = useConverterStore((s) => s.puzzleEnabled);
   const puzzleOverlayUrl = useConverterStore((s) => s.puzzleOverlayUrl);
   const largeFormatEnabled = useConverterStore((s) => s.largeFormatEnabled);
@@ -1770,7 +1772,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
               colorHeightMap={colorHeightMap}
               baseHeight={baseHeight}
               enableRelief={enableRelief}
-              spacerThick={spacerThick}
+              spacerThick={rawSpacerThick}
               structureMode={structureMode}
               enableOutline={enableOutline}
               outlineWidth={outlineWidth}
@@ -1794,7 +1796,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
               enableRelief={enableRelief}
               scaleX={scaleX}
               scaleY={scaleY}
-              spacerThick={spacerThick}
+              spacerThick={rawSpacerThick}
               structureMode={structureMode}
               enableOutline={enableOutline}
               outlineWidth={outlineWidth}
@@ -1821,7 +1823,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
               enableRelief={enableRelief}
               scaleX={scaleX}
               scaleY={scaleY}
-              spacerThick={spacerThick}
+              spacerThick={rawSpacerThick}
               structureMode={structureMode}
               enableOutline={enableOutline}
               outlineWidth={outlineWidth}

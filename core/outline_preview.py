@@ -7,7 +7,7 @@ import trimesh
 
 from core.outline_backing_policy import FrameBand, plan_frame_layers
 from core.print_layers import backing_layers
-from core.raster_frame import RasterFrame, expanded_mask, relief_frame_schedule
+from core.raster_frame import RasterFrame, expanded_mask, outline_radius_px, relief_frame_schedule
 
 
 def _unit_frame(cache: dict, width: float, scale_x: float, scale_y: float) -> trimesh.Trimesh:
@@ -40,7 +40,7 @@ def _unit_frame(cache: dict, width: float, scale_x: float, scale_y: float) -> tr
         mesh.apply_transform(np.diag([1., -1., 1., 1.]))
         mesh.apply_translation((-cx, cy, 0))
     else:
-        radius = max(1, round(width / sx))
+        radius = outline_radius_px(width, sx)
         if radius > max(1024, *mask.shape):
             raise ValueError("Outline is too wide for the preview grid")
         padded, envelope = expanded_mask(mask, radius)

@@ -21,6 +21,7 @@ FRIDGE_MAGNET_SHELL_THICKNESS_MM = 0.4
 
 _LAYER_HEIGHT_GRID_MM = 0.02
 MAX_LAYER_HEIGHT_NOZZLE_RATIO = 0.7
+MIN_BACKING_THICKNESS_MM = 0.20
 MIN_COATING_HEIGHT_MM = 0.04
 MAX_COATING_HEIGHT_MM = 0.20
 COATING_HEIGHT_STEP_MM = 0.02
@@ -28,7 +29,19 @@ COATING_HEIGHT_STEP_MM = 0.02
 
 def backing_layers(thickness_mm: float, pitch: float) -> int:
     """Quantize the backing on the active print grid, with ties to even."""
-    return max(1, round(thickness_mm / pitch))
+    floor_layers = (
+        math.ceil(MIN_BACKING_THICKNESS_MM / pitch - 1e-9)
+        if thickness_mm >= MIN_BACKING_THICKNESS_MM - 1e-9
+        else 1
+    )
+    return max(floor_layers, round(thickness_mm / pitch))
+
+
+def backing_thickness_mm(thickness_mm: float, pitch: float) -> float:
+    """Resolve physical backing thickness in mm on the active print grid."""
+    if thickness_mm <= 0:
+        return 0.0
+    return round(backing_layers(thickness_mm, pitch) * pitch, 8)
 
 
 def relief_layer_counts(heights_mm: float | np.ndarray, pitch: float) -> np.ndarray:
@@ -349,7 +362,7 @@ def resolve_export_plan(params: Mapping[str, Any]) -> ExportPlan:
         thickness = max(thickness, minimum_magnet_backing_mm(params["fridge_magnets"], layer_height_mm=layer))
     base = params.get("bambu_base_height_mm")
     if base is None:
-        base = backing_layers(thickness, layer) * layer if "spacer_thick" in params else 0.0
+        base = backing_thickness_mm(thickness, layer) if "spacer_thick" in params else 0.0
     color = params.get("bambu_color_height_mm")
     if color is None:
         color = max(0, int(params.get("color_layers") or 0)) * layer + coating

@@ -1,7 +1,7 @@
 import { boundProjectResources } from "../../stores/converter/project";
 import { useRef, useEffect, useMemo, useState, useCallback } from "react";
 import { ScissorsIcon } from "@heroicons/react/24/outline";
-import { backingThicknessMm } from "../../utils/printLayers";
+import { clampedBackingThicknessMm, maxBackingThicknessMm, minBackingThicknessMm } from "../../utils/printLayers";
 import { effectiveConverterLayerHeight, effectiveViewingFace, viewingFaceLock } from "../../stores/converter/sources";
 import { useShallow } from "zustand/react/shallow";
 import {
@@ -110,8 +110,6 @@ const COLOR_MODE_DOTS: Record<string, string[]> = {
 const DOT_CLS = "inline-block size-2 rounded-full shrink-0 ring-1 ring-black/10 dark:ring-white/20";
 // Material swatches: slightly larger, with a visible edge so white/black read clearly.
 const MATERIAL_DOT_CLS = "inline-block size-2.5 rounded-full shrink-0 bg-slate-200 ring-1 ring-black/15 dark:bg-slate-700 dark:ring-white/25";
-const THICKNESS_SLIDER_MIN_MM = 0.24;
-const THICKNESS_SLIDER_MAX_MM = 10;
 const BACKING_INFILL_DENSITY_MIN_PERCENT = 5;
 const BACKING_INFILL_DENSITY_MAX_PERCENT = 100;
 const BACKING_INFILL_DENSITY_STEP_PERCENT = 5;
@@ -1094,10 +1092,9 @@ export default function BasicSettings() {
   const pitch = effectiveConverterLayerHeight({
     source_version, materialLayerHeightMm, layer_height_mm: layer_height_mm ?? selectedLutInfo?.layer_height_mm ?? null,
   });
-  const minThickness = Number((Math.ceil(THICKNESS_SLIDER_MIN_MM / pitch) * pitch).toFixed(8));
-  const maxThickness = Number((Math.floor(THICKNESS_SLIDER_MAX_MM / pitch) * pitch).toFixed(8));
-  const snapThickness = (value: number) =>
-    Math.min(maxThickness, Math.max(minThickness, backingThicknessMm(value, pitch)));
+  const minThickness = minBackingThicknessMm(pitch);
+  const maxThickness = maxBackingThicknessMm(pitch);
+  const snapThickness = (value: number) => clampedBackingThicknessMm(value, pitch);
   useEffect(() => {
     if (
       (isFiveColorExt || modelSurfaceEnabled) &&

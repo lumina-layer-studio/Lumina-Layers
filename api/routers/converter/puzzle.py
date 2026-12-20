@@ -146,6 +146,7 @@ class PuzzlePieceWorkerAssets:
     matched_rgb: np.ndarray
     boundary_payload: dict[str, Any]
     has_printable_cells: bool
+    pixel_scale: float = 1.0 / _PUZZLE_WORKER_PIXELS_PER_MM
     boundary_cells: np.ndarray | None = None
     mask_solid: np.ndarray | None = None
     quantized_image: np.ndarray | None = None
@@ -436,14 +437,20 @@ def _resolve_layout(
     return layout, layout_cache_key
 
 
-def _check_opaque_puzzle_plate_limit(layout: PuzzleLayout, source_rgba: np.ndarray, printer: str) -> None:
+def _check_opaque_puzzle_plate_limit(
+    layout: PuzzleLayout,
+    source_rgba: np.ndarray,
+    printer: str,
+    *,
+    pixel_scale: float = 1.0 / _PUZZLE_WORKER_PIXELS_PER_MM,
+) -> None:
     if layout.actual_piece_count <= MAX_NATIVE_PLATES or not np.all(source_rgba[..., 3] == 255):
         return
     bed = get_printer_profile(printer)
     sx, sy = layout.total_width_mm / layout.width_px, layout.total_height_mm / layout.height_px
     # Keep only opaque interiors past the cutter clearance and a pixel
     # diagonal on both grids. Their sum is a lower bound on occupied area.
-    inset = (_PUZZLE_BOUNDARY_INSET_MM + np.sqrt(2) / _PUZZLE_WORKER_PIXELS_PER_MM) / min(sx, sy) + np.sqrt(2)
+    inset = (_PUZZLE_BOUNDARY_INSET_MM + np.sqrt(2) * pixel_scale) / min(sx, sy) + np.sqrt(2)
     area = 0.
     for piece in layout.pieces:
         x0, y0, x1, y1 = piece.bbox_mm
@@ -473,26 +480,22 @@ def _crop_piece_arrays(
     return rgba, colors
 
 
-def _resolve_piece_worker_raster_size(piece: PuzzlePiece) -> tuple[int, int]:
-    """Resolve the exact raster size the worker will rebuild for one piece.
-    解析 worker 最终会为单个拼图块重建的精确光栅尺寸。
-
-    The downstream worker always rasterizes high-fidelity puzzle pieces at
-    ``10 px/mm`` based on the physical bbox dimensions. Puzzle-mode helper
-    assets must match that raster grid exactly, otherwise ``matched_rgb`` and
-    polygon boundaries drift out of sync for SVG/vector preview caches.
-    下游 worker 会基于物理包围盒尺寸按 ``10 px/mm`` 重新光栅化高保真拼图块。
-    若辅助资产不与该栅格完全一致，则 ``matched_rgb`` 和 polygon 边界会在
-    SVG/矢量预览缓存下发生错位。
+def _resolve_piece_worker_raster_size(
+    piece: PuzzlePiece,
+    modeling_mode: CoreModelingMode = CoreModelingMode.HIGH_FIDELITY,
+    *,
+    material_source: str | None = None,
+) -> tuple[int, int, float]:
+    """Resolve the exact raster size and pixel spacing the worker will rebuild for one piece.
+    解析 worker 最终会为单个拼图块重建的精确光栅尺寸与像素间距。
     """
+    from core.puzzle import resolve_puzzle_piece_raster_grid
 
-    width_mm = max(0.0, float(piece.bbox_mm[2] - piece.bbox_mm[0]))
-    height_mm = max(0.0, float(piece.bbox_mm[3] - piece.bbox_mm[1]))
-    # Mirror the worker's rounded 10 px/mm rebuild rule so preview-cropped
-    # helper assets stay aligned for SVG-derived piece dimensions.
-    target_w = max(1, int(round(width_mm * _PUZZLE_WORKER_PIXELS_PER_MM)))
-    target_h = max(1, int(round(height_mm * _PUZZLE_WORKER_PIXELS_PER_MM)))
-    return target_w, target_h
+    return resolve_puzzle_piece_raster_grid(
+        piece,
+        modeling_mode,
+        material_source=material_source,
+    )
 
 
 def _resize_piece_array_nearest(array: np.ndarray, target_size: tuple[int, int]) -> np.ndarray:
@@ -521,6 +524,7 @@ def _prepare_piece_worker_assets(
     piece: PuzzlePiece,
     *,
     modeling_mode: CoreModelingMode = CoreModelingMode.HIGH_FIDELITY,
+    material_source: str | None = None,
     backing_mask: np.ndarray | None = None,
     mask_solid: np.ndarray | None = None,
     quantized_image: np.ndarray | None = None,
@@ -535,7 +539,12 @@ def _prepare_piece_worker_assets(
     x0, y0, x1, y1 = bbox_px
     crop = np.s_[y0:y1, x0:x1]
     inside = local_mask.astype(bool, copy=False)
-    target_size = _resolve_piece_worker_raster_size(piece)
+    target_w, target_h, pixel_scale = _resolve_piece_worker_raster_size(
+        piece,
+        modeling_mode,
+        material_source=material_source,
+    )
+    target_size = (target_w, target_h)
     analysis_assets = (mask_solid, quantized_image, material_matrix)
     if any(asset is not None for asset in analysis_assets) and not all(
         asset is not None for asset in analysis_assets
@@ -564,7 +573,7 @@ def _prepare_piece_worker_assets(
     if piece_backing is not None:
         footprint = footprint | piece_backing
     boundary_payload, has_printable_cells, boundary_cells = _resolve_piece_worker_boundary(
-        piece, target_size, footprint, modeling_mode,
+        piece, target_size, footprint, modeling_mode, pixel_scale=pixel_scale,
     )
     return PuzzlePieceWorkerAssets(
         bbox_px=bbox_px,
@@ -572,6 +581,7 @@ def _prepare_piece_worker_assets(
         matched_rgb=_resize_piece_array_nearest(piece_matched, target_size),
         boundary_payload=boundary_payload,
         has_printable_cells=has_printable_cells,
+        pixel_scale=pixel_scale,
         boundary_cells=boundary_cells,
         backing_mask=piece_backing,
         mask_solid=piece_mask,
@@ -627,16 +637,25 @@ def _resolve_piece_worker_boundary(
     raster_size: tuple[int, int],
     footprint: np.ndarray,
     modeling_mode: CoreModelingMode,
+    *,
+    pixel_scale: float = 1.0 / _PUZZLE_WORKER_PIXELS_PER_MM,
 ) -> tuple[dict[str, Any], bool, np.ndarray | None]:
     """Keep the cut clearance unless it removes every occupied mesh cell."""
+    # On discrete voxel grids coarser than the 0.1 mm high-fidelity lattice
+    # (such as 0.42 mm pixel mode), reserve half a cell diagonal along shared
+    # cuts so adjacent square voxel cells never intrude across the seam.
+    inset_px = max(
+        _PUZZLE_BOUNDARY_INSET_MM / pixel_scale,
+        float(np.hypot(0.5, 0.5)) if modeling_mode == CoreModelingMode.PIXEL else 0.0,
+    )
     boundary = export_piece_boundary_geometry(
         piece,
         raster_size=raster_size,
-        inset_px=_PUZZLE_BOUNDARY_INSET_MM * _PUZZLE_WORKER_PIXELS_PER_MM,
+        inset_px=inset_px,
     )
     has_footprint = bool(footprint.any())
-    if not has_footprint or modeling_mode != CoreModelingMode.HIGH_FIDELITY:
-        return boundary, has_footprint, None
+    if not has_footprint:
+        return boundary, False, None
 
     def rasterize(payload: dict[str, Any]) -> np.ndarray:
         geometry = Polygon(payload["polygon_px"], payload["holes_px"])
@@ -1067,8 +1086,23 @@ async def _generate_puzzle_in_workspace(
     ):
         raise preview_session_expired(_MATERIAL_PUZZLE_ANALYSIS_UNAVAILABLE_DETAIL)
 
+    core_modeling_mode = (
+        CoreModelingMode.HIGH_FIDELITY
+        if generate_params.modeling_mode == ModelingMode.VECTOR
+        else CoreModelingMode(generate_params.modeling_mode.value)
+    )
     if custom_wire_params and material_puzzle_analysis is None and metadata_target.slicer_id in {"BambuStudio", "OrcaSlicer"}:
-        _check_opaque_puzzle_plate_limit(layout, source_rgba, generate_params.printer_id)
+        from core.puzzle import puzzle_piece_pixel_scale
+
+        _check_opaque_puzzle_plate_limit(
+            layout,
+            source_rgba,
+            generate_params.printer_id,
+            pixel_scale=puzzle_piece_pixel_scale(
+                core_modeling_mode,
+                material_source=str(session_material_source or "lut"),
+            ),
+        )
 
     free_color_set = _resolve_free_color_set(session_data, generate_params)
     relief_global_max_height = _resolve_relief_global_max_height(session_data, generate_params)
@@ -1082,11 +1116,6 @@ async def _generate_puzzle_in_workspace(
         )
         common_worker_params.update(color_layers=color_layers, layer_height_mm=layer_height_mm)
 
-    core_modeling_mode = (
-        CoreModelingMode.HIGH_FIDELITY
-        if generate_params.modeling_mode == ModelingMode.VECTOR
-        else CoreModelingMode(generate_params.modeling_mode.value)
-    )
     heightmap_grayscale = session_data.get("heightmap_grayscale")
     frame_top = 0
     frame_faces: set[tuple[int, int]] = set()
@@ -1164,6 +1193,7 @@ async def _generate_puzzle_in_workspace(
             matched_rgb,
             piece,
             modeling_mode=core_modeling_mode,
+            material_source=str(session_material_source or "lut"),
             backing_mask=cache.get("backing_mask"),
             **analysis_asset_kwargs,
         )
@@ -1214,9 +1244,10 @@ async def _generate_puzzle_in_workspace(
         }
         if generate_params.enable_outline:
             from core.puzzle import puzzle_frame_mask
+            from core.raster_frame import outline_radius_px
 
             h, w = assets.rgba.shape[:2]
-            radius = max(1, round(generate_params.outline_width * w / worker_params["target_width_mm"]))
+            radius = outline_radius_px(generate_params.outline_width, assets.pixel_scale)
             ring = puzzle_frame_mask(layout, piece, (w, h), radius)
             worker_params["frame_crop"] = {
                 "label": piece.label,
@@ -1245,6 +1276,7 @@ async def _generate_puzzle_in_workspace(
                         work_dir / f"{piece_prefix}materials.npy", assets.material_matrix,
                     ),
                     "reuse_preview_analysis": REQUIRED_PREVIEW_ANALYSIS_REUSE,
+                    "cached_raster_pixel_scale": assets.pixel_scale,
                 }
             )
             if material_recipe_overrides:

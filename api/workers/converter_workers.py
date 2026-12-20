@@ -436,7 +436,7 @@ def _normalize_puzzle_piece_target_width(image_path: str, params: dict) -> dict:
     if (
         not piece_boundary_geometry_path
         or target_width_mm is None
-        or modeling_mode_value != "high-fidelity"
+        or modeling_mode_value not in {"high-fidelity", "pixel"}
     ):
         return params
 
@@ -448,14 +448,25 @@ def _normalize_puzzle_piece_target_width(image_path: str, params: dict) -> dict:
     except (OSError, ValueError):
         return params
 
+    from core.puzzle import HIGH_FIDELITY_PIXELS_PER_MM, puzzle_piece_pixel_scale
+
+    pixel_scale = puzzle_piece_pixel_scale(
+        modeling_mode_value,
+        material_source=params.get("material_source"),
+    )
     target_width_mm_value = float(target_width_mm)
-    truncated_width_px = max(1, int(target_width_mm_value * _HIGH_FIDELITY_PIXELS_PER_MM))
-    rounded_width_px = max(1, int(round(target_width_mm_value * _HIGH_FIDELITY_PIXELS_PER_MM)))
+    if modeling_mode_value == "high-fidelity" or params.get("material_source") == "material_archive":
+        truncated_width_px = max(1, int(target_width_mm_value * HIGH_FIDELITY_PIXELS_PER_MM))
+        normalized_width_mm = (source_width_px + 1e-6) / HIGH_FIDELITY_PIXELS_PER_MM
+    else:
+        truncated_width_px = max(1, int(target_width_mm_value / pixel_scale))
+        normalized_width_mm = (source_width_px + 1e-6) * pixel_scale
+    rounded_width_px = max(1, int(round(target_width_mm_value / pixel_scale)))
     if truncated_width_px == rounded_width_px or source_width_px != rounded_width_px:
         return params
 
     normalized_params = dict(params)
-    normalized_params["target_width_mm"] = (source_width_px + 1e-6) / _HIGH_FIDELITY_PIXELS_PER_MM
+    normalized_params["target_width_mm"] = normalized_width_mm
     return normalized_params
 
 

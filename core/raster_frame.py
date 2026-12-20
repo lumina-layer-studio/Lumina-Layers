@@ -38,6 +38,11 @@ class RasterFrame:
         return mesh
 
 
+def outline_radius_px(outline_width_mm: float, pixel_scale_mm: float) -> int:
+    """Resolve the integer frame radius on the active raster lattice."""
+    return max(1, round(float(outline_width_mm) / float(pixel_scale_mm)))
+
+
 def expanded_mask(mask: np.ndarray, radius: int) -> tuple[np.ndarray, np.ndarray]:
     pad = radius + 1
     padded = np.pad(mask, pad)
@@ -74,7 +79,7 @@ def prepare_raster_frame(ctx: dict, boundary_mask: np.ndarray | None = None) -> 
     body = ctx["mask_solid"]
     if ctx.get("backing_mask") is not None:
         body = body | ctx["backing_mask"]
-    radius = max(1, round(ctx.get("outline_width", 2.) / ctx["pixel_scale"]))
+    radius = outline_radius_px(ctx.get("outline_width", 2.), ctx["pixel_scale"])
     pad = radius + 1
     boundary = ctx.get("boundary_geometry")
     crop = ctx.get("frame_crop")
@@ -88,6 +93,7 @@ def prepare_raster_frame(ctx: dict, boundary_mask: np.ndarray | None = None) -> 
             ring = np.asarray(source, dtype=bool)
             if ring.shape != (body.shape[0] + 2 * pad, body.shape[1] + 2 * pad):
                 raise ValueError(f"Frame grid mismatch for {crop['label']}")
+            ring = ring & ~np.pad(body, pad)
     elif boundary is not None:
         h, w = body.shape
         if boundary_mask is None:

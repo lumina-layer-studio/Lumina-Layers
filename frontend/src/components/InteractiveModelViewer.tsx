@@ -29,7 +29,12 @@ import { createPreviewSpace, type PreviewSpaceBounds } from "../utils/previewSpa
 import HeightmapReliefSurface3D from "./HeightmapReliefSurface3D";
 import CoatingPreview3D from "./CoatingPreview3D";
 import { attachContourWallLayers, createReliefWallAtlas, tintReliefBacking } from "./reliefWallMaterial";
-import { backingThicknessMm } from "../utils/printLayers";
+import { toAbsoluteReliefHeightMap } from "../utils/colorUtils";
+import {
+  backingThicknessMm,
+  clampedBackingThicknessMm,
+  MIN_BACKING_THICKNESS_MM,
+} from "../utils/printLayers";
 import { useOutlineFrame } from "../stores/converter/useOutlineFrame";
 import { useReliefWallLayers } from "../stores/converter/useReliefWallLayers";
 
@@ -737,7 +742,10 @@ function InteractiveModelViewer({
   coatingHeightMm = 0.08,
   printingLayerHeightMm = 0.08,
 }: InteractiveModelViewerProps) {
-  const spacerThick = backingThicknessMm(requestedBacking, printingLayerHeightMm);
+  const spacerThick = requestedBacking >= MIN_BACKING_THICKNESS_MM - 1e-9
+    ? clampedBackingThicknessMm(requestedBacking, printingLayerHeightMm)
+    : backingThicknessMm(requestedBacking, printingLayerHeightMm);
+  const reliefBaseThick = backingThicknessMm(requestedBacking, printingLayerHeightMm);
   const faceUp = useConverterStore((state) => effectiveViewingFace(state) === "up");
   const { scene } = useGLTF(url, true, true, configureGltfTransport);
   const groupRef = useRef<THREE.Group>(null);
@@ -1066,10 +1074,12 @@ function InteractiveModelViewer({
       width: outlineWidth, pitch: printingLayerHeightMm, backing: spacerThick,
       optical: previewColorLayerHeightMm, scale_x: scaleX, scale_y: scaleY,
       wire: enableCloisonne ? wireHeightMm : undefined,
-      heightmap_max: spatialHeightmapEnabled ? spacerThick + heightmapReliefMaxHeightMm : undefined,
-      heights: enableRelief && !spatialHeightmapEnabled ? Object.fromEntries(
-        Object.entries(colorHeightMap).map(([color, h]) => [color, spacerThick + h]),
-      ) : undefined,
+      heightmap_max: spatialHeightmapEnabled
+        ? reliefBaseThick + heightmapReliefMaxHeightMm
+        : undefined,
+      heights: enableRelief && !spatialHeightmapEnabled
+        ? toAbsoluteReliefHeightMap(colorHeightMap, reliefBaseThick)
+        : undefined,
     },
   );
   const backingMesh = useMemo(() => {

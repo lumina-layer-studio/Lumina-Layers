@@ -106,7 +106,7 @@ function buildReliefParams(state: ConverterState, spec: EffectiveConverterSpec) 
   const reliefMinimumTotalHeight = spec.reliefMinimum;
   const reliefHeightmapMaxHeight = spec.relief
     ? Math.max(
-      state.spacer_thick + state.heightmap_max_height,
+      spec.reliefBaseThickness + state.heightmap_max_height,
       reliefMinimumTotalHeight,
     )
     : state.heightmap_max_height;
@@ -115,7 +115,7 @@ function buildReliefParams(state: ConverterState, spec: EffectiveConverterSpec) 
       ? clampAbsoluteReliefHeightMap(
         toAbsoluteReliefHeightMap(
           state.color_height_map,
-          state.spacer_thick,
+          spec.reliefBaseThickness,
         ),
         reliefMinimumTotalHeight,
       )

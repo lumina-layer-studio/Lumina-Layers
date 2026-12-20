@@ -1664,3 +1664,146 @@ def test_relief_frame_uses_only_printed_puzzle_cells(puzzle_harness, tmp_path, m
     assert set.union(*colors) == expected
     assert rings == [expected, expected]
     assert scene.bounds[1, 2] == pytest.approx(.8 if sample == "peak" else 2.4)
+
+
+@pytest.mark.parametrize(
+    ("modeling_mode", "target_w_mm", "target_h_mm", "outline_width", "enable_relief"),
+    [
+        ("pixel", 40.0, 20.0, 1.0, False),
+        ("pixel", 40.0, 20.0, 1.0, True),
+        ("high-fidelity", 40.3, 20.15, 1.25, False),
+    ],
+)
+def test_puzzle_outline_matches_worker_grid_across_pixel_and_half_cell_widths(
+    puzzle_harness,
+    tmp_path,
+    monkeypatch,
+    modeling_mode: str,
+    target_w_mm: float,
+    target_h_mm: float,
+    outline_width: float,
+    enable_relief: bool,
+) -> None:
+    """Pixel-mode puzzles and half-pixel outline widths must export without grid mismatch or seam overlap."""
+    from api.routers.converter.export_materials import require_material_selection
+    from api.workers.converter_workers import _batch_extract_slots_from_3mf
+    from config import ModelingMode as CoreModelingMode
+    from core.cloisonne_mesh import _from_mesh
+    from core.converter import generate_preview_cached
+
+    for field in (
+        "config.TEMP_DIR",
+        "core.pipeline.s09_export_3mf.MODELS_DIR",
+        "core.pipeline.s11_glb_preview.OUTPUT_DIR",
+        "core.pipeline.s10_color_recipe.OUTPUT_DIR",
+    ):
+        monkeypatch.setattr(field, str(tmp_path))
+    monkeypatch.setattr("utils.stats.Stats._file", str(tmp_path / "stats.txt"))
+    monkeypatch.setattr(puzzle_router, "_batch_extract_slots_from_3mf", _batch_extract_slots_from_3mf)
+    monkeypatch.setattr(puzzle_router, "require_material_selection", require_material_selection)
+
+    img_path = tmp_path / f"puzzle_{modeling_mode}_{enable_relief}_{outline_width}.png"
+    Image.fromarray(np.full((200, 400, 3), [255, 0, 0], dtype=np.uint8)).save(img_path)
+    lut_path = tmp_path / "white_red_5layer.npz"
+    np.savez(
+        lut_path,
+        rgb=np.array([[255, 255, 255], [255, 0, 0]], dtype=np.uint8),
+        stacks=np.array([[0, 0, 0, 0, 0], [1, 1, 1, 1, 1]], dtype=np.int32),
+        color_mode="4-Color (RYBW)",
+        slot_names=np.array(["White", "Red", "Yellow", "Blue"]),
+    )
+    _preview_img, cache, _msg = generate_preview_cached(
+        image_path=str(img_path),
+        lut_path=str(lut_path),
+        target_width_mm=target_w_mm,
+        color_mode="4-Color (RYBW)",
+        modeling_mode=CoreModelingMode(modeling_mode),
+        quantize_colors=8,
+        enable_cleanup=False,
+    )
+
+    store = puzzle_harness["store"]
+    sid = store.create()
+    store.put(sid, "image_path", str(img_path))
+    store.put(sid, "lut_path", str(lut_path))
+    store.register_temp_file(sid, str(img_path))
+    store.register_temp_file(sid, str(lut_path))
+    store.put(sid, "preview_cache", externalize_preview_cache(sid, store, cache, root_dir=tmp_path))
+
+    if enable_relief:
+        h, w = cache["matched_rgb"].shape[:2]
+        gray = np.zeros((h, w), dtype=np.uint8)
+        gray[:, int(w * 0.75) :] = 255
+        store.put(sid, "heightmap_grayscale", gray)
+
+    puzzle_harness["pool"].submit = AsyncMock(side_effect=lambda worker, *args: worker(*args))
+    body = _generate_puzzle_body(sid)
+    body["params"].update(
+        rows=1,
+        cols=2,
+        seed=0,
+        target_height_mm=target_h_mm,
+        piece_width_mm=target_w_mm / 2.0,
+        piece_height_mm=target_h_mm,
+        target_piece_count=2,
+    )
+    body["params"]["params"].update(
+        lut_name=lut_path.stem,
+        target_width_mm=target_w_mm,
+        modeling_mode=modeling_mode,
+        color_mode="4-Color (RYBW)",
+        structure_mode="Single-sided",
+        spacer_thick=0.8,
+        separate_backing=True,
+        backing_output="same_project",
+        enable_outline=True,
+        outline_width=outline_width,
+        outline_through_backing=False,
+        enable_relief=enable_relief,
+        height_mode="heightmap" if enable_relief else None,
+        heightmap_max_height=2.4 if enable_relief else 5.0,
+        backing_infill_density_percent=100,
+        printer_id="bambu-x1c",
+        enable_wipe_tower_auto_placement=False,
+        enable_base_layer_height_modifier=False,
+    )
+
+    response = puzzle_harness["client"].post("/api/convert/generate-puzzle", json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()["piece_count"] == 2
+
+    path, _ = puzzle_harness["registry"].resolve(response.json()["download_url"].rsplit("/", 1)[-1])
+    scene = trimesh.load_scene(path, process=False)
+    dumped = scene.dump()
+    total_layers = 30 if enable_relief else 15
+    assert scene.bounds[1, 2] == pytest.approx(total_layers * 0.08)
+
+    solids_by_piece: dict[int, list[tuple[str, object]]] = {0: [], 1: []}
+    outline_layers_by_piece: list[set[int]] = []
+    for mesh in dumped:
+        name = str(mesh.metadata.get("name") or "")
+        piece_idx = 1 if name.endswith("_1") else 0
+        solid = _from_mesh(mesh)
+        solids_by_piece[piece_idx].append((name, solid))
+        if name.startswith("Outline"):
+            outline_layers_by_piece.append(
+                {i for i in range(total_layers) if solid.slice((i + 0.5) * 0.08).area() > 1e-6}
+            )
+
+    assert len(outline_layers_by_piece) == 2
+    expected_outline = (set(range(5, 10)) | set(range(25, 30))) if enable_relief else set(range(0, 5))
+    assert outline_layers_by_piece == [expected_outline, expected_outline]
+
+    for layer_idx in range(total_layers):
+        z = (layer_idx + 0.5) * 0.08
+        piece_unions = []
+        for piece_idx in (0, 1):
+            slices = [solid.slice(z) for _, solid in solids_by_piece[piece_idx]]
+            for a_idx in range(len(slices)):
+                for b_idx in range(a_idx + 1, len(slices)):
+                    assert (slices[a_idx] ^ slices[b_idx]).area() == pytest.approx(0.0, abs=1e-6)
+            union_cs = slices[0]
+            for extra in slices[1:]:
+                union_cs = union_cs + extra
+            piece_unions.append(union_cs)
+        assert (piece_unions[0] ^ piece_unions[1]).area() == pytest.approx(0.0, abs=1e-6)

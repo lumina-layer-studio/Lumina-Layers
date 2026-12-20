@@ -1663,3 +1663,34 @@ def _min_neck_pixels(config: PuzzleLayoutConfig) -> float:
     px_per_mm_y = config.height_px / max(config.total_height_mm, 1e-6)
     px_per_mm = min(px_per_mm_x, px_per_mm_y)
     return max(1.0, config.min_neck_width_mm * px_per_mm)
+
+
+def puzzle_frame_mask(layout: PuzzleLayout, piece: PuzzlePiece, size: tuple[int, int], radius: int) -> np.ndarray:
+    """Sample the uncut outside band and continue the cut clearance through it."""
+    from scipy.ndimage import distance_transform_edt
+
+    width, height = size
+    x0, y0, x1, y1 = piece.bbox_px
+    sx, sy = width / (x1 - x0), height / (y1 - y0)
+    pad = radius + 1
+    # Include neighbouring polygons even when only their expanded bands reach this crop.
+    halo = 2 * pad
+    local = (sx, 0., 0., sy, halo - x0 * sx, halo - y0 * sy)
+    window = box(x0 - halo / sx, y0 - halo / sy, x1 + halo / sx, y1 + halo / sy)
+    own = affine_transform(Polygon(piece.polygon_px, piece.holes_px), local)
+    others = union_all([
+        affine_transform(Polygon(other.polygon_px, other.holes_px), local)
+        for other in layout.pieces if other.label != piece.label and window.intersects(box(*other.bbox_px))
+    ])
+    body = own.union(others)
+    ring = body.buffer(radius).difference(body)
+    xs = np.arange(width + 2 * halo)[None, :] + .5
+    ys = np.arange(height + 2 * halo)[:, None] + .5
+    result = contains_xy(ring, xs, ys)
+    if not others.is_empty and result.any():
+        here = distance_transform_edt(~contains_xy(own, xs, ys))
+        there = distance_transform_edt(~contains_xy(others, xs, ys))
+        # One worker cell per side at an exterior cut endpoint. Never grow into a tab.
+        belongs = here < there
+        result &= cv2.erode(belongs.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+    return result[pad:-pad, pad:-pad]

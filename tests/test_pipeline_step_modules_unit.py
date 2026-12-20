@@ -1854,13 +1854,8 @@ class TestS06VoxelBuilding:
 class TestS08AuxiliaryMeshes:
     """S08 auxiliary mesh regression tests."""
 
-    class _FakeMesher:
-        def generate_mesh(self, _matrix, mat_id, height_px=None):
-            if mat_id != -2:
-                return None
-            return trimesh.creation.box(extents=(1.0, 1.0, 1.0))
-
     def test_separate_backing_mesh_uses_selected_backing_color_id(self):
+        from core.mesh_generators import VoxelMesher
         from core.pipeline.s08_auxiliary_meshes import run
 
         scene = trimesh.Scene()
@@ -1879,7 +1874,7 @@ class TestS08AuxiliaryMeshes:
                 1: [0, 255, 255, 255],
             },
             "transform": np.eye(4),
-            "mesher": self._FakeMesher(),
+            "mesher": VoxelMesher(),
             "separate_backing": True,
             "backing_color_id": -2,
             "separate_backing_color_id": 1,
@@ -1925,7 +1920,7 @@ class TestS08AuxiliaryMeshes:
             "preview_colors": {0: [255, 255, 255, 255]},
             "slot_names": ["White"],
             "material_types": {"White": "PETG"},
-            "transform": np.eye(4),
+            "transform": np.diag([1., 1., layer_height, 1.]),
             "mesher": HighFidelityMesher(disable_material_dilation=True),
             "structure_mode": "Double-sided",
             "separate_backing": False,

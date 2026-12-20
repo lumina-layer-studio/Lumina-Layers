@@ -201,6 +201,7 @@ function buildOutline(state: ConverterState): AdvancedParamsOutline {
   return {
     enable_outline: true,
     outline_width: state.outline_width,
+    ...(state.outline_through_backing && { outline_through_backing: true }),
   };
 }
 

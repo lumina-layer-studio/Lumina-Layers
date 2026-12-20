@@ -227,6 +227,7 @@ export interface ConverterDocumentState {
   heightmap_max_height: number;
   enable_outline: boolean;
   outline_width: number;
+  outline_through_backing: boolean;
   enable_cloisonne: boolean;
   cloisonne_wire_source: CloisonneWireSource;
   cloisonne_fill_mode: CloisonneFillMode;
@@ -651,6 +652,7 @@ export interface ConverterActions {
   setColorHeightMap: (map: Record<string, number>) => void;
   setHeightmapMaxHeight: (height: number) => void;
   setEnableOutline: (enabled: boolean) => void;
+  setOutlineThroughBacking: (enabled: boolean) => void;
   setOutlineWidth: (width: number) => void;
   setEnableCloisonne: (enabled: boolean) => void;
   setCloisonneWireSource: (source: CloisonneWireSource) => void;

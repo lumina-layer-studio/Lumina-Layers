@@ -25,6 +25,7 @@ import tempfile
 from typing import Iterable
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+from core.vector_engine import VectorProcessor as RealVectorProcessor
 
 import numpy as np
 import pytest
@@ -96,6 +97,41 @@ def _matched_shapes_for_fixture() -> list[dict]:
     ]
 
 
+def _build_test_frame(analysis, outline_width_mm, base_aux_color, base_aux_material_name, ctx, export_color_mode=None):
+    processor = RealVectorProcessor.__new__(RealVectorProcessor)
+    processor._init_runtime_defaults()
+    processor.color_mode = export_color_mode or ctx.get("color_mode", "4-Color RYBW")
+    processor.layer_height_mm = ctx.get("layer_height_mm", .08)
+    processor.material_source = ctx.get("material_source", "lut")
+    processor.enable_outline = True
+    processor.outline_width_mm = outline_width_mm
+    # Focus these geometry fixtures on the ring. The bridge assigns the material.
+    analysis = SimpleNamespace(
+        bbox=vars(analysis).get("bbox", (0., 0., 100., 80.)), scale_factor=analysis.scale_factor,
+        matched_shapes=[], stage_timings={}, num_layers=analysis.num_layers, num_channels=1,
+        slot_names=[base_aux_material_name], preview_colors={0: base_aux_color},
+        silhouette=unary_union([item["geometry"] for item in analysis.matched_shapes]),
+    )
+    from core.task_parallelism import task_parallelism_worker_scope
+    with task_parallelism_worker_scope():
+        scene = processor.build_mesh(analysis, ctx["spacer_thick"], ctx["structure_mode"])
+    from core.pipeline.vector_branch import style_vector_outline
+    style_vector_outline(scene, ctx, analysis.preview_colors, analysis.slot_names)
+    return scene.geometry.get("Outline")
+
+
+def _mock_assembly(processor, scene):
+    def build_mesh(analysis, thickness_mm, structure_mode, **options):
+        if processor.enable_outline:
+            ring = _build_test_frame(analysis, processor.outline_width_mm, analysis.preview_colors[0],
+                                     analysis.slot_names[0], dict(spacer_thick=thickness_mm,
+                                     structure_mode=structure_mode), processor.color_mode)
+            if ring is not None:
+                scene.add_geometry(ring, geom_name="Outline", node_name="Outline")
+        return scene
+    processor.build_mesh.side_effect = build_mesh
+
+
 def _build_fake_processor(
     scene: trimesh.Scene,
     color_mode: str,
@@ -149,7 +185,7 @@ def _build_fake_processor(
     fake_analysis.silhouette = unary_union([s["geometry"] for s in fake_analysis.matched_shapes])
     fake_analysis.image_vectorizer_bounds = None
     vp.analyze_svg.return_value = fake_analysis
-    vp.build_mesh.return_value = scene
+    _mock_assembly(vp, scene)
     vp.render_preview = MagicMock(return_value=np.zeros((100, 100, 4), dtype=np.uint8))
     return vp
 
@@ -216,7 +252,7 @@ def _build_material_archive_outline_bridge_fixture() -> tuple[MagicMock, trimesh
     processor.gradient_color_bands = None
     processor.img_processor = MagicMock()
     processor.analyze_svg.return_value = analysis
-    processor.build_mesh.return_value = scene
+    _mock_assembly(processor, scene)
     return processor, scene
 
 
@@ -419,7 +455,6 @@ def test_vector_outline_height_matches_structure_mode(
     锁定：单面为底板 + 1 组彩色层，双面为底板 + 2 组彩色层。
     """
     from config import PrinterConfig
-    from core.pipeline.vector_branch import _generate_vector_outline_mesh
 
     analysis = SimpleNamespace()
     analysis.matched_shapes = _matched_shapes_for_fixture()
@@ -432,7 +467,7 @@ def test_vector_outline_height_matches_structure_mode(
         "enable_coating": False,
     }
 
-    outline_mesh = _generate_vector_outline_mesh(
+    outline_mesh = _build_test_frame(
         analysis=analysis,
         outline_width_mm=2.0,
         base_aux_color=[255, 255, 255, 255],
@@ -453,7 +488,6 @@ def test_vector_outline_uses_one_canonical_build_for_closed_material_ring() -> N
     """Outline preparation stays on the unified physical-grid path."""
 
     from core.pipeline import vector_branch
-    from core.pipeline.vector_branch import _generate_vector_outline_mesh
 
     analysis = MagicMock()
     analysis.matched_shapes = _matched_shapes_for_fixture()
@@ -467,11 +501,9 @@ def test_vector_outline_uses_one_canonical_build_for_closed_material_ring() -> N
         "enable_coating": False,
     }
 
-    with patch(
-        "core.pipeline.vector_branch.build_vector_layered_volume",
-        wraps=vector_branch.build_vector_layered_volume,
-    ) as build_mock:
-        outline_mesh = _generate_vector_outline_mesh(
+    from core import vector_engine
+    with patch.object(vector_engine, "_frame_slabs", wraps=vector_engine._frame_slabs) as build_mock:
+        outline_mesh = _build_test_frame(
             analysis=analysis,
             outline_width_mm=2.0,
             base_aux_color=[255, 255, 255, 255],
@@ -489,16 +521,15 @@ def test_vector_outline_uses_one_canonical_build_for_closed_material_ring() -> N
     assert np.unique(outline_mesh.visual.face_colors, axis=0).tolist() == [
         [255, 255, 255, 255]
     ]
-    [slab] = build_mock.call_args.args[0]
+    ring = build_mock.call_args.args[0]
     source_fill = unary_union(
         [shape["geometry"] for shape in analysis.matched_shapes]
     )
-    assert slab["geometry"].intersection(source_fill).area == pytest.approx(0.0)
+    assert ring.intersection(source_fill).area == pytest.approx(0.0)
 
 
 def test_double_sided_vector_outline_stays_between_coating_faces() -> None:
     """Material vector outlines must use export mode and effective layer height."""
-    from core.pipeline.vector_branch import _generate_vector_outline_mesh
 
     analysis = MagicMock()
     analysis.matched_shapes = _matched_shapes_for_fixture()
@@ -516,7 +547,7 @@ def test_double_sided_vector_outline_stays_between_coating_faces() -> None:
         "coating_height_mm": coating_height,
     }
 
-    outline_mesh = _generate_vector_outline_mesh(
+    outline_mesh = _build_test_frame(
         analysis=analysis,
         outline_width_mm=2.0,
         base_aux_color=[255, 255, 255, 255],
@@ -545,7 +576,6 @@ def test_vector_outline_miter_spikes_stay_within_requested_width() -> None:
     手测回归：Vector Magic SVG 的尖角经 miter buffer 后在右上角多出白色凸块。
     这里锁定 outline 不能超过 ``源 bounds + outline_width``。
     """
-    from core.pipeline.vector_branch import _generate_vector_outline_mesh
 
     source = Polygon([(0.0, 0.0), (100.0, 50.0), (0.0, 100.0)])
     analysis = SimpleNamespace()
@@ -562,7 +592,7 @@ def test_vector_outline_miter_spikes_stay_within_requested_width() -> None:
     analysis.num_layers = 1
     outline_width = 10.0
 
-    outline_mesh = _generate_vector_outline_mesh(
+    outline_mesh = _build_test_frame(
         analysis=analysis,
         outline_width_mm=outline_width,
         base_aux_color=[255, 255, 255, 255],
@@ -579,8 +609,8 @@ def test_vector_outline_miter_spikes_stay_within_requested_width() -> None:
     from core.vector_structure import resolve_structure_plan
 
     min_x, min_y, max_x, max_y = resolve_structure_plan(analysis).body.bounds
-    mesh_min_x, mesh_min_y = outline_mesh.bounds[0, :2]
-    mesh_max_x, mesh_max_y = outline_mesh.bounds[1, :2]
+    mesh_min_x, mesh_min_y = -outline_mesh.bounds[1, :2]
+    mesh_max_x, mesh_max_y = -outline_mesh.bounds[0, :2]
     assert outline_mesh.metadata["vector_layer_geometry"]["grid_mm"] == _OUTLINE_GRID_MM
     eps = _OUTLINE_GRID_MM / 2
 
@@ -601,7 +631,6 @@ def test_vector_outline_matches_single_sided_export_transform() -> None:
     LUM-20260602-001 回归：单面 vector 主体会做 SVG Y 轴翻转和 X 镜像，
     Outline 也必须做同样变换，否则导出的 3MF 中外轮廓和本体错位。
     """
-    from core.pipeline.vector_branch import _generate_vector_outline_mesh
 
     shape = box(10.0, 15.0, 70.0, 60.0)
     analysis = SimpleNamespace()
@@ -619,7 +648,7 @@ def test_vector_outline_matches_single_sided_export_transform() -> None:
     analysis.bbox = (0.0, 0.0, 100.0, 80.0)
     outline_width = 5.0
 
-    outline_mesh = _generate_vector_outline_mesh(
+    outline_mesh = _build_test_frame(
         analysis=analysis,
         outline_width_mm=outline_width,
         base_aux_color=[255, 255, 255, 255],
@@ -647,7 +676,6 @@ def test_vector_outline_material_archive_uses_processor_export_color_mode() -> N
     ``"5-Color Extended"``, the Outline helper must use the processor/export
     color mode so its X mirror decision matches the body scene.
     """
-    from core.pipeline.vector_branch import _generate_vector_outline_mesh
 
     shape = box(10.0, 15.0, 70.0, 60.0)
     analysis = SimpleNamespace()
@@ -664,7 +692,7 @@ def test_vector_outline_material_archive_uses_processor_export_color_mode() -> N
     analysis.num_layers = 6
     analysis.bbox = (0.0, 0.0, 100.0, 80.0)
 
-    outline_mesh = _generate_vector_outline_mesh(
+    outline_mesh = _build_test_frame(
         analysis=analysis,
         outline_width_mm=5.0,
         base_aux_color=[255, 255, 255, 255],
@@ -692,7 +720,6 @@ def test_vector_coating_covers_outline_expanded_footprint() -> None:
     coating footprint stays on the original backing and leaves the outward
     outline ring uncovered/misaligned.
     """
-    from core.pipeline.vector_branch import _generate_vector_outline_mesh
     from core.vector_engine import VectorProcessor
 
     shape = box(10.0, 15.0, 70.0, 60.0)
@@ -735,21 +762,7 @@ def test_vector_coating_covers_outline_expanded_footprint() -> None:
         structure_mode="Single-sided",
         backing_color_id=0,
     )
-    outline_mesh = _generate_vector_outline_mesh(
-        analysis=analysis,
-        outline_width_mm=5.0,
-        base_aux_color=[255, 255, 255, 255],
-        base_aux_material_name="White",
-        ctx={
-            "spacer_thick": 1.6,
-            "structure_mode": "Single-sided",
-            "color_mode": "Material Archive",
-            "enable_coating": True,
-            "coating_height_mm": 0.08,
-        },
-        export_color_mode="Material Archive",
-    )
-
+    outline_mesh = scene.geometry["Outline"]
     assert "Coating" in scene.geometry
     assert outline_mesh is not None
     coating = scene.geometry["Coating"]
@@ -813,8 +826,8 @@ def test_vector_preview_material_archive_skips_export_outline_generation(
         "core.vector_engine.VectorProcessor.build_preview_cache",
         return_value=raster_cache,
     ), patch.object(
-        vector_branch,
-        "_generate_vector_outline_mesh",
+        processor,
+        "build_mesh",
         side_effect=AssertionError(
             "quick preview must not build export-domain Outline geometry"
         ),
@@ -1215,7 +1228,7 @@ def _build_8color_fake_processor(
     fake_analysis.scale_factor = 1.0
     fake_analysis.bbox = (0.0, 0.0, 100.0, 100.0)
     vp.analyze_svg.return_value = fake_analysis
-    vp.build_mesh.return_value = scene
+    _mock_assembly(vp, scene)
     vp.render_preview = MagicMock(
         return_value=np.zeros((100, 100, 4), dtype=np.uint8)
     )

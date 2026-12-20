@@ -250,8 +250,24 @@ export const converterAdvancedTranslations: Record<string, TranslationEntry> = {
     en: "Enable Outline",
   },
   outline_enable_hint: {
-    zh: "沿作品外缘生成一圈可以调整宽度的边框。",
-    en: "Adds an adjustable border around the outside edge of the design.",
+    zh: "沿作品外缘生成可调宽度的边框。旧预览仅显示近似轮廓。",
+    en: "Adds an adjustable border around the design. Older previews show an approximate outline.",
+  },
+  outline_through_backing_label: {
+    zh: "外轮廓贯穿底板",
+    en: "Extend Outline Through Backing",
+  },
+  outline_through_off: {
+    zh: "底板延伸到外缘，侧面可见底板颜色。",
+    en: "The backing extends to the edge. Its color is visible on the sides.",
+  },
+  outline_through_on: {
+    zh: "侧面保持整圈轮廓色。使用不同耗材时，底板每层可能需要换料。",
+    en: "The outline covers the entire sidewall. Different filaments may require a swap on every backing layer.",
+  },
+  outline_through_relief: {
+    zh: "不同高度的彩层可能在侧面形成多段色带。",
+    en: "Color layers at different heights may form several bands on the sides.",
   },
   outline_width_hint: {
     zh: "外描边线条的宽度（毫米）。值越大轮廓线越粗，值越小轮廓线越细。",

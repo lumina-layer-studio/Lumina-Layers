@@ -249,6 +249,7 @@ export function exportConverterRecipe(
     outline: {
       enable_outline: state.enable_outline,
       outline_width: state.outline_width,
+      outline_through_backing: state.outline_through_backing,
     },
     cloisonne: {
       enable_cloisonne: state.enable_cloisonne,

@@ -383,6 +383,8 @@ def convert_image_to_3d(
     workshop_form_plan: dict | None = None,
     selected_material_revisions: Optional[List[Dict[str, object]]] = None,
     embed_lumina_materials_metadata: bool = True,
+    outline_through_backing: bool = False,
+    frame_crop: dict | None = None,
 ) -> tuple[str | None, str | None, Image.Image | None, str, str | None]:
     """Main conversion function: Convert image to 3D model.
     主要转换函数：将图像转换为 3D 模型。
@@ -525,6 +527,8 @@ def convert_image_to_3d(
         "coating_height_mm": coating_height_mm,
         "coating_material": coating_material,
         "backing_output": backing_output,
+        "outline_through_backing": outline_through_backing,
+        "frame_crop": frame_crop,
         "hue_weight": hue_weight,
         "chroma_gate": chroma_gate,
         "matched_rgb_path": matched_rgb_path,
@@ -878,6 +882,8 @@ def generate_final_model(
     workshop_form_plan: dict | None = None,
     selected_material_revisions: Optional[List[Dict[str, object]]] = None,
     embed_lumina_materials_metadata: bool = True,
+    outline_through_backing: bool = False,
+    frame_crop: dict | None = None,
 ) -> tuple[str | None, str | None, Image.Image | None, str, str | None]:
     """Wrapper function for generating final model.
     包装函数，用于生成最终模型。
@@ -1058,6 +1064,8 @@ def generate_final_model(
         coating_height_mm=coating_height_mm,
         coating_material=coating_material,
         backing_output=backing_output,
+        outline_through_backing=outline_through_backing,
+        frame_crop=frame_crop,
         hue_weight=hue_weight,
         chroma_gate=chroma_gate,
         matched_rgb_path=matched_rgb_path,

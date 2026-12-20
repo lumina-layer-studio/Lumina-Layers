@@ -29,6 +29,7 @@ import { createPreviewSpace, type PreviewSpaceBounds } from "../utils/previewSpa
 import HeightmapReliefSurface3D from "./HeightmapReliefSurface3D";
 import CoatingPreview3D from "./CoatingPreview3D";
 import { attachContourWallLayers, createReliefWallAtlas, tintReliefBacking } from "./reliefWallMaterial";
+import { useOutlineFrame } from "../stores/converter/useOutlineFrame";
 import { useReliefWallLayers } from "../stores/converter/useReliefWallLayers";
 
 type LuminaWindow = Window & { __luminaPreviewStart?: number };
@@ -80,6 +81,7 @@ export interface InteractiveModelViewerProps {
   structureMode?: string;  // "Double-sided" | "Single-sided"
   enableOutline?: boolean;   // 是否启用外轮廓预览，默认 false
   outlineWidth?: number;     // 外轮廓厚度 (mm)，默认 2.0
+  outlineThroughBacking?: boolean;
   separateBacking?: boolean; // 是否启用分离底板，默认 false
   wireMapUrl?: string | null;
   invertWireMap?: boolean;
@@ -714,11 +716,11 @@ function InteractiveModelViewer({
   enableOutline = false,
   outlineWidth = 2.0,
   separateBacking = false,
+  outlineThroughBacking = false,
   enableCloisonne = false,
   wireMapUrl, invertWireMap, hollowCloisonne = false,
   wireWidthMm = 0.4,
   wireHeightMm = 0.1,
-  enableFridgeMagnet = false,
   rasterCellSize,
   puzzleOverlayEnabled = false,
   puzzleOverlayUrl = null,
@@ -1050,11 +1052,24 @@ function InteractiveModelViewer({
   );
   const visibleColorHeightMm = spatialHeightmapEnabled
     ? Math.max(0.08, heightmapReliefMaxHeightMm)
-    : Math.max(0, outlinePreviewHeight - Math.max(0, spacerThick));
+    : Math.max(0, outlinePreviewHeight - Math.max(0, spacerThick)) / (structureMode.includes("Double") ? 2 : 1);
 
   // ---- White backing plate mesh ----
   const isDoubleSided =
     applyQuickPreviewGeometry && shouldMirrorPreview(structureMode, enableRelief);
+  const frame = useOutlineFrame(
+    applyQuickPreviewGeometry && enableOutline ? sidewallSessionId : null,
+    sidewallRevision, url + (heightmapReliefUrl ?? ""), {
+      face: isDoubleSided ? "double" : faceUp ? "up" : "down",
+      width: outlineWidth, pitch: printingLayerHeightMm, backing: spacerThick,
+      optical: previewColorLayerHeightMm, scale_x: scaleX, scale_y: scaleY,
+      wire: enableCloisonne ? wireHeightMm : undefined,
+      heightmap_max: spatialHeightmapEnabled ? spacerThick + heightmapReliefMaxHeightMm : undefined,
+      heights: enableRelief && !spatialHeightmapEnabled ? Object.fromEntries(
+        Object.entries(colorHeightMap).map(([color, h]) => [color, spacerThick + h]),
+      ) : undefined,
+    },
+  );
   const backingMesh = useMemo(() => {
     // When GLB contains backing_plate: use it directly (Requirement 2.2, 2.4)
     if (backingPlateMesh) {
@@ -1349,6 +1364,8 @@ function InteractiveModelViewer({
       </group>
       {/* 外轮廓预览 */}
       <OutlineFrame3D
+        frame={frame}
+        backingRgba={layers?.backing_rgba}
         enabled={applyQuickPreviewGeometry && enableOutline}
         outlineWidth={outlineWidth}
         backingPlateMesh={backingMesh}
@@ -1356,9 +1373,10 @@ function InteractiveModelViewer({
         modelMaxZ={outlinePreviewHeight}
         spacerThick={spacerThick}
         separateBacking={separateBacking}
+        through={outlineThroughBacking}
         isDoubleSided={isDoubleSided}
         rasterCellSize={rasterCellSize}
-        fillInteriorHoles={enableFridgeMagnet}
+        fillInteriorHoles={false}
         previewSpace={previewSpace}
       />
       {/* 景泰蓝金色线条预览 */}

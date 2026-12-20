@@ -726,6 +726,14 @@ export function exportsSeparateBackingProject(state: ConverterState): boolean {
     !state.enable_relief && !state.batchMode && !state.puzzleEnabled && !state.largeFormatEnabled && !state.modelSurfaceEnabled;
 }
 
+export function canExtendOutline(state: ConverterState): boolean {
+  return state.enable_outline && state.separate_backing && !exportsSeparateBackingProject(state) && !state.modelSurfaceEnabled;
+}
+
+export function extendOutlineThroughBacking(state: ConverterState): boolean {
+  return canExtendOutline(state) && state.outline_through_backing === true;
+}
+
 export function resolveEffectiveConverterSpec(
   state: ConverterState,
   settings: SettingsState,

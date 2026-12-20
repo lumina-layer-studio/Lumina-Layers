@@ -18,7 +18,7 @@ from core.errors import CloisonneChamberError
 
 from config import PrinterConfig, get_source_kind
 from core.color_similarity import parse_hex_color
-from core.print_layers import magnet_layer_counts, resolve_export_plan
+from core.print_layers import magnet_layer_counts, relief_layer_counts, resolve_export_plan
 
 _log = get_logger(__name__)
 
@@ -541,58 +541,14 @@ def _build_voxel_matrix_faceup(
     return full_matrix, backing_metadata
 
 
-def _build_relief_voxel_matrix(
-    matched_rgb,
-    material_matrix,
-    mask_solid,
-    color_height_map,
-    default_height,
-    structure_mode,
-    backing_color_id,
-    pixel_scale,
-    height_matrix=None,
-    global_max_height=None,
-    height_identity_rgb=None,
-    *,
-    minimum_backing_layers: int = 0,
+def relief_columns(
+    matched_rgb: np.ndarray, material_matrix: np.ndarray, mask_solid: np.ndarray,
+    color_height_map: dict[str, float], default_height: float, layer_height_mm: float, *,
+    height_identity_rgb: np.ndarray | None = None, height_matrix: np.ndarray | None = None,
+    minimum_backing_layers: int = 0, global_max_height: float | None = None,
     backing_mask: np.ndarray | None = None,
-    layer_height_mm: float = PrinterConfig.LAYER_HEIGHT,
-):
-    """Build 2.5D relief voxel matrix with per-color or per-pixel variable heights.
-    构建 2.5D 浮雕体素矩阵，支持按颜色或按像素的可变高度。
-
-    Supports two modes:
-    1. Color height map mode (default): heights assigned by color
-    2. Heightmap mode: heights from external grayscale heightmap (per-pixel)
-
-    Physical Model:
-    - Each color region has its own target height (Target_Z)
-    - Optical thickness is material_matrix.shape[2] * layer height
-    - Bottom layers (base): Z=0 to Z=(Target_Z - optical thickness) - filled with backing_color_id
-    - Top layers (optical): Z=(Target_Z - optical thickness) to Z=Target_Z - filled with material layers
-
-    Args:
-        matched_rgb (np.ndarray): (H, W, 3) display RGB after replacements.
-        height_identity_rgb (np.ndarray | None): Stable (H, W, 3) source RGB
-            used only for color-height lookup. Replacements must never mutate
-            this identity plane. When omitted, ``matched_rgb`` preserves the
-            legacy behaviour.
-        material_matrix (np.ndarray): (H, W, N) material matrix for optical layers
-        mask_solid (np.ndarray): (H, W) boolean mask of the optical artwork
-        backing_mask (np.ndarray | None): Physical backing footprint. Where there
-            is no artwork, only backing fills the configured thickness or heightmap.
-        color_height_map (dict): dict mapping hex colors to heights in mm
-        default_height (float): default height in mm for colors not in map
-        structure_mode (str): "Double-sided" or "Single-sided"
-        backing_color_id (int): backing material ID (0-7)
-        pixel_scale (float): mm per pixel
-        height_matrix (np.ndarray | None): optional (H, W) float32 per-pixel height matrix
-        global_max_height (float | None): if provided, forces max Z height across all tiles
-            for consistent relief height in large-format mode (大画幅全局最大高度)
-
-    Returns:
-        tuple: (full_matrix, backing_metadata)
-    """
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, int, float]:
+    """Quantize the column heights once without allocating a three-dimensional volume."""
     color_height_map = _normalize_color_height_map(color_height_map)
 
     target_h, target_w = material_matrix.shape[:2]
@@ -644,11 +600,11 @@ def _build_relief_voxel_matrix(
     else:
         occupied = mask_solid | footprint if backing_mask is not None else mask_solid
         max_height_mm = np.max(pixel_heights[occupied]) if np.any(occupied) else default_height
-    max_z_layers = max(OPTICAL_LAYERS + 1, int(np.ceil(round(max_height_mm / layer_height, 12))))
+    max_z_layers = max(OPTICAL_LAYERS + 1, int(relief_layer_counts(max_height_mm, layer_height)))
 
     # Painted columns reserve space for the optical recipe above their backing.
     # A backing-only column has no recipe to subtract from its physical height.
-    requested_layers = np.ceil(np.round(np.maximum(layer_height, pixel_heights) / layer_height, 12)).astype(int)
+    requested_layers = relief_layer_counts(np.maximum(layer_height, pixel_heights), layer_height)
     optical_start_z = np.clip(requested_layers, OPTICAL_LAYERS + minimum_backing_layers, max_z_layers) - OPTICAL_LAYERS
     backing_z_max_map = np.where(footprint, optical_start_z - 1, -1)
     if backing_mask is not None:
@@ -660,6 +616,69 @@ def _build_relief_voxel_matrix(
     backing_z_min_map = np.where(backing_z_max_map >= 0, 0, -1)
     last_backing_z = int(backing_z_max_map.max(initial=-1))
     max_z_layers = max(max_z_layers, last_backing_z + 1)
+    return optical_start_z, backing_z_min_map, backing_z_max_map, max_z_layers, max_height_mm
+
+
+def _build_relief_voxel_matrix(
+    matched_rgb: np.ndarray,
+    material_matrix: np.ndarray,
+    mask_solid: np.ndarray,
+    color_height_map: dict[str, float],
+    default_height: float,
+    structure_mode: str,
+    backing_color_id: int,
+    pixel_scale: float,
+    height_matrix: np.ndarray | None = None,
+    global_max_height: float | None = None,
+    height_identity_rgb: np.ndarray | None = None,
+    *,
+    minimum_backing_layers: int = 0,
+    backing_mask: np.ndarray | None = None,
+    layer_height_mm: float = PrinterConfig.LAYER_HEIGHT,
+) -> tuple[np.ndarray, dict]:
+    """Build 2.5D relief voxel matrix with per-color or per-pixel variable heights.
+    构建 2.5D 浮雕体素矩阵，支持按颜色或按像素的可变高度。
+
+    Supports two modes:
+    1. Color height map mode (default): heights assigned by color
+    2. Heightmap mode: heights from external grayscale heightmap (per-pixel)
+
+    Physical Model:
+    - Each color region has its own target height (Target_Z)
+    - Optical thickness is material_matrix.shape[2] * layer height
+    - Bottom layers (base): Z=0 to Z=(Target_Z - optical thickness) - filled with backing_color_id
+    - Top layers (optical): Z=(Target_Z - optical thickness) to Z=Target_Z - filled with material layers
+
+    Args:
+        matched_rgb (np.ndarray): (H, W, 3) display RGB after replacements.
+        height_identity_rgb (np.ndarray | None): Stable (H, W, 3) source RGB
+            used only for color-height lookup. Replacements must never mutate
+            this identity plane. When omitted, ``matched_rgb`` preserves the
+            legacy behaviour.
+        material_matrix (np.ndarray): (H, W, N) material matrix for optical layers
+        mask_solid (np.ndarray): (H, W) boolean mask of the optical artwork
+        backing_mask (np.ndarray | None): Physical backing footprint. Where there
+            is no artwork, only backing fills the configured thickness or heightmap.
+        color_height_map (dict): dict mapping hex colors to heights in mm
+        default_height (float): default height in mm for colors not in map
+        structure_mode (str): "Double-sided" or "Single-sided"
+        backing_color_id (int): backing material ID (0-7)
+        pixel_scale (float): mm per pixel
+        height_matrix (np.ndarray | None): optional (H, W) float32 per-pixel height matrix
+        global_max_height (float | None): if provided, forces max Z height across all tiles
+            for consistent relief height in large-format mode (大画幅全局最大高度)
+
+    Returns:
+        tuple: (full_matrix, backing_metadata)
+    """
+    target_h, target_w, OPTICAL_LAYERS = material_matrix.shape
+    layer_height = layer_height_mm
+    optical_start_z, backing_z_min_map, backing_z_max_map, max_z_layers, max_height_mm = relief_columns(
+        matched_rgb, material_matrix, mask_solid, color_height_map, default_height, layer_height_mm,
+        height_identity_rgb=height_identity_rgb, height_matrix=height_matrix,
+        minimum_backing_layers=minimum_backing_layers, global_max_height=global_max_height, backing_mask=backing_mask,
+    )
+    last_backing_z = int(backing_z_max_map.max(initial=-1))
     full_matrix = np.full((max_z_layers, target_h, target_w), -1, dtype=int)
 
     for z in range(last_backing_z + 1):

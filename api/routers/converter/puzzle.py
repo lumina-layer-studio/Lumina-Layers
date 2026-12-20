@@ -940,6 +940,8 @@ async def _generate_puzzle_in_workspace(
         )
 
     cache_fields = {"matched_rgb", "mask_solid", "backing_mask", "preview_rgba"}
+    if generate_params.enable_outline and generate_params.enable_relief:
+        cache_fields.update({"height_identity_rgb", "material_matrix"})
     if session_material_source == "material_archive":
         cache_fields.update({"quantized_image", "material_matrix"})
     cache = _require_puzzle_cache(session_data, fields=cache_fields)
@@ -1045,6 +1047,12 @@ async def _generate_puzzle_in_workspace(
         else CoreModelingMode(generate_params.modeling_mode.value)
     )
     heightmap_grayscale = session_data.get("heightmap_grayscale")
+    from .relief import tiled_frame_schedule
+    from core.print_layers import resolve_layer_height_mm
+
+    frame_schedule = tiled_frame_schedule(
+        cache, generate_params, heightmap_grayscale, resolve_layer_height_mm(common_worker_params),
+    )
 
     warnings = list(layout.warnings)
 
@@ -1167,6 +1175,17 @@ async def _generate_puzzle_in_workspace(
             "material_max_layer_count": dynamic_material_settings[2],
             "material_delta_e00_tolerance": dynamic_material_settings[3],
         }
+        if generate_params.enable_outline:
+            from core.puzzle import puzzle_frame_mask
+
+            h, w = assets.rgba.shape[:2]
+            radius = max(1, round(generate_params.outline_width * w / worker_params["target_width_mm"]))
+            ring = puzzle_frame_mask(layout, piece, (w, h), radius)
+            worker_params["frame_crop"] = {
+                "schedule": frame_schedule,
+                "label": piece.label,
+                "path": _save_npy_array(work_dir / f"{piece_prefix}frame.npy", ring),
+            }
         if assets.backing_mask is not None:
             worker_params["backing_mask_path"] = _save_npy_array(
                 work_dir / f"{piece_prefix}backing.npy", assets.backing_mask,

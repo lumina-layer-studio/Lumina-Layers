@@ -51,7 +51,7 @@ def _run_s08_outline_case(
             "pixel_scale": pixel_scale,
             "total_layers": total_layers,
             "preview_colors": {0: [255, 255, 255, 255]},
-            "transform": np.eye(4),
+            "transform": np.diag([pixel_scale, pixel_scale, PrinterConfig.LAYER_HEIGHT, 1.]),
             "mesher": mesher,
             "separate_backing": False,
             "enable_cloisonne": False,

@@ -10,7 +10,7 @@ export const PRESET_OPTION_KEYS = {
   advanced: ["enable_cleanup", "separate_backing", "backingOutput", "use_lut_constrained",
     "auto_dynamic_range", "high_precision_3d_preview", "hue_enable", "chroma_gate", "quantize_colors_unlocked",
     "materialLayersUnlocked"],
-  outline: ["enable_outline", "outline_width"],
+  outline: ["enable_outline", "outline_width", "outline_through_backing"],
   coating: ["enable_coating", "coating_height_mm"],
 } as const;
 export type PresetOptions = Record<keyof typeof PRESET_OPTION_KEYS, boolean>;
@@ -99,6 +99,7 @@ export function captureConversionParameters(state: ConverterState): ConversionPa
     materialLayersUnlocked: state.materialLayersUnlocked,
     enable_outline: state.enable_outline,
     outline_width: state.outline_width,
+    outline_through_backing: state.outline_through_backing,
     enable_coating: state.enable_coating,
     coating_height_mm: normalizeCoatingHeightMm(state.coating_height_mm),
     lut_names: state.lut_names,
@@ -132,7 +133,7 @@ function normalizeParameters(value: unknown): ConversionParameters | null {
       typeof p.selectedNativeBrandKey !== "string" ||
       !(p.materialBackingMaterialDirName === null || typeof p.materialBackingMaterialDirName === "string")) return null;
   const booleans = ["enable_cleanup", "separate_backing", "use_lut_constrained", "auto_dynamic_range",
-    "high_precision_3d_preview", "hue_enable", "quantize_colors_unlocked", "materialLayersUnlocked", "enable_outline"];
+    "high_precision_3d_preview", "hue_enable", "quantize_colors_unlocked", "materialLayersUnlocked", "enable_outline", "outline_through_backing"];
   if (booleans.some(key => p[key] !== undefined && typeof p[key] !== "boolean") ||
       (p.backingOutput !== undefined && p.backingOutput !== "same_project" && p.backingOutput !== "separate_project") ||
       (p.chroma_gate !== undefined && !number("chroma_gate", 0, 50)) ||
@@ -211,6 +212,10 @@ export function applyConversionParameters(getState: () => ConverterState & Conve
   if (p.chroma_gate !== undefined && getState().chroma_gate !== p.chroma_gate) state.setChromaGate(p.chroma_gate);
   if (p.quantize_colors_unlocked !== undefined && getState().quantize_colors_unlocked !== p.quantize_colors_unlocked) state.setQuantizeColorsUnlocked(p.quantize_colors_unlocked);
   if (p.enable_outline !== undefined && getState().enable_outline !== p.enable_outline) state.setEnableOutline(p.enable_outline);
+  if ((p.outline_through_backing !== undefined || p.enable_outline !== undefined) &&
+      getState().outline_through_backing !== (p.outline_through_backing ?? false)) {
+    state.setOutlineThroughBacking(p.outline_through_backing ?? false);
+  }
   if (p.outline_width !== undefined && getState().outline_width !== p.outline_width) state.setOutlineWidth(p.outline_width);
   const ratio = getState().aspectRatio;
   if (ratio !== null && ratio < 1) state.setTargetHeightMm(p.size_mm);

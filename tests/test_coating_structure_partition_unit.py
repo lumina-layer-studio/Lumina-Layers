@@ -8,7 +8,6 @@ from shapely import affinity
 from shapely.geometry import Polygon, box
 from shapely.ops import unary_union
 
-from core.pipeline.vector_branch import _generate_vector_outline_mesh
 from core.pipeline.vector_glb_preview import build_vector_preview_parts_from_analysis
 from core.vector_engine import VectorProcessor
 from core.export_materials import ExportMaterial
@@ -36,23 +35,18 @@ def _top_footprint(mesh):
     return unary_union([Polygon(triangle[:, :2]) for triangle in top])
 
 
-def _scene_and_outline(analysis, coating=True):
+def _scene_and_outline(analysis, coating=True, *, mode="Material Archive", structure="Single-sided", layer=.08):
     processor = VectorProcessor.__new__(VectorProcessor)
     processor._init_runtime_defaults()
-    processor.color_mode = "Material Archive"
+    processor.color_mode = mode
+    processor.layer_height_mm = layer
     processor.enable_outline = True
     processor.outline_width_mm = 2.0
     processor.enable_coating = coating
     processor.coating_height_mm = 0.08
     processor.coating_material = ExportMaterial("White PETG", "PETG", (246, 247, 248))
-    scene = processor.build_mesh(analysis, thickness_mm=1.2)
-    outline = _generate_vector_outline_mesh(
-        analysis, 2.0, [255, 255, 255, 255], "White",
-        {"spacer_thick": 1.2, "structure_mode": "Single-sided",
-         "enable_coating": coating, "coating_height_mm": 0.08},
-        export_color_mode="Material Archive",
-    )
-    return scene, outline
+    scene = processor.build_mesh(analysis, thickness_mm=1.2, structure_mode=structure)
+    return scene, scene.geometry["Outline"]
 
 
 @pytest.mark.parametrize("coating", [False, True])
@@ -129,23 +123,14 @@ def test_structure_partition_retains_holes_and_separate_components(scale):
 @pytest.mark.parametrize("color_mode", ["Material Archive", "4-Color RYBW", "5-Color Extended"])
 def test_coating_material_interval_is_independent_of_mode(structure_mode, color_mode):
     analysis = _analysis()
-    mesh = _generate_vector_outline_mesh(
-        analysis, 2.0, [255, 255, 255, 255], "White",
-        {"structure_mode": structure_mode, "color_mode": color_mode,
-         "spacer_thick": 1.2, "enable_coating": True, "coating_height_mm": 0.08},
-    )
+    _, mesh = _scene_and_outline(analysis, mode=color_mode, structure=structure_mode)
     assert mesh.bounds[0, 2] == pytest.approx(0.0)
     assert mesh.section([0, 0, 1], [0, 0, -0.04]) is None
 
 
 def test_outline_uses_requested_material_layer_height():
     analysis = _analysis()
-    mesh = _generate_vector_outline_mesh(
-        analysis, 2.0, [255, 255, 255, 255], "White",
-        {"structure_mode": "Single-sided", "material_source": "material_archive",
-         "spacer_thick": 1.2, "layer_height_mm": 0.12,
-         "enable_coating": True, "coating_height_mm": 0.12},
-    )
+    _, mesh = _scene_and_outline(analysis, layer=.12)
     assert mesh.bounds[1, 2] == pytest.approx(1.2 + analysis.num_layers * 0.12)
 
 
@@ -197,3 +182,33 @@ def test_backing_only_tile_keeps_declared_structure_without_new_cut_margins():
         body = resolve_structure_plan(middle, width).body
         assert body.bounds[0] == pytest.approx(0.0)
         assert body.bounds[2] == pytest.approx(10.0)
+
+
+@pytest.mark.parametrize("through", [False, True])
+def test_tile_with_only_external_frame_is_printable(through):
+    from core.vector_large_format import slice_vector_analysis_into_tiles
+    from core.vector_structure import resolve_structure_plan
+
+    analysis = _analysis()
+    analysis.silhouette = box(1, 2, 9, 8)
+    analysis.matched_shapes[0]["geometry"] = analysis.silhouette
+    analysis.structure_plan = resolve_structure_plan(analysis, 2.)
+    tiles = slice_vector_analysis_into_tiles(
+        analysis=analysis, total_width_mm=20, total_height_mm=30,
+        tile_width_mm=10, tile_height_mm=30,
+    )
+    assert len(tiles) == 2
+    neighbour = tiles[1].analysis
+    assert not neighbour.matched_shapes
+    processor = VectorProcessor.__new__(VectorProcessor)
+    processor._init_runtime_defaults()
+    processor.color_mode = "Material Archive"
+    processor.enable_outline = True
+    processor.outline_width_mm = 2.
+    scene = processor.build_mesh(
+        neighbour, thickness_mm=.8, separate_backing=True, outline_through_backing=through,
+    )
+    assert set(scene.geometry) == ({"Outline"} if through else {"Outline", "Board"})
+    assert scene.geometry["Outline"].extents[2] == pytest.approx(.96 if through else .16)
+    expected_area = analysis.structure_plan.envelope.intersection(box(10, -2, 20, 30)).area
+    assert sum(mesh.volume for mesh in scene.geometry.values()) == pytest.approx(expected_area * .96)

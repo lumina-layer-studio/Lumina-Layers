@@ -175,6 +175,7 @@ export interface AdvancedParamsRelief {
 export interface AdvancedParamsOutline {
   enable_outline: boolean;
   outline_width: number | null;
+  outline_through_backing?: boolean;
 }
 
 /**

@@ -10,7 +10,7 @@ from scipy.spatial import cKDTree
 from shapely.geometry.base import BaseGeometry
 
 from core.cloisonne import CloisonneDesign
-from core.errors import CloisonneSolidError
+from core.errors import CloisonneSolidError, KeychainPlacementError
 from core.export_materials import cloisonne_wire_material_name
 from core.manifold_compat import (
     cross_section_even_odd,
@@ -115,44 +115,17 @@ def _from_mesh(mesh: trimesh.Trimesh) -> m3d.Manifold:
     )
 
 
-def coat_external_frame(coating: trimesh.Trimesh, outline: trimesh.Trimesh,
-                        thickness: float) -> trimesh.Trimesh:
-    """Share the existing outline's real built footprint, including puzzle boundaries."""
-    bottom, top = outline.bounds[:, 2]
-    ring = _from_mesh(outline).slice((bottom + top) / 2)
-    roof = ring.extrude(thickness).translate((0, 0, top))
-    result = _mesh(_from_mesh(coating) + roof)
-    result.metadata.update(coating.metadata)
-    result.visual.face_colors = coating.visual.face_colors[0]
-    return result
-
-
-def extend_backing_to_external_frame(
-    backing: trimesh.Trimesh,
-    outline: trimesh.Trimesh,
-    z_min_mm: float,
-    z_max_mm: float,
-) -> trimesh.Trimesh:
-    """Extend a vector cloisonné backing under the outline ring over [z_min_mm, z_max_mm]."""
-    thickness = float(z_max_mm) - float(z_min_mm)
-    if thickness <= 1e-9:
-        return backing
-    out_bottom, out_top = outline.bounds[:, 2]
-    ring = _from_mesh(outline).slice((out_bottom + out_top) / 2)
-    skirt = ring.extrude(thickness).translate((0, 0, float(z_min_mm)))
-    result = _mesh(_from_mesh(backing) + skirt)
-    result.metadata.update(backing.metadata)
-    if len(backing.visual.face_colors):
-        result.visual.face_colors = backing.visual.face_colors[0]
-    return result
-
-
 def fit_keychain_loop(scene: trimesh.Scene) -> trimesh.Trimesh:
     """Trim the attachment foot to the actual wall, backing and optional frame."""
     loop = scene.geometry["Keychain_Loop"]
     ring = _from_mesh(loop)
     bottom, top = loop.bounds[:, 2]
     foot = ring.slice((bottom + top) / 2)
+    contours = foot.to_polygons()
+    if len(contours) != 2:
+        raise KeychainPlacementError.blocked()
+    bore = cross_section_even_odd(m3d, [contours[1]])
+    common = foot
     obstacles = []
     levels = {bottom, top}
     for name, mesh in scene.geometry.items():
@@ -164,18 +137,28 @@ def fit_keychain_loop(scene: trimesh.Scene) -> trimesh.Trimesh:
     # A separate footprint for each Z interval seats the foot against the
     # backing, frame and wire. The lower section bounds inward-sloping crowns.
     slabs = []
-    levels = sorted(levels)
-    for lower, upper in zip(levels, levels[1:]):
-        if upper - lower < 1e-6:
-            continue
+    # Merge near-coincident crown vertices before extrusion. Skipping thin
+    # slabs instead leaves a gap through the entire attachment.
+    cuts = [bottom]
+    for z in sorted(levels):
+        if z - cuts[-1] > .0001 and top - z > .0001:
+            cuts.append(z)
+    cuts.append(top)
+    for lower, upper in zip(cuts, cuts[1:]):
         cut = lower + min(.00001, (upper - lower) / 2)
         occupied = m3d.CrossSection.batch_boolean([part.slice(cut) for part in obstacles], m3d.OpType.Add)
+        if (bore ^ occupied).area() > .005:
+            raise KeychainPlacementError.blocked()
         section = (foot - occupied).simplify(.00005)
-        if not section.is_empty():
-            slabs.append(section.extrude(upper - lower).translate((0, 0, lower)))
+        common = common ^ section
+        if section.is_empty():
+            raise KeychainPlacementError.blocked()
+        slabs.append(section.extrude(upper - lower).translate((0, 0, lower)))
+    if len(common.to_polygons()) != 2:
+        raise KeychainPlacementError.blocked()
     trimmed = m3d.Manifold.batch_boolean(slabs, m3d.OpType.Add).simplify(.0001)
-    if trimmed.is_empty():
-        raise ValueError("The keychain loop is inside the cloisonné body; move the attachment outside its rim")
+    if trimmed.is_empty() or len(trimmed.decompose()) != 1:
+        raise KeychainPlacementError.blocked()
     result = _mesh(trimmed)
     result.metadata.update(loop.metadata, lumina_print_role="fitted_keychain_loop")
     result.visual.face_colors = loop.visual.face_colors[0]
@@ -260,13 +243,43 @@ def make_print_parts(ctx: dict, mesher: Any, transform: np.ndarray) -> dict[str,
             slabs.append(section.extrude((stop - start) / units).translate((0, 0, start / units)))
         pigment = m3d.Manifold.batch_boolean(slabs, m3d.OpType.Add)
         parts[name].append(pigment.scale((1, 1, layer)).translate((0, 0, base_z)))
+    use_vector_backing = design.vector_backing is not None and not ctx.get("frame_crop")
+    if not use_vector_backing and ctx.get("enable_outline"):
+        from core.raster_frame import prepare_raster_frame
+
+        frame = prepare_raster_frame(ctx, mesher.boundary_mask)
+        ctx["raster_frame"] = frame
+        if coat_height and frame.ring.any():
+            from core.layered_meshing import build_labeled_surface_mesh
+
+            cap = build_labeled_surface_mesh(frame.ring[None], material_id=True, height_px=frame.ring.shape[0])
+            cap.apply_translation((-frame.pad, -frame.pad, 0))
+            cap.apply_transform(np.diag([ctx["pixel_scale"], ctx["pixel_scale"], coat_height, 1.]))
+            coat.append(_from_mesh(cap).translate((0, 0, frame.bands[-1].stop * layer)))
     backing_id = meta["backing_color_id"]
     # A custom flat chamber still prints its chosen colour as an optical stack.
     optical_enamel = design.pixel_recipes or (ctx.get("cloisonne_wire_source") == "custom" and mode == "printed")
     separate_optical_floor = optical_enamel and not ctx.get("separate_backing")
     floor = None
-    if design.vector_backing is not None:
-        floor = _section(design.vector_backing).extrude(base_z)
+    if use_vector_backing:
+        base = _section(design.vector_backing)
+        if ctx.get("enable_outline"):
+            from core.raster_frame import raster_frame_bands
+
+            bands = raster_frame_bands(ctx, ctx["mask_solid"])
+            envelope = _section(design.vector_backing.buffer(ctx.get("outline_width", 2.), join_style="mitre", mitre_limit=2))
+            ring = envelope - base
+            if ring.is_empty():
+                raise ValueError("Cloisonné outline is empty")
+            if bands[0].owner == "backing":
+                base = envelope
+            band = bands[-1]
+            ctx["cloisonne_outline_mesh"] = _mesh(
+                ring.extrude((band.stop - band.start) * layer).translate((0, 0, band.start * layer))
+            )
+            if coat_height:
+                coat.append(ring.extrude(coat_height).translate((0, 0, band.stop * layer)))
+        floor = base.extrude(base_z)
         if ctx.get("separate_backing"):
             ctx["cloisonne_vector_backing_mesh"] = _mesh(floor)
         elif not separate_optical_floor:

@@ -5,6 +5,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
+import numpy as np
+
 from core.backing_infill import (
     normalize_backing_infill_density_percent,
     resolve_effective_backing_infill_density_percent,
@@ -22,6 +24,12 @@ MAX_LAYER_HEIGHT_NOZZLE_RATIO = 0.7
 MIN_COATING_HEIGHT_MM = 0.04
 MAX_COATING_HEIGHT_MM = 0.20
 COATING_HEIGHT_STEP_MM = 0.02
+
+
+def relief_layer_counts(heights_mm: float | np.ndarray, pitch: float) -> np.ndarray:
+    """Round heights up, allowing one ULP at the heightmap's source precision."""
+    ratios = np.asarray(heights_mm) / pitch
+    return np.ceil(np.nextafter(ratios, np.zeros_like(ratios))).astype(int)
 
 
 def compatible_backing_layer_height_mm(

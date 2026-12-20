@@ -96,6 +96,7 @@ export type ConvertPreviewRequest = ConvertSourceSelection & {
   enable_smooth_vector_preview?: boolean;
   enable_cleanup: boolean;
   enable_outline?: boolean;
+  outline_through_backing?: boolean;
   outline_width?: number;
   svg_pixels_per_mm?: number;
   svg_hole_compensation_enabled?: boolean;
@@ -126,6 +127,7 @@ export type ConvertPreviewRequest = ConvertSourceSelection & {
 };
 
 export interface KeychainAnchorRequest {
+  outline_width?: number;
   session_id: string;
   width: number;
   length: number;
@@ -192,6 +194,7 @@ export type ConvertGenerateRequest = ConvertPreviewRequest & {
   heightmap_max_height: number;
   enable_outline: boolean;
   outline_width: number;
+  outline_through_backing?: boolean;
   enable_cloisonne: boolean;
   cloisonne_wire_map_invert?: boolean;
   cloisonne_wire_source?: CloisonneWireSource;
@@ -2189,6 +2192,7 @@ export interface BatchConvertParams {
   cloisonne_wire_profile?: ConvertGenerateRequest["cloisonne_wire_profile"];
   project_revision_file_id?: string;
   enable_outline?: boolean;
+  outline_through_backing?: boolean;
   outline_width?: number;
   backing_output?: BackingOutput;
   svg_hole_compensation_enabled?: boolean;

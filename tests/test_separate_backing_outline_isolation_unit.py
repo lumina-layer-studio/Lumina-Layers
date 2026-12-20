@@ -34,7 +34,6 @@ from core.cloisonne_mesh import make_print_parts
 from core.export_plates import export_separate_backing_projects
 from core.mesh_generators import HighFidelityMesher, VoxelMesher
 from core.pipeline import s06_voxel_building, s07_mesh_generation, s08_auxiliary_meshes
-from core.pipeline.vector_branch import _generate_vector_outline_mesh
 from core.pipeline.vector_glb_preview import build_vector_preview_parts_from_analysis
 from core.vector_engine import VectorProcessor
 from utils.bambu_3mf_writer import export_scene_with_bambu_metadata
@@ -62,6 +61,7 @@ def _build_raster_ctx(
     *,
     separate_backing: bool,
     enable_outline: bool = True,
+    through: bool = False,
     outline_width: float = 1.6,
     structure_mode: str = "Single-sided",
     color_mode: str = "4-Color RYBW",
@@ -128,6 +128,7 @@ def _build_raster_ctx(
         "enable_fridge_magnet": enable_fridge_magnet,
         "fridge_magnets": fridge_magnets or [],
         "enable_outline": enable_outline,
+        "outline_through_backing": through,
         "outline_width": outline_width,
         "enable_coating": enable_coating,
         "coating_height_mm": coating_height_mm,
@@ -535,7 +536,6 @@ def test_vector_face_down_separate_backing_isolates_board_and_outline_tightly() 
     vp.color_mode = "4-Color RYBW"
     vp._init_runtime_defaults()
     vp.layer_height_mm = layer_h
-    vp.separate_backing = True
     vp._merge_backing_into_material = False
     vp.enable_outline = True
     vp.outline_width_mm = outline_w
@@ -544,24 +544,9 @@ def test_vector_face_down_separate_backing_isolates_board_and_outline_tightly() 
         analysis,
         thickness_mm=spacer_thick,
         structure_mode="Single-sided",
-        backing_color_id=0,
+        backing_color_id=0, separate_backing=True,
     )
-    ctx = {
-        "spacer_thick": spacer_thick,
-        "structure_mode": "Single-sided",
-        "color_mode": "4-Color RYBW",
-        "layer_height_mm": layer_h,
-        "separate_backing": True,
-        "enable_coating": False,
-    }
-    outline = _generate_vector_outline_mesh(
-        analysis=analysis,
-        outline_width_mm=outline_w,
-        base_aux_color=[20, 20, 20, 255],
-        base_aux_material_name="Black",
-        ctx=ctx,
-        export_color_mode=vp.color_mode,
-    )
+    outline = scene.geometry["Outline"]
     assert outline is not None
     assert "Board" in scene.geometry
     board = scene.geometry["Board"]
@@ -592,7 +577,6 @@ def test_vector_face_up_and_double_sided_separate_backing_support_outline() -> N
     vp_up.color_mode = "5-Color Extended"
     vp_up._init_runtime_defaults()
     vp_up.layer_height_mm = layer_h
-    vp_up.separate_backing = True
     vp_up._merge_backing_into_material = False
     vp_up.enable_outline = True
     vp_up.outline_width_mm = outline_w
@@ -601,22 +585,9 @@ def test_vector_face_up_and_double_sided_separate_backing_support_outline() -> N
         analysis,
         thickness_mm=spacer_thick,
         structure_mode="Single-sided",
-        backing_color_id=0,
+        backing_color_id=0, separate_backing=True,
     )
-    outline_up = _generate_vector_outline_mesh(
-        analysis=analysis,
-        outline_width_mm=outline_w,
-        base_aux_color=[20, 20, 20, 255],
-        base_aux_material_name="Black",
-        ctx={
-            "spacer_thick": spacer_thick,
-            "structure_mode": "Single-sided",
-            "color_mode": "5-Color Extended",
-            "layer_height_mm": layer_h,
-            "separate_backing": True,
-        },
-        export_color_mode=vp_up.color_mode,
-    )
+    outline_up = scene_up.geometry["Outline"]
     assert outline_up is not None
     board_up = scene_up.geometry["Board"]
     base_h = 10 * layer_h
@@ -633,7 +604,6 @@ def test_vector_face_up_and_double_sided_separate_backing_support_outline() -> N
     vp_dbl.color_mode = "4-Color RYBW"
     vp_dbl._init_runtime_defaults()
     vp_dbl.layer_height_mm = layer_h
-    vp_dbl.separate_backing = True
     vp_dbl._merge_backing_into_material = False
     vp_dbl.enable_outline = True
     vp_dbl.outline_width_mm = outline_w
@@ -642,22 +612,9 @@ def test_vector_face_up_and_double_sided_separate_backing_support_outline() -> N
         analysis,
         thickness_mm=spacer_thick,
         structure_mode="Double-sided",
-        backing_color_id=0,
+        backing_color_id=0, separate_backing=True,
     )
-    outline_dbl = _generate_vector_outline_mesh(
-        analysis=analysis,
-        outline_width_mm=outline_w,
-        base_aux_color=[20, 20, 20, 255],
-        base_aux_material_name="Black",
-        ctx={
-            "spacer_thick": spacer_thick,
-            "structure_mode": "Double-sided",
-            "color_mode": "4-Color RYBW",
-            "layer_height_mm": layer_h,
-            "separate_backing": True,
-        },
-        export_color_mode=vp_dbl.color_mode,
-    )
+    outline_dbl = scene_dbl.geometry["Outline"]
     assert outline_dbl is not None
     board_dbl = scene_dbl.geometry["Board"]
     assert float(board_dbl.bounds[0, 2]) == pytest.approx(color_h)
@@ -671,56 +628,43 @@ def test_vector_face_up_and_double_sided_separate_backing_support_outline() -> N
     assert _intersection_volume(board_dbl, outline_dbl) == pytest.approx(0.0, abs=1e-6)
 
 
-def test_vector_relief_separate_backing_supports_outline_on_shared_base() -> None:
-    analysis = _build_vector_analysis(num_layers=3)
-    layer_h = 0.08
-    spacer_thick = 0.80  # 10 layers
-    outline_w = 3.0
-    color_height_map = {"#dc2828": 1.04, "#1e5adc": 1.36}
-
-    vp = VectorProcessor.__new__(VectorProcessor)
-    vp.color_mode = "4-Color RYBW"
-    vp._init_runtime_defaults()
-    vp.layer_height_mm = layer_h
-    vp.separate_backing = True
-    vp._merge_backing_into_material = False
-    vp.enable_outline = True
-    vp.outline_width_mm = outline_w
-
-    scene = vp.build_mesh(
-        analysis,
-        thickness_mm=spacer_thick,
-        structure_mode="Single-sided",
-        backing_color_id=0,
-        enable_relief=True,
-        height_mode="color",
-        color_height_map=color_height_map,
-    )
-    outline = _generate_vector_outline_mesh(
-        analysis=analysis,
-        outline_width_mm=outline_w,
-        base_aux_color=[20, 20, 20, 255],
-        base_aux_material_name="Black",
-        ctx={
-            "spacer_thick": spacer_thick,
-            "structure_mode": "Single-sided",
-            "color_mode": "4-Color RYBW",
-            "layer_height_mm": layer_h,
-            "separate_backing": True,
-            "enable_relief": True,
-            "height_mode": "color",
-            "color_height_map": color_height_map,
-        },
-        export_color_mode=vp.color_mode,
-    )
-    assert outline is not None
-    board = scene.geometry["Board"]
-    base_h = 10 * layer_h
-    assert float(outline.bounds[0, 2]) == pytest.approx(base_h)
-    assert float(outline.bounds[1, 2]) == pytest.approx(base_h + 3 * layer_h)
-    for layer_idx in range(10):
-        assert _slice_area_at_z(outline, (layer_idx + 0.5) * layer_h) == pytest.approx(0.0, abs=1e-6)
-    assert _intersection_volume(board, outline) == pytest.approx(0.0, abs=1e-6)
+@pytest.mark.parametrize("low,high", [(13, 17), (18, 24), (5, 9)])
+@pytest.mark.parametrize("through", [False, True])
+@pytest.mark.parametrize("kind", ["vector", "pixel", "hifi"])
+def test_relief_frame_matches_real_optical_runs(low, high, through, kind):
+    layer = .08
+    if kind == "vector":
+        vp = VectorProcessor.__new__(VectorProcessor)
+        vp.color_mode = "4-Color RYBW"
+        vp._init_runtime_defaults()
+        vp.layer_height_mm = layer
+        vp.enable_outline = True
+        vp.outline_width_mm = 3.
+        scene = vp.build_mesh(
+            _build_vector_analysis(), thickness_mm=.8, enable_relief=True,
+            color_height_map={"#dc2828": low * layer, "#1e5adc": high * layer},
+            separate_backing=True, outline_through_backing=through,
+        )
+        backing = scene.geometry["Board"]
+    else:
+        scene = _build_raster_ctx(
+            separate_backing=True, enable_relief=True, through=through,
+            mesher_kind=kind, face_orientation="up",
+            color_height_map={"#dc2828": low * layer, "#f0c81e": high * layer},
+        )["scene"]
+        backing = scene.geometry["Backing"]
+    ring = scene.geometry["Outline"]
+    assert ring.bounds[1, 2] == pytest.approx(high * layer)
+    assert _intersection_volume(backing, ring) == pytest.approx(0, abs=1e-6)
+    footprint = _to_manifold(ring).slice((high - .5) * layer)
+    for z in range(high):
+        mid = (z + .5) * layer
+        owner = ring if through or low - 3 <= z < low or high - 3 <= z < high else backing
+        assert (footprint - _to_manifold(owner).slice(mid)).area() == pytest.approx(0., abs=1e-5)
+    # The cleanup buffer must not leave a detached wall around the actual relief.
+    base = footprint + _to_manifold(backing).slice(.5 * layer)
+    assert len(base.decompose()) == 1
+    assert len(base.to_polygons()) == 1
 
 
 def test_vector_glb_preview_parts_expand_board_under_outline_when_separate_backing() -> None:
@@ -976,3 +920,43 @@ def test_merged_puzzle_3mf_preserves_separate_backing_outline_z_isolation(
                 assert max(zs) == pytest.approx(13 * layer_h, abs=1e-5)
     assert outline_checked == 2
     assert backing_checked == 2
+
+
+@pytest.mark.parametrize("low,high", [(13, 17), (5, 9)])
+def test_relief_support_reaches_shorter_recipe_in_five_layer_lut(low, high):
+    analysis = _build_vector_analysis(num_layers=3)
+    analysis.num_layers = 5
+    processor = VectorProcessor.__new__(VectorProcessor)
+    processor._init_runtime_defaults()
+    processor.color_mode = "4-Color RYBW"
+    processor.layer_height_mm = .08
+    processor.enable_outline = True
+    processor.outline_width_mm = 1.6
+    scene = processor.build_mesh(
+        analysis, thickness_mm=.8, enable_relief=True,
+        color_height_map={"#dc2828": low * .08, "#1e5adc": high * .08},
+        separate_backing=True, outline_through_backing=True,
+    )
+    board = _to_manifold(scene.geometry["Board"])
+    for z in range(high):
+        expected = 1500 if z < low - 3 else 600 if z < high - 3 else 0
+        assert board.slice((z + .5) * .08).area() == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("mesher_kind", ["voxel", "hifi"])
+def test_coated_thick_backing_uses_one_frame_and_one_compact_mesh(mesher_kind):
+    from unittest.mock import patch
+    from core import mesh_generators, raster_frame
+
+    with (
+        patch.object(raster_frame, "expanded_mask", wraps=raster_frame.expanded_mask) as expand,
+        patch.object(mesh_generators, "build_labeled_surface_mesh",
+                     wraps=mesh_generators.build_labeled_surface_mesh) as materialize,
+    ):
+        ctx = _build_raster_ctx(separate_backing=True, spacer_thick=8., enable_coating=True,
+                                mesher_kind=mesher_kind)
+    expand.assert_called_once()
+    backing = [call for call in materialize.call_args_list if call.kwargs.get("material_id") is True]
+    assert len(backing) == 1
+    assert backing[0].args[0].shape == (1, *ctx["raster_frame"].ring.shape)
+    np.testing.assert_array_equal(backing[0].kwargs["z_edges"], [0, 100])

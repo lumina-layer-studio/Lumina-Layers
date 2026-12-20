@@ -12,11 +12,16 @@ sampled onto that same printable pixel lattice before meshing; there is no
 secondary polygon-extrusion path.
 """
 
+from __future__ import annotations
+
 import logging
 from abc import ABC, abstractmethod
+from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
+import trimesh
+from shapely.geometry.base import BaseGeometry
 from shapely import contains_xy
 from shapely.geometry import GeometryCollection, MultiPolygon, Polygon
 from shapely.ops import unary_union
@@ -26,6 +31,9 @@ from core.layered_meshing import (
     build_labeled_surface_mesh,
     group_identical_material_layers,
 )
+
+if TYPE_CHECKING:
+    from core.raster_frame import RasterFrame
 
 log = logging.getLogger(__name__)
 
@@ -151,20 +159,42 @@ class BaseMesher(ABC):
         """
         pass
 
-    def generate_backing_mesh(self, voxel_matrix, height_px, *, z_edges: np.ndarray | None = None):
-        """
-        Generate backing mesh (convenience method)
+    boundary_mask = None
 
-        Args:
-            voxel_matrix: (Z, H, W) voxel matrix
-            height_px: Image height (pixels)
-            z_edges: Optional Z+1 integer layer boundaries for this volume.
+    def material_groups(self, volume: np.ndarray, mat_id: int, *, dilate: bool = False) -> list[tuple[int, int, np.ndarray]]:
+        return group_identical_material_layers(volume, mat_id)
 
-        Returns:
-            trimesh.Trimesh or None
-        """
-        kwargs = {"z_edges": z_edges} if z_edges is not None else {}
-        return self.generate_mesh(voxel_matrix, mat_id=-2, height_px=height_px, **kwargs)
+    def generate_backing_mesh(
+        self, voxel_matrix: np.ndarray, height_px: int, *,
+        z_edges: np.ndarray | None = None, frame: RasterFrame | None = None,
+    ) -> trimesh.Trimesh | None:
+        """Mesh carved backing and owned frame bands on a compact shared schedule."""
+        if frame is None:
+            return self.generate_mesh(voxel_matrix, -2, height_px, z_edges=z_edges)
+        edges = np.arange(len(voxel_matrix) + 1) if z_edges is None else np.asarray(z_edges)
+        groups = self.material_groups(voxel_matrix, -2, dilate=not getattr(self, "disable_material_dilation", True))
+        spans = [(int(edges[a]), int(edges[b + 1]), mask) for a, b, mask in groups]
+        bands = [b for b in frame.bands if b.owner == "backing"] if frame.ring.any() else []
+        cuts = sorted({z for a, b, _ in spans for z in (a, b)} |
+                      {z for band in bands for z in (band.start, band.stop)})
+        if not cuts:
+            return None
+        volume = np.zeros((len(cuts) - 1, *frame.ring.shape), dtype=bool)
+        index = {z: i for i, z in enumerate(cuts)}
+        p = frame.pad
+        for start, stop, mask in spans:
+            volume[index[start]:index[stop], p:p + height_px, p:p + mask.shape[1]] = mask & frame.body
+        for band in bands:
+            volume[index[band.start]:index[band.stop]] |= frame.ring
+        mesh = build_labeled_surface_mesh(
+            volume, material_id=True, height_px=frame.ring.shape[0], z_edges=np.asarray(cuts) - cuts[0],
+        )
+        if mesh is None and volume.any():
+            raise ValueError("Could not mesh the separated backing")
+        if mesh is not None:
+            mesh.apply_translation((-p, -p, cuts[0]))
+        return mesh
+
 
 class VoxelMesher(BaseMesher):
     """
@@ -172,7 +202,7 @@ class VoxelMesher(BaseMesher):
     Builds one exact exposed surface from the material label volume.
     """
 
-    def generate_mesh(self, voxel_matrix, mat_id, height_px, *, z_edges: np.ndarray | None = None):
+    def generate_mesh(self, voxel_matrix: np.ndarray, mat_id: int, height_px: int, *, z_edges: np.ndarray | None = None) -> trimesh.Trimesh | None:
         """Generate a pixel-mode exact labeled surface.
         生成像素模式的精确标签表面。
 
@@ -185,6 +215,8 @@ class VoxelMesher(BaseMesher):
         Returns:
             trimesh.Trimesh or None
         """
+        if self.boundary_mask is not None:
+            voxel_matrix = np.where(self.boundary_mask, voxel_matrix, -1)
         mesh_type = "Backing" if mat_id == -2 else f"Mat ID {mat_id}"
         mesh = build_labeled_surface_mesh(
             np.asarray(voxel_matrix),
@@ -234,10 +266,10 @@ class HighFidelityMesher(BaseMesher):
     def __init__(
         self,
         disable_material_dilation: bool = False,
-        boundary_geometry=None,
+        boundary_geometry: BaseGeometry | None = None,
         *,
         boundary_shape: tuple[int, int] | None = None,
-    ):
+    ) -> None:
         """Create a configurable high-fidelity mesher.
         创建可配置的高保真 mesher。
 
@@ -250,26 +282,26 @@ class HighFidelityMesher(BaseMesher):
         """
         self.disable_material_dilation = bool(disable_material_dilation)
         self.boundary_geometry = _normalize_polygonal_geometry(boundary_geometry)
-        self._boundary_mask: np.ndarray | None = None
+        self.boundary_mask: np.ndarray | None = None
         if self.boundary_geometry is not None and boundary_shape is not None:
             # GEOS can lazily initialize shared geometry during contains_xy.
             # Sample it before starting the parallel material mesh workers.
             height_px, width_px = boundary_shape
-            self._boundary_mask = rasterize_boundary_geometry(
+            self.boundary_mask = rasterize_boundary_geometry(
                 self.boundary_geometry, height_px=height_px, width_px=width_px,
             )
-            self._boundary_mask.setflags(write=False)
+            self.boundary_mask.setflags(write=False)
 
     def generate_mesh(
         self,
-        voxel_matrix,
-        mat_id,
-        height_px,
-        boundary_geometry=None,
-        disable_material_dilation=None,
+        voxel_matrix: np.ndarray,
+        mat_id: int,
+        height_px: int,
+        boundary_geometry: BaseGeometry | None = None,
+        disable_material_dilation: bool | None = None,
         *,
         z_edges: np.ndarray | None = None,
-    ):
+    ) -> trimesh.Trimesh | None:
         """Generate a high-fidelity exact surface with optional dilation.
         生成可选膨胀的高保真精确表面。
 
@@ -282,7 +314,7 @@ class HighFidelityMesher(BaseMesher):
         Returns:
             trimesh.Trimesh or None
         """
-        boundary_mask = self._boundary_mask if boundary_geometry is None else None
+        boundary_mask = self.boundary_mask if boundary_geometry is None else None
         boundary_geometry = (
             self.boundary_geometry
             if boundary_geometry is None
@@ -297,10 +329,8 @@ class HighFidelityMesher(BaseMesher):
 
         if use_no_dilation and not boundary_enabled:
             layer_groups = None
-        elif use_no_dilation:
-            layer_groups = group_identical_material_layers(voxel_matrix, mat_id)
         else:
-            layer_groups = self._merge_layers_with_dilation(voxel_matrix, mat_id)
+            layer_groups = self.material_groups(voxel_matrix, mat_id, dilate=not use_no_dilation)
         if layer_groups is not None and not layer_groups:
             return None
 
@@ -382,6 +412,11 @@ class HighFidelityMesher(BaseMesher):
             )
         return mesh
 
+    def material_groups(self, volume: np.ndarray, mat_id: int, *, dilate: bool = False) -> list[tuple[int, int, np.ndarray]]:
+        if dilate:
+            return self._merge_layers_with_dilation(volume, mat_id)
+        return super().material_groups(volume, mat_id)
+
     def _merge_layers_with_dilation(self, voxel_matrix, mat_id):
         """
         Merge identical vertical layers and apply morphological dilation
@@ -431,10 +466,10 @@ class HighFidelityMesher(BaseMesher):
 def get_mesher(
     mode_name: ModelingMode,
     disable_material_dilation: bool = False,
-    boundary_geometry=None,
+    boundary_geometry: BaseGeometry | None = None,
     *,
     boundary_shape: tuple[int, int] | None = None,
-):
+) -> BaseMesher:
     """
     Return corresponding Mesher instance based on mode name
 
@@ -485,7 +520,12 @@ def get_mesher(
             "Selected VoxelMesher",
             extra={"event": "mesher_selected", "mode": str(mode_name), "mesher": "VoxelMesher"},
         )
-        return VoxelMesher()
+        mesher = VoxelMesher()
+        if boundary_geometry is not None and boundary_shape is not None:
+            mesher.boundary_mask = rasterize_boundary_geometry(
+                boundary_geometry, height_px=boundary_shape[0], width_px=boundary_shape[1],
+            )
+        return mesher
 
     # Default fallback to High-Fidelity
     log.info(

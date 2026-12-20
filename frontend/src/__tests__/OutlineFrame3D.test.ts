@@ -1,3 +1,4 @@
+import { displayFrameBands, type OutlineFrame } from "../stores/converter/useOutlineFrame";
 import { StrictMode, createElement } from "react";
 import { act, render } from "@testing-library/react";
 import { afterEach, describe, it, expect, vi } from "vitest";
@@ -785,7 +786,7 @@ describe("OutlineFrame3D — Unit Tests", () => {
 
     it("spans [-colorHeight, modelMaxZ] for double-sided when separateBacking is false", () => {
       const plan = resolveOutlinePreviewZPlan({
-        modelMaxZ: 1.6,
+        modelMaxZ: 2.0,
         spacerThick: 1.2,
         separateBacking: false,
         isDoubleSided: true,
@@ -825,7 +826,7 @@ describe("OutlineFrame3D — Unit Tests", () => {
 
     it("splits double-sided separateBacking outline into [-colorHeight, 0] and [spacerThick, modelMaxZ]", () => {
       const plan = resolveOutlinePreviewZPlan({
-        modelMaxZ: 1.6,
+        modelMaxZ: 2.0,
         spacerThick: 1.2,
         separateBacking: true,
         isDoubleSided: true,
@@ -870,4 +871,31 @@ describe("i18n translations", () => {
   it('conv_outline_width.zh === "外轮廓厚度(mm)"', () => {
     expect(translations["conv_outline_width"].zh).toBe("外轮廓厚度(mm)");
   });
+});
+
+it("reuses a session ring when switching between split and through walls", () => {
+  const frame = {
+    session_id: "frame", editor_content_revision: 1,
+    positions: [0, 0, 0, 0, 1, 0, 1, 0, 1], indices: [0, 1, 2],
+    face: "double", total: 25, pitch: 0.08, color_layers: 5,
+    bands: [
+      { start: 0, stop: 5, owner: "outline" },
+      { start: 5, stop: 20, owner: "backing" },
+      { start: 20, stop: 25, owner: "outline" },
+    ],
+  } satisfies OutlineFrame;
+  const props = { frame, enabled: true, outlineWidth: 1, backingPlateMesh: null,
+    modelMaxZ: 2, separateBacking: true, isDoubleSided: true };
+  const build = vi.spyOn(THREE.BufferGeometry.prototype, "computeVertexNormals");
+  const view = render(createElement(OutlineFrame3D, props));
+  expect(view.container.querySelectorAll("mesh")).toHaveLength(3);
+  expect(displayFrameBands(frame, false).map(b => [b.zMin, b.zMax])).toEqual([[-0.4, 0], [0, 1.2], [1.2, 1.6]]);
+  view.rerender(createElement(OutlineFrame3D, { ...props, through: true }));
+  expect(view.container.querySelectorAll("mesh")).toHaveLength(1);
+  expect(displayFrameBands(frame, true)).toEqual([{ owner: "outline", zMin: -0.4, zMax: 1.6 }]);
+  view.rerender(createElement(OutlineFrame3D, props));
+  expect(view.container.querySelectorAll("mesh")).toHaveLength(3);
+  expect(build).toHaveBeenCalledTimes(1);
+  view.unmount();
+  build.mockRestore();
 });

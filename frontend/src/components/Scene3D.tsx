@@ -44,7 +44,7 @@ import {
 } from "../domains/loaderRegistry";
 import { resolveModelSurfaceArtworkAsset } from "./modelSurface/artworkAsset";
 import { useConverterStore } from "../stores/converter";
-import { effectiveCoatingEnabled, materialBackingSlot } from "../stores/converter/sources";
+import { effectiveCoatingEnabled, materialBackingSlot, extendOutlineThroughBacking } from "../stores/converter/sources";
 import { sidewallRevision } from "../stores/converter/useReliefWallLayers";
 import { currentPreviewGlbRender } from "../utils/vectorPreviewRenderer";
 import { useSettingsStore } from "../stores/settingsStore";
@@ -1033,6 +1033,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   const structureMode = useConverterStore((s) => s.structure_mode);
   const enableOutline = useConverterStore((s) => s.enable_outline);
   const outlineWidth = useConverterStore((s) => s.outline_width);
+  const outlineThroughBacking = useConverterStore(extendOutlineThroughBacking);
   const separateBacking = useConverterStore((s) => s.separate_backing);
   const wireWidthMm = useConverterStore((s) => s.wire_width_mm);
   const wireHeightMm = useConverterStore((s) => s.wire_height_mm);
@@ -1163,6 +1164,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   const showKeychainOverlay = keychainPreviewMatchesSize && Boolean(previewGlbUrl);
   const keychainAnchor = useKeychainAnchor(
     showKeychainOverlay ? sessionId : null, previewGlbUrl, loopWidth, loopLength, loopHole, loopAngle, loopPositionPreset,
+    enableOutline ? outlineWidth : 0,
   );
   const keychainDisplayAnchor = keychainAnchor && modelPreviewSpace ? {
     x: modelPreviewSpace.center.x + keychainAnchor.x,
@@ -1822,6 +1824,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
               enableOutline={enableOutline}
               outlineWidth={outlineWidth}
               separateBacking={separateBacking}
+              outlineThroughBacking={outlineThroughBacking}
               enableCloisonne={enableCloisonne && (!customWireMap || Boolean(wireMapUrl))}
               wireMapUrl={customWireMap ? wireMapUrl : null}
               invertWireMap={invertWireMap}

@@ -168,3 +168,53 @@ def test_endpoint_reads_material_matrix_artifact_without_opening_unrelated_field
     result = client.get(f"/api/convert/relief-sidewall-layers/{sid}?editor_content_revision=4")
     assert result.status_code == 200, result.text
     assert result.json()["layer_count"] == 3
+
+
+@pytest.mark.parametrize("vector", [False, True])
+def test_frame_uses_one_unit_ring_and_committed_recipe_runs(preview, vector):
+    import shapely
+    client, store, sid, cache = preview
+    cache["pixel_scale"] = 1.
+    if vector:
+        cache["keychain_vector_body"] = np.frombuffer(shapely.to_wkb(shapely.box(0, 0, 2, 1)), dtype=np.uint8)
+        cache["keychain_vector_mm_per_unit"] = 1.
+    store.put(sid, "preview_cache", cache)
+    path = f"/api/convert/outline-frame/{sid}"
+    spec = dict(editor_content_revision=4, width=1., pitch=.08, backing=1.2, optical=.4,
+                face="double", scale_x=1., scale_y=1.)
+    result = client.post(path, json=spec)
+    assert result.status_code == 200, result.text
+    frame = result.json()
+    assert frame["bands"] == [
+        {"start": 0, "stop": 5, "owner": "outline"},
+        {"start": 5, "stop": 20, "owner": "backing"},
+        {"start": 20, "stop": 25, "owner": "outline"},
+    ]
+    vertices = np.asarray(frame["positions"]).reshape(-1, 3)
+    np.testing.assert_allclose(vertices.min(axis=0), [-2, -1.5, 0])
+    np.testing.assert_allclose(vertices.max(axis=0), [2, 1.5, 1])
+    relief = client.post(path, json={**spec, "face": "up", "heights": {"#7b354c": 1.04}}).json()
+    assert relief["positions"] == frame["positions"]
+    assert [(b["start"], b["stop"]) for b in relief["bands"] if b["owner"] == "outline"] == [(10, 11), (12, 13)]
+    store.put(sid, "editor_content_revision", 5)
+    assert client.post(path, json=spec).status_code == 422
+
+
+def test_native_outline_samples_shapes_instead_of_intermediate_heightmap_pixels(preview):
+    client, store, sid, cache = preview
+    cache.update(
+        pixel_scale=1., target_width_mm=8.,
+        vector_relief_points=np.array([[.125, .5], [.875, .5]]),
+        material_matrix=np.ones((4, 8, 3), dtype=np.int16),
+        matched_rgb=np.zeros((4, 8, 3), dtype=np.uint8),
+        mask_solid=np.ones((4, 8), dtype=bool),
+    )
+    gray = np.tile(np.array([0, 0, 32, 64, 96, 128, 255, 255], dtype=np.uint8), (4, 1))
+    store.put(sid, "heightmap_grayscale", gray)
+    result = client.post(f"/api/convert/outline-frame/{sid}", json=dict(
+        editor_content_revision=4, width=1., pitch=.08, backing=.8, optical=.24,
+        face="up", scale_x=1., scale_y=1., heightmap_max=1.6,
+    ))
+    assert result.status_code == 200, result.text
+    assert [(b["start"], b["stop"]) for b in result.json()["bands"]
+            if b["owner"] == "outline"] == [(7, 10), (17, 20)]

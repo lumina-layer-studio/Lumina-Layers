@@ -963,6 +963,7 @@ def test_broken_puzzle_worker_pool_reports_unavailable_with_worker_details(
 
     target_logger = _capture_puzzle_logger(caplog)
     pool_logger = logging.getLogger("lumina.api.worker_pool")
+    monkeypatch.setattr(pool_logger, "propagate", False)
     pool_logger.addHandler(caplog.handler)
     real_pool.start()
     try:

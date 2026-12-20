@@ -1,12 +1,12 @@
 import { useEffect, useMemo } from "react";
 import * as THREE from "three";
+import { displayFrameBands, type OutlineFrame } from "../stores/converter/useOutlineFrame";
 import { debugThreeLog } from "../utils/threeDebug";
 import type { PreviewSpace } from "../utils/previewSpace";
 
 // ========== Constants ==========
 
 const GEOMETRY_DISPOSE_DELAY_MS = 0;
-const OUTLINE_MATERIAL_COLOR = 0x2563eb;
 const OUTLINE_MATERIAL_ROUGHNESS = 0.65;
 const OUTLINE_MATERIAL_METALNESS = 0.05;
 const BACKING_SUPPORT_DEFAULT_COLOR = 0xf5f5f5;
@@ -588,12 +588,13 @@ export function resolveOutlinePreviewZPlan({
   const clampedSpacer = Number.isFinite(spacerThick)
     ? Math.min(clampedMaxZ, Math.max(0, spacerThick))
     : 0;
-  const colorHeight = Math.max(0, clampedMaxZ - clampedSpacer);
+  const colorHeight = Math.max(0, clampedMaxZ - clampedSpacer) / (isDoubleSided ? 2 : 1);
+  const top = clampedSpacer + colorHeight;
 
   if (!separateBacking) {
     const zMin = isDoubleSided && colorHeight > 0 ? -colorHeight : 0;
     return {
-      outlineIntervals: clampedMaxZ > zMin ? [{ zMin, zMax: clampedMaxZ }] : [],
+      outlineIntervals: top > zMin ? [{ zMin, zMax: top }] : [],
       backingInterval: null,
     };
   }
@@ -603,7 +604,7 @@ export function resolveOutlinePreviewZPlan({
     outlineIntervals.push({ zMin: -colorHeight, zMax: 0 });
   }
   if (clampedMaxZ > clampedSpacer) {
-    outlineIntervals.push({ zMin: clampedSpacer, zMax: clampedMaxZ });
+    outlineIntervals.push({ zMin: clampedSpacer, zMax: top });
   }
   return {
     outlineIntervals,
@@ -802,6 +803,8 @@ export function extractBoundaryContour(
 // ========== Component ==========
 
 export interface OutlineFrame3DProps {
+  frame?: OutlineFrame | null;
+  backingRgba?: [number, number, number, number];
   enabled: boolean;
   outlineWidth: number;
   backingPlateMesh: THREE.Mesh | null;
@@ -809,6 +812,7 @@ export interface OutlineFrame3DProps {
   modelMaxZ: number;
   spacerThick?: number;
   separateBacking?: boolean;
+  through?: boolean;
   isDoubleSided?: boolean;
   rasterCellSize?: number;
   fillInteriorHoles?: boolean;
@@ -950,6 +954,8 @@ export function buildExpandedFootprintGeometry(
  * 使用与后端一致的算法渲染外轮廓，使用静态普通材质避免空闲时持续刷新。
  */
 export default function OutlineFrame3D({
+  frame,
+  backingRgba,
   enabled,
   outlineWidth,
   backingPlateMesh,
@@ -957,15 +963,23 @@ export default function OutlineFrame3D({
   modelMaxZ,
   spacerThick = 0,
   separateBacking = false,
+  through = false,
   isDoubleSided = false,
   rasterCellSize,
   fillInteriorHoles = false,
   previewSpace = null,
 }: OutlineFrame3DProps) {
-  const { outlineGeometry, backingGeometry } = useMemo(() => {
+  const geometry = useMemo(() => {
     const buildStart = performance.now();
-    if (!enabled || outlineWidth <= 0 || modelMaxZ <= 0) {
-      return { outlineGeometry: null, backingGeometry: null };
+    if (!enabled || outlineWidth <= 0) {
+      return null;
+    }
+    if (frame) {
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute("position", new THREE.Float32BufferAttribute(frame.positions, 3));
+      geometry.setIndex(frame.indices);
+      geometry.computeVertexNormals();
+      return geometry;
     }
     const prepared = prepareExpandedFootprint({
       backingPlateMesh,
@@ -976,7 +990,7 @@ export default function OutlineFrame3D({
       previewSpace,
     });
     if (!prepared) {
-      return { outlineGeometry: null, backingGeometry: null };
+      return null;
     }
 
     const ring = createRingMask(
@@ -991,35 +1005,13 @@ export default function OutlineFrame3D({
       prepared.paddedHeight,
     );
     if (rects.length === 0) {
-      return { outlineGeometry: null, backingGeometry: null };
+      return null;
     }
 
-    const zPlan = resolveOutlinePreviewZPlan({
-      modelMaxZ,
-      spacerThick,
-      separateBacking,
-      isDoubleSided,
-    });
-    const worldOriginX = prepared.originX - prepared.cellSize;
-    const worldOriginY = prepared.originY - prepared.cellSize;
     const geo = extrudeRectanglesZIntervals(
-      rects,
-      worldOriginX,
-      worldOriginY,
-      prepared.cellSize,
-      zPlan.outlineIntervals,
-      prepared.pad,
+      rects, prepared.originX - prepared.cellSize, prepared.originY - prepared.cellSize,
+      prepared.cellSize, [{ zMin: 0, zMax: 1 }], prepared.pad,
     );
-    const supportGeo = zPlan.backingInterval
-      ? extrudeRectanglesZIntervals(
-          rects,
-          worldOriginX,
-          worldOriginY,
-          prepared.cellSize,
-          [zPlan.backingInterval],
-          prepared.pad,
-        )
-      : null;
 
     if (geo) {
       const posAttr = geo.getAttribute("position");
@@ -1035,39 +1027,40 @@ export default function OutlineFrame3D({
         padded_w: prepared.paddedWidth,
         padded_h: prepared.paddedHeight,
         rect_count: rects.length,
-        separate_backing: separateBacking,
         vertex_count: posAttr.count,
         triangle_count: triangleCount,
       });
     }
 
-    return { outlineGeometry: geo, backingGeometry: supportGeo };
+    return geo;
   }, [
     enabled,
+    frame,
     backingPlateMesh,
     sourceMeshes,
     outlineWidth,
-    modelMaxZ,
-    spacerThick,
-    separateBacking,
-    isDoubleSided,
     rasterCellSize,
     fillInteriorHoles,
     previewSpace,
   ]);
 
   useEffect(() => {
-    cancelPendingOutlineFrameGeometryDispose(outlineGeometry);
-    cancelPendingOutlineFrameGeometryDispose(backingGeometry);
-    return () => {
-      scheduleOutlineFrameGeometryDispose(outlineGeometry);
-      scheduleOutlineFrameGeometryDispose(backingGeometry);
-    };
-  }, [outlineGeometry, backingGeometry]);
+    cancelPendingOutlineFrameGeometryDispose(geometry);
+    return () => scheduleOutlineFrameGeometryDispose(geometry);
+  }, [geometry]);
 
-  if (!outlineGeometry && !backingGeometry) return null;
+  if (!geometry) return null;
+  const plan = resolveOutlinePreviewZPlan({
+    modelMaxZ, spacerThick, separateBacking: separateBacking && !through, isDoubleSided,
+  });
+  const bands = frame ? displayFrameBands(frame, !separateBacking || through) : [
+    ...(plan.backingInterval ? [{ ...plan.backingInterval, owner: "backing" }] : []),
+    ...plan.outlineIntervals.map((interval) => ({ ...interval, owner: "outline" })),
+  ];
 
-  const backingMatColor =
+  const backingMatColor = backingRgba
+    ? new THREE.Color().setRGB(backingRgba[0] / 255, backingRgba[1] / 255, backingRgba[2] / 255, THREE.SRGBColorSpace)
+    :
     backingPlateMesh &&
     !Array.isArray(backingPlateMesh.material) &&
     "color" in backingPlateMesh.material &&
@@ -1076,25 +1069,19 @@ export default function OutlineFrame3D({
       : BACKING_SUPPORT_DEFAULT_COLOR;
 
   return (
-    <group>
-      {backingGeometry && (
-        <mesh geometry={backingGeometry} position={[0, 0, 0]}>
-          <meshLambertMaterial
-            color={backingMatColor}
-            side={THREE.DoubleSide}
-          />
+    <group name={frame ? "Outline" : "Outline (approximate)"}>
+      {bands.map(({ owner, zMin, zMax }) => (
+        <mesh key={owner + zMin} name={owner} geometry={geometry}
+          position={[0, 0, zMin]} scale={[1, 1, zMax - zMin]} dispose={null}>
+          {owner === "backing" ? (
+            <meshLambertMaterial color={backingMatColor} side={THREE.DoubleSide} />
+          ) : (
+            <meshStandardMaterial color={backingMatColor}
+              roughness={OUTLINE_MATERIAL_ROUGHNESS} metalness={OUTLINE_MATERIAL_METALNESS}
+              side={THREE.DoubleSide} />
+          )}
         </mesh>
-      )}
-      {outlineGeometry && (
-        <mesh geometry={outlineGeometry} position={[0, 0, 0]}>
-          <meshStandardMaterial
-            color={OUTLINE_MATERIAL_COLOR}
-            roughness={OUTLINE_MATERIAL_ROUGHNESS}
-            metalness={OUTLINE_MATERIAL_METALNESS}
-            side={THREE.DoubleSide}
-          />
-        </mesh>
-      )}
+      ))}
     </group>
   );
 }

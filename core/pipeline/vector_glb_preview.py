@@ -2316,6 +2316,7 @@ def build_vector_preview_parts_from_analysis(
     include_backing: bool,
     include_outline: bool,
     outline_width_mm: float,
+    outline_through_backing: bool = False,
 ) -> list[VectorPreviewPart]:
     """Build V2 footprint descriptors from vector analysis geometry.
 
@@ -2389,9 +2390,13 @@ def build_vector_preview_parts_from_analysis(
     structure = resolve_structure_plan(
         analysis, float(outline_width_mm) if include_outline else 0.0,
     )
+    through = not separate_backing or outline_through_backing
+    is_double = "双面" in str(structure_mode) or "Double" in str(structure_mode)
+    base_layers = max(1, round(thickness_mm / layer_h))
+    backing_height = base_layers * layer_h
     backing_source_geom = (
         structure.envelope
-        if (separate_backing and include_outline and not structure.envelope.is_empty)
+        if (not through and include_outline and not structure.envelope.is_empty)
         else structure.body
     )
     backing_footprint = (
@@ -2399,10 +2404,7 @@ def build_vector_preview_parts_from_analysis(
         if not backing_source_geom.is_empty else None
     )
     if include_backing and backing_footprint is not None:
-        backing_height = max(float(thickness_mm or 0.0), layer_h)
-        is_double = "双面" in str(structure_mode or "") or "Double" in str(structure_mode or "")
-        z_min = -backing_height if separate_backing or not is_double else 0.0
-        z_max = 0.0 if separate_backing or not is_double else backing_height
+        z_min, z_max = -backing_height, 0.
         rgba = _color_for_geometry(
             "Board",
             preview_colors=preview_colors,
@@ -2436,10 +2438,15 @@ def build_vector_preview_parts_from_analysis(
             if not structure.outline.is_empty else None
         )
         if outline is not None:
-            max_z = max(
-                (extrusion.z_max for part in parts for extrusion in part.extrusions),
-                default=layer_h,
-            )
+            from core.outline_backing_policy import plan_frame_layers
+
+            depth = int(analysis.num_layers)
+            top = base_layers + depth
+            intervals = [(base_layers, top)]
+            if is_double:
+                intervals = [(0, depth), (top, top + depth)]
+            bands = plan_frame_layers(intervals[-1][1], intervals, through=through)
+            origin = top if is_double else base_layers
             rgba = _color_for_geometry(
                 "Outline",
                 preview_colors=preview_colors,
@@ -2457,12 +2464,13 @@ def build_vector_preview_parts_from_analysis(
                     role="outline",
                     rgba=rgba,
                     is_recolorable=False,
-                    extrusions=(
+                    extrusions=tuple(
                         VectorPreviewExtrusion(
                             footprint=outline,
-                            z_min=0.0,
-                            z_max=float(max_z),
-                        ),
+                            z_min=(band.start - origin) * layer_h,
+                            z_max=(band.stop - origin) * layer_h,
+                        )
+                        for band in bands if band.owner == "outline"
                     ),
                 )
             )

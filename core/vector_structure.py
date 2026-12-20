@@ -404,6 +404,17 @@ class VectorStructurePlan:
             object.__setattr__(self, key, value)
 
 
+def outline_envelope(body: BaseGeometry, width: float, grid: float = 0.) -> BaseGeometry:
+    """Bound acute miter tips by the requested expansion on both axes."""
+    if width <= 0 or body.is_empty:
+        return body
+    x0, y0, x1, y1 = body.bounds
+    return shapely.intersection(
+        body.buffer(width, join_style="mitre", mitre_limit=2.),
+        box(x0 - width, y0 - width, x1 + width, y1 + width), grid_size=grid,
+    )
+
+
 def resolve_structure_plan(
     analysis: object, outline_width_mm: float = 0.0,
 ) -> VectorStructurePlan:
@@ -465,17 +476,7 @@ def resolve_structure_plan(
         float(svg_domain.source_units_per_unit) if svg_domain is not None else 1.0,
         return_working=svg_domain is not None,
     )
-    envelope = (
-        body.buffer(width, join_style="mitre", mitre_limit=2.0)
-        if outline_width_mm > 0 else body
-    )
-    if outline_width_mm > 0 and not body.is_empty:
-        # Bound acute miter tips by the same requested expansion on each axis.
-        x0, y0, x1, y1 = body.bounds
-        envelope = shapely.intersection(
-            envelope, box(x0 - width, y0 - width, x1 + width, y1 + width),
-            grid_size=svg_domain.grid_size if svg_domain is not None else 0.0,
-        )
+    envelope = outline_envelope(body, width, svg_domain.grid_size if svg_domain is not None else 0.)
     outline = GeometryCollection()
     if outline_width_mm > 0 and not envelope.is_empty:
         writer_grid_mm = resolve_vector_writer_grid_mm(

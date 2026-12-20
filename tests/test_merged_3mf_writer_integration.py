@@ -678,6 +678,8 @@ class TestMergedWriterBambuCompatibility:
             difference_index = set(
                 settings["different_settings_to_system"][0].split(";")
             )
+            assert settings["print_settings_id"] == "0.20mm Standard @BBL A1M"
+            assert "initial_layer_infill_line_width" in difference_index
             assert model_bounds[2] - model_bounds[0] == pytest.approx(160.0)
             assert model_bounds[3] - model_bounds[1] == pytest.approx(60.0)
             assert placement["adapted"] is True

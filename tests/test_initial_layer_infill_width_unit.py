@@ -66,6 +66,10 @@ def _export_native_project(tmp_path, device):
 
 
 def _assert_only_supported_infill_field_is_overridden(device, native, project):
+    if device.slicer_id == "BambuStudio":
+        assert project["print_settings_id"] == native["default_print_profile"]
+        overrides = project["different_settings_to_system"][0].split(";")
+        assert (_INFILL in overrides) == (native[_INFILL] != project[_INFILL])
     assert (_INFILL in project) == (_INFILL in native)
     assert (_TOWER in project) == (_TOWER in native)
     assert project.get(_TOWER) == native.get(_TOWER)
@@ -122,6 +126,8 @@ def test_bambu_project_aligns_first_layer_infill_and_preserves_factory_tower(
     with ZipFile(output) as package:
         project = json.loads(package.read("Metadata/project_settings.config"))
     assert project["initial_layer_infill_line_width"] == project["initial_layer_line_width"] == infill_width
+    assert project["print_settings_id"] == project["default_print_profile"]
+    assert _INFILL in project["different_settings_to_system"][0].split(";")
     assert project["prime_tower_line_width"] == factory_tower_width
 
 
@@ -165,4 +171,6 @@ def test_native_svg_project_uses_nozzle_first_layer_infill_width(
         project = json.loads(package.read("Metadata/project_settings.config"))
     assert project["initial_layer_line_width"] == wall_width
     assert project["initial_layer_infill_line_width"] == infill_width
+    assert project["print_settings_id"] == project["default_print_profile"]
+    assert _INFILL in project["different_settings_to_system"][0].split(";")
     assert project["prime_tower_line_width"] == factory_tower_width

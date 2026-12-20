@@ -6,6 +6,34 @@ import MeasurementRecordsPanel from "../../components/materialWorkbench/Measurem
 import { useWidgetStore } from "../../stores/widgetStore";
 import { WebSerialLeaseController } from "../serial/webSerialAdapter";
 import { workshopV3Runtime as runtime, type V3PluginManifest } from "../v3/loader";
+import { offerMeasurement } from "../v3/measurementJobs";
+
+function validCatalogFor(m: V3PluginManifest, overrides: {
+  installed?: Record<string, unknown>;
+  version?: Record<string, unknown>;
+  verified?: boolean;
+} = {}) {
+  return {
+    verified: overrides.verified ?? true,
+    installed: {
+      [m.id]: {
+        module_id: m.id, source: m.source, version: m.version, entry: m.entry,
+        enabled: true, intact: true, package_sha256: "pkg", manifest_sha256: "man",
+        ...(overrides.installed ?? {}),
+      },
+    },
+    index: {
+      modules: [{
+        moduleId: m.id,
+        versions: [{
+          version: m.version, sha256: "pkg", manifestSha256: "man",
+          requiredCapabilities: m.requiredCapabilities, state: "active",
+          ...(overrides.version ?? {}),
+        }],
+      }],
+    },
+  };
+}
 
 const meter: V3PluginManifest = {
   manifestVersion: 3, id: "lab.meter", version: "1.0.0", entry: "meter.mjs",
@@ -108,6 +136,7 @@ it("isolates failed collection reads and retries from the toolbar", async () => 
 
 it("mounts a registered materials tab from the app and only unmounts the view on navigation", async () => {
   mockReads();
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(validCatalogFor(meter))));
   useWidgetStore.setState({ activeTab: "material-measurements" });
   render(<App />);
   await screen.findByText("单侧草稿", {}, { timeout: 5000 });
@@ -185,5 +214,153 @@ it("activates only a verified installed meter on demand and reuses it for the ne
   await waitFor(() => expect(onJobOffer).toHaveBeenCalledTimes(2));
   expect(onJobOffer.mock.calls[1][0].job_id).not.toBe(onJobOffer.mock.calls[0][0].job_id);
   expect(start).toHaveBeenCalledOnce();
-  expect(readCatalog).toHaveBeenCalledTimes(2);
+  expect(readCatalog).toHaveBeenCalledTimes(3);
+});
+
+it("re-verifies active plugins against live catalog, guards upgrade/dispose races, and preserves latest click order", async () => {
+  // P1-1: local-dev plugin & revoked/disabled active registry plugin must never receive jobs.
+  const localDev: V3PluginManifest = {
+    manifestVersion: 3, id: "dev.meter", version: "0.1.0", entry: "dev.mjs",
+    nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" },
+    requiredCapabilities: ["materials"], source: "local-dev",
+  };
+  const devOffer = vi.fn();
+  await runtime.activate(localDev, { moduleLoader: async () => ({ activate() {}, onJobOffer: devOffer }) });
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ verified: true, installed: {}, index: { modules: [] } })));
+  await expect(offerMeasurement({ kind: "backing_pair_create" })).resolves.toEqual({ status: "no_plugin" });
+  expect(devOffer).not.toHaveBeenCalled();
+  await runtime.dispose(localDev.id);
+
+  const regOffer = vi.fn();
+  await runtime.activate(meter, { moduleLoader: async () => ({ activate() {}, onJobOffer: regOffer }) });
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(validCatalogFor(meter, {
+    installed: { enabled: false },
+    version: { state: "blocked", revocation: { severity: "high", reason: "security" } },
+  }))));
+  await expect(offerMeasurement({ kind: "backing_pair_create" })).resolves.toEqual({ status: "no_plugin" });
+  expect(regOffer).not.toHaveBeenCalled();
+  expect(runtime.getActiveInstance(meter.id)).toBeNull();
+
+  // P1-1: delayed catalog + dispose during fetch must NOT reactivate the disposed module.
+  let resolveSlowCatalog!: (r: Response) => void;
+  vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(r => { resolveSlowCatalog = r; })));
+  const slowStart = vi.spyOn(runtime, "activate");
+  const pendingSlow = offerMeasurement({ kind: "backing_pair_create" });
+  await runtime.dispose(meter.id);
+  resolveSlowCatalog(Response.json(validCatalogFor(meter)));
+  await expect(pendingSlow).resolves.toEqual({ status: "no_plugin" });
+  expect(slowStart).not.toHaveBeenCalled();
+  slowStart.mockRestore();
+
+  // P1-2: blocking activate on click A followed by click B must deliver ONLY B (never A overwriting B).
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(validCatalogFor(meter))));
+  let releaseActivate!: () => void;
+  const received: string[] = [];
+  const rawActivate = runtime.activate.bind(runtime);
+  const actSpy = vi.spyOn(runtime, "activate").mockImplementation((manifest, options) =>
+    rawActivate(manifest, {
+      ...options,
+      moduleLoader: async () => ({
+        async activate() {
+          await new Promise<void>(r => { releaseActivate = r; });
+        },
+        onJobOffer(offer) {
+          if (offer) received.push(offer.kind);
+        },
+      }),
+    }));
+  const clickA = offerMeasurement({ kind: "backing_pair_create" });
+  await waitFor(() => expect(releaseActivate).toBeTypeOf("function"));
+  const clickB = offerMeasurement({ kind: "backing_remeasure", side: "black", backing_ref: pair });
+  await Promise.resolve();
+  releaseActivate();
+  const [resA, resB] = await Promise.all([clickA, clickB]);
+  expect(resA).toEqual({ status: "superseded" });
+  expect(resB).toEqual({ status: "delivered", moduleId: meter.id });
+  expect(received).toEqual(["backing_remeasure"]);
+  expect(actSpy).toHaveBeenCalledOnce();
+  actSpy.mockRestore();
+});
+
+it("registers desktop serial owner on cold start, awaits async onJobOffer errors, and aborts blocked activate on dispose", async () => {
+  // P1-3: Electron desktop serial owner registration & cleanup on dispose.
+  const registerPluginOwner = vi.fn(async ({ ownerInstanceId }: { ownerInstanceId: string }) => ({
+    ok: true, ownerInstanceId: `bound:${ownerInstanceId}`,
+  }));
+  const revokePluginOwner = vi.fn(async () => ({ ok: true }));
+  (window as unknown as Record<string, unknown>).electronAPI = {
+    serial: { registerPluginOwner, revokePluginOwner },
+  };
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(validCatalogFor(meter))));
+  let rejectNext = false;
+  const rawActivate = runtime.activate.bind(runtime);
+  const actSpy = vi.spyOn(runtime, "activate").mockImplementation((manifest, options) =>
+    rawActivate(manifest, {
+      ...options,
+      moduleLoader: async () => ({
+        activate() {},
+        async onJobOffer() {
+          if (rejectNext) throw new Error("plugin_rejected");
+        },
+      }),
+    }));
+  const delivered = await offerMeasurement({ kind: "backing_pair_create" });
+  expect(delivered).toEqual({ status: "delivered", moduleId: meter.id });
+  expect(registerPluginOwner).toHaveBeenCalledOnce();
+  expect(runtime.hasDesktopSerialOwner(meter.id)).toBe(true);
+  const firstOffer = runtime.getJobOffer(meter.id);
+
+  // P2-1: async rejected onJobOffer propagates rejection and does NOT commit stale jobOffer state.
+  rejectNext = true;
+  await expect(
+    runtime.dispatchJobOffer(meter.id, { job_id: "bad-async", kind: "backing_remeasure", side: "white", backing_ref: pair }),
+  ).rejects.toThrow("plugin_rejected");
+  expect(runtime.getJobOffer(meter.id)).toEqual(firstOffer);
+
+  await runtime.dispose(meter.id);
+  expect(revokePluginOwner).toHaveBeenCalledWith(expect.stringMatching(/^bound:/));
+  delete (window as unknown as Record<string, unknown>).electronAPI;
+  actSpy.mockRestore();
+
+  // P2-2: activate awaiting AbortSignal unblocks cleanly when dispose() is called.
+  let aborted = false;
+  const blockedActivate = runtime.activate(meter, {
+    moduleLoader: async () => ({
+      activate(_host, signal) {
+        return new Promise<void>((_res, rej) => {
+          signal.addEventListener("abort", () => {
+            aborted = true;
+            rej(new Error("aborted"));
+          });
+        });
+      },
+    }),
+  });
+  await waitFor(() => expect(runtime.getActiveInstance(meter.id)).not.toBeNull());
+  await runtime.dispose(meter.id);
+  await expect(blockedActivate).rejects.toThrow("aborted");
+  expect(aborted).toBe(true);
+  expect(runtime.getActiveInstance(meter.id)).toBeNull();
+});
+
+it("handles 150k reflectance points without stack overflow and isolates malformed backing rows", async () => {
+  const hugeValues = Array.from({ length: 150_000 }, (_, i) => (i === 0 ? 0.05 : i === 149_999 ? 1.35 : 0.5));
+  const spy = vi.spyOn(apiClient, "get").mockImplementation(async url => {
+    if (url === `${base}backings`) {
+      return { data: { backings: [{ ...anchor, side: "white", ...pair.white, reflectance_ratio: hugeValues }] } };
+    }
+    return { data: url.startsWith(base) ? replies[url.slice(base.length)] : { status: "ok" } };
+  });
+  render(<MeasurementRecordsPanel />);
+  expect(await screen.findByText(/0.05–1.35/)).toBeVisible();
+  cleanup();
+
+  spy.mockImplementation(async url => {
+    if (url === `${base}backings`) return { data: { backings: [{}, {}] } };
+    return { data: url.startsWith(base) ? replies[url.slice(base.length)] : { status: "ok" } };
+  });
+  render(<MeasurementRecordsPanel />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("无法读取本地记录");
+  expect(screen.getByText(/conflict-42/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "刷新记录" })).toBeEnabled();
 });

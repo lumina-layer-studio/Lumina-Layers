@@ -38,8 +38,13 @@ function Records<T>({ title, result, children, description, action }: {
 function Backing({ item }: { item: BackingRow }) {
   const { t } = useI18n();
   const { side, optics, reflectance_ratio: values, backing_ref: pair } = item;
-  const low = Math.min(...values);
-  const high = Math.max(...values);
+  let low = values[0];
+  let high = values[0];
+  for (let i = 1; i < values.length; i += 1) {
+    const v = values[i];
+    if (v < low) low = v;
+    if (v > high) high = v;
+  }
   return (
     <li className={`${row} flex flex-col gap-3 sm:flex-row sm:items-center`}>
       <div className="flex min-w-0 flex-1 items-start gap-3">
@@ -139,11 +144,14 @@ export default function MeasurementRecordsPanel() {
   useEffect(() => {
     if (!loading) return;
     const controller = new AbortController();
-    void readMeasurementRecords(controller.signal).then(data => {
-      if (controller.signal.aborted) return;
-      setRecords(data);
-      setLoading(false);
-    });
+    void readMeasurementRecords(controller.signal)
+      .then(data => {
+        if (controller.signal.aborted) return;
+        setRecords(data);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
     return () => controller.abort();
   }, [loading]);
 

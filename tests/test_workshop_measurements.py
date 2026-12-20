@@ -558,3 +558,37 @@ def test_r1_audit_regressions(client, tmp_path, monkeypatch):
     }))
     orphan_entry = [b for b in ms.list_backings() if b["id"] == "orphan-w"][0]
     assert orphan_entry["draft"] is True and orphan_entry["backing_ref"] is None
+
+
+def test_malformed_backing_ref_isolated_in_list_and_rejected_on_import(client, tmp_path):
+    from api.schemas.responses import SavedMaterialLibraryItemResponse
+
+    healthy = client.post("measurements", json=material("p1-4-good")).json()
+    assert healthy["status"] == "stored"
+    broken_req = material("p1-4-broken")
+    broken_req["material"]["source_id"] = "p1-4-broken-src"
+    broken = client.post("measurements", json=broken_req).json()
+    assert broken["status"] == "stored"
+    broken_arch_path = tmp_path / broken["directory_name"] / "material.json"
+    broken_arch = json.loads(broken_arch_path.read_text())
+    broken_arch["backing_ref"] = {"white": {"id": "w1", "revision": "r1"}}  # missing black
+    library._write_material_json(broken_arch_path, broken_arch)
+
+    items = library.list_saved_stage_a_material_archives(materials_dir=str(tmp_path))
+    assert len(items) == 2
+    summaries = [SavedMaterialLibraryItemResponse.model_validate(item) for item in items]
+    by_dir = {s.directory_name: s for s in summaries}
+    assert by_dir[broken["directory_name"]].backing_ref is None
+
+    exported = library.export_saved_stage_a_material_archives(
+        directory_names=[broken["directory_name"]],
+        materials_dir=str(tmp_path),
+    )
+    dest = tmp_path / "dest-malformed"
+    dest.mkdir()
+    with pytest.raises(ValueError):
+        library.import_saved_stage_a_material_archives(
+            archive_path=exported.archive_path,
+            materials_dir=str(dest),
+        )
+    assert library.list_saved_stage_a_material_archives(materials_dir=str(dest)) == []

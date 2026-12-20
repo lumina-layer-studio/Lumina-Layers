@@ -18,12 +18,19 @@ export default function MeasurementAction({ job, label }: {
     const { activeTab, setActiveTab } = useWidgetStore.getState();
     setBusy(true);
     try {
-      const id = await offerMeasurement(job);
-      const tab = workshopV3Registry.listBySlot("materials.tab").find(item => item.moduleId === id);
-      if (tab && useWidgetStore.getState().activeTab === activeTab) {
-        setActiveTab(`material-plugin:${tab.qualifiedId}`);
+      const outcome = await offerMeasurement(job);
+      if (outcome.status === "superseded") return;
+      if (outcome.status === "delivered") {
+        const tab = workshopV3Registry
+          .listBySlot("materials.tab")
+          .find(item => item.moduleId === outcome.moduleId);
+        if (tab && useWidgetStore.getState().activeTab === activeTab) {
+          setActiveTab(`material-plugin:${tab.qualifiedId}`);
+        }
+        setMessage("measure_sent");
+      } else {
+        setMessage("measure_no_plugin");
       }
-      setMessage(id ? "measure_sent" : "measure_no_plugin");
     } catch {
       setMessage("measure_send_failed");
     } finally {

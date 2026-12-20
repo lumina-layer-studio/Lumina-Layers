@@ -139,6 +139,17 @@ class MaterialArchiveImportResult:
     imported_materials: list[dict[str, Any]]
 
 
+def _valid_backing_ref(raw: Any) -> dict[str, Any] | None:
+    if raw is None:
+        return None
+    from pydantic import ValidationError
+    from .measurement import BackingRef
+    try:
+        return BackingRef.model_validate(raw).model_dump()
+    except (ValidationError, TypeError, ValueError):
+        return None
+
+
 def _material_summary_from_saved_archive(
     target_root: Path,
     material_dir: Path,
@@ -281,7 +292,7 @@ def _saved_material_library_item_from_archive(
         "mean_delta_e": overall_validation.get("mean_delta_e"),
         "verification_count": verification_count,
         "verification_history": verification_history,
-        "backing_ref": archive_payload.get("backing_ref"),
+        "backing_ref": _valid_backing_ref(archive_payload.get("backing_ref")),
         # Usage statistics (sidecar file, never gates main flow):
         # 使用次数（边车文件，缺失/损坏时回退为 0，不阻塞主流程）
         "usage_total": int(usage_payload.get("total") or 0),
@@ -880,6 +891,9 @@ class PreparedMaterialArchive:
                 if "backing_snapshot" in archive_payload:
                     from .measurement_store import import_backings
                     created_backing_files.extend(import_backings(target_root, archive_payload))
+                elif archive_payload.get("backing_ref") is not None:
+                    from .measurement import BackingRef
+                    BackingRef.model_validate(archive_payload["backing_ref"])
                 destination_dir.parent.mkdir(parents=True, exist_ok=True)
                 # Prepared on this same filesystem, so readers see either no
                 # directory or the complete validated material, never half a copy.

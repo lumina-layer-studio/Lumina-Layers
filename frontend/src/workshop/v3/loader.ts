@@ -24,7 +24,7 @@ export interface V3PluginModuleExports {
     container: HTMLElement,
     toolbar?: HTMLElement | null,
   ): (() => void) | void;
-  onJobOffer?(offer: MeasurementJobOffer | null): void;
+  onJobOffer?(offer: MeasurementJobOffer | null): Promise<void> | void;
   onSerialLease?(lease: SerialLeaseHandle): Promise<void> | void;
   dispose?(): Promise<void> | void;
 }
@@ -37,6 +37,7 @@ export interface ActivateV3Options {
   onNotify?: (level: "info" | "success" | "warning" | "error", message: string) => void;
   cacheBustToken?: string;
   reuseActive?: boolean;
+  expectedGeneration?: number;
 }
 
 interface ActivePluginInstance {
@@ -176,6 +177,12 @@ export class WorkshopV3Runtime {
     );
 
     return this.enqueueModuleOp(manifest.id, async () => {
+      if (
+        options.expectedGeneration !== undefined
+        && (this.moduleGenerations.get(manifest.id) ?? 0) !== options.expectedGeneration
+      ) {
+        throw new Error(`Workshop v3 activation superseded for ${manifest.id}`);
+      }
       if (options.reuseActive) {
         const active = this.getActiveInstance(manifest.id);
         if (active) {
@@ -299,6 +306,26 @@ export class WorkshopV3Runtime {
     return unmount;
   }
 
+  getModuleGeneration(moduleId: string): number {
+    return this.moduleGenerations.get(moduleId) ?? 0;
+  }
+
+  snapshotModuleGenerations(): Map<string, number> {
+    return new Map(this.moduleGenerations);
+  }
+
+  waitForInstanceReady(moduleId: string, expectedInstanceKey: string): Promise<boolean> {
+    return this.enqueueModuleOp(moduleId, async () => {
+      const inst = this.instances.get(moduleId);
+      return Boolean(inst && !inst.disposed && inst.instanceKey === expectedInstanceKey);
+    });
+  }
+
+  hasDesktopSerialOwner(moduleId: string): boolean {
+    const inst = this.instances.get(moduleId);
+    return Boolean(inst && !inst.disposed && inst.desktopSerialOwnerId);
+  }
+
   bindDesktopSerialOwner(moduleId: string, hostOwnerInstanceId: string): void {
     const inst = this.instances.get(moduleId);
     if (!inst || inst.disposed) return;
@@ -313,8 +340,8 @@ export class WorkshopV3Runtime {
   activeMeasurementModule(): string | undefined {
     let candidate: string | undefined;
     for (const [id, inst] of this.instances) {
-      if (!inst.exports.onJobOffer || !inst.managedHost.hasCapability("materials")) continue;
-      candidate = id;
+      if (inst.disposed || !inst.exports.onJobOffer || !inst.managedHost.hasCapability("materials")) continue;
+      candidate ??= id;
       if (inst.managedHost.hasCapability("serial") && inst.managedHost.api.serial.getActiveLeases().some(lease => lease.isOpen)) {
         return id;
       }
@@ -322,12 +349,39 @@ export class WorkshopV3Runtime {
     return candidate;
   }
 
-  dispatchJobOffer(moduleId: string, offer: MeasurementJobOffer | null): Promise<boolean> {
+  listActiveMeasurementCandidates(): Array<{ moduleId: string; instanceKey: string; version: string; hasOpenSerial: boolean }> {
+    const out: Array<{ moduleId: string; instanceKey: string; version: string; hasOpenSerial: boolean }> = [];
+    for (const [id, inst] of this.instances) {
+      if (inst.disposed || !inst.exports.onJobOffer) continue;
+      const hasOpenSerial =
+        inst.managedHost.hasCapability("serial")
+        && inst.managedHost.api.serial.getActiveLeases().some(lease => lease.isOpen);
+      out.push({ moduleId: id, instanceKey: inst.instanceKey, version: inst.manifest.version, hasOpenSerial });
+    }
+    out.sort((a, b) => Number(b.hasOpenSerial) - Number(a.hasOpenSerial));
+    return out;
+  }
+
+  dispatchJobOffer(
+    moduleId: string,
+    offer: MeasurementJobOffer | null,
+    options: { expectedInstanceKey?: string; shouldCancel?: () => boolean } = {},
+  ): Promise<boolean> {
     // Resolve the instance inside the activation queue. Pending submissions keep their own payload.
     return this.enqueueModuleOp(moduleId, async () => {
+      if (options.shouldCancel?.()) return false;
       const inst = this.instances.get(moduleId);
-      if (!inst?.exports.onJobOffer || !inst.managedHost.hasCapability("materials")) return false;
-      inst.exports.onJobOffer(offer);
+      if (
+        !inst
+        || inst.disposed
+        || (options.expectedInstanceKey && inst.instanceKey !== options.expectedInstanceKey)
+        || !inst.exports.onJobOffer
+        || !inst.managedHost.hasCapability("materials")
+      ) {
+        return false;
+      }
+      await inst.exports.onJobOffer(offer);
+      if (inst.disposed || this.instances.get(moduleId) !== inst) return false;
       inst.jobOffer = offer;
       return true;
     });
@@ -394,6 +448,11 @@ export class WorkshopV3Runtime {
   async dispose(moduleId: string): Promise<void> {
     this.generation += 1;
     this.moduleGenerations.set(moduleId, this.generation);
+    const active = this.instances.get(moduleId);
+    if (active && !active.disposed) {
+      active.managedHost.revokePermissionsAndRegistrations();
+      active.abortController.abort();
+    }
     return this.enqueueModuleOp(moduleId, () => this.disposeImmediate(moduleId));
   }
 

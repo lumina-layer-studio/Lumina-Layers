@@ -65,9 +65,27 @@ describe("MaterialLibraryPanel", () => {
       }],
     });
     const onJobOffer = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      verified: true,
+      installed: {
+        "lab.meter": {
+          module_id: "lab.meter", source: "registry", version: "1.0.0", entry: "index.js",
+          enabled: true, intact: true, package_sha256: "pkg", manifest_sha256: "man",
+        },
+      },
+      index: {
+        modules: [{
+          moduleId: "lab.meter",
+          versions: [{
+            version: "1.0.0", sha256: "pkg", manifestSha256: "man",
+            requiredCapabilities: ["serial", "materials"], state: "active",
+          }],
+        }],
+      },
+    })));
     await workshopV3Runtime.activate({
       id: "lab.meter", manifestVersion: 3, version: "1.0.0", entry: "index.js", source: "registry",
-      nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" }, requiredCapabilities: ["materials"],
+      nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" }, requiredCapabilities: ["serial", "materials"],
     }, { moduleLoader: async () => ({ activate() {}, onJobOffer }) });
     try {
       render(<MaterialLibraryPanel />);
@@ -80,6 +98,7 @@ describe("MaterialLibraryPanel", () => {
         material: { name: "Blue", directory_name: "blue-2", brand: "Lab", material_type: "PETG" },
       }));
     } finally {
+      vi.unstubAllGlobals();
       await workshopV3Runtime.dispose("lab.meter");
     }
   });

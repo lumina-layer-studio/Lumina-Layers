@@ -109,6 +109,26 @@ export const workshopTranslations: Record<string, TranslationEntry> = {
     zh: "重新加载模块",
     en: "Reload module",
   },
+  "workshop.serial.choose": {
+    zh: "选择已装串口插件",
+    en: "Choose an installed serial plugin",
+  },
+  "workshop.serial.empty": {
+    zh: "没有可用的串口插件，请先安装并启用支持串口的插件。",
+    en: "Install and enable a serial plugin to connect directly.",
+  },
+  "workshop.serial.unavailable": {
+    zh: "无法载入串口插件，请检查安装状态后重试。",
+    en: "Could not load the serial plugin. Check its installation and try again.",
+  },
+  "workshop.serial.releaseFailed": {
+    zh: "串口未能正常关闭，请检查设备连接后重试。",
+    en: "The serial port failed to close. Check the connection and try again.",
+  },
+  "workshop.serial.released": {
+    zh: "已释放当前识别会话。",
+    en: "Released current identification session.",
+  },
   "workshop.manager.eyebrow": {
     zh: "Lumina Studio",
     en: "Lumina Studio",

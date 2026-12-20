@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useI18n } from "../../i18n/context";
 import Button from "../../components/ui/Button";
 import { workshopSerialCoordinator } from "../serial/serialBridge";
 import type { HelloProbeOutcome, SerialErrorCode, SerialTransportKind } from "../serial/types";
@@ -51,6 +52,7 @@ interface InstalledV3SnapshotDto {
   intact: boolean;
   package_sha256: string;
   manifest_sha256: string;
+  required_capabilities?: string[];
   entry?: string | null;
 }
 
@@ -135,6 +137,8 @@ export function compareSemver(a: string, b: string): number {
 export interface LiveHandoffVerificationResult {
   ok: boolean;
   reason?: string;
+  source?: string;
+  requiredCapabilities?: string[];
   entry?: string;
   nativeApi?: { min: string; maxExclusive: string };
 }
@@ -154,6 +158,15 @@ export async function verifyV3ModuleBeforeHandoff(
     return { ok: false, reason: `catalog_unavailable_${resp.status}` };
   }
   const catalog = (await resp.json()) as V3CatalogResponseDto;
+  return verifyInstalledModule(catalog, moduleId, expectedVersion, activeInstanceVersion);
+}
+
+function verifyInstalledModule(
+  catalog: V3CatalogResponseDto,
+  moduleId: string,
+  expectedVersion: string,
+  activeInstanceVersion?: string | null,
+): LiveHandoffVerificationResult {
   const inst = catalog.installed?.[moduleId];
   if (!inst) {
     return { ok: false, reason: "module_not_installed" };
@@ -184,6 +197,7 @@ export async function verifyV3ModuleBeforeHandoff(
       return { ok: false, reason: `module_revoked_${ledgerRev.reasonCode}` };
     }
   }
+  let requiredCapabilities = inst.required_capabilities;
   let verifiedEntry: string | undefined =
     typeof inst.entry === "string" && inst.entry.trim().length > 0
       ? inst.entry
@@ -214,6 +228,9 @@ export async function verifyV3ModuleBeforeHandoff(
     if (!policy.allowed) {
       return { ok: false, reason: "module_blocked_by_policy" };
     }
+    requiredCapabilities = regVer.requiredCapabilities?.filter(
+      (cap) => inst.required_capabilities?.includes(cap) ?? true,
+    );
     if (typeof (regVer as { entry?: unknown }).entry === "string") {
       verifiedEntry = (regVer as { entry?: string }).entry;
     }
@@ -224,7 +241,13 @@ export async function verifyV3ModuleBeforeHandoff(
       };
     }
   }
-  return { ok: true, entry: verifiedEntry, nativeApi: verifiedNativeApi };
+  return {
+    ok: true,
+    source: inst.source,
+    entry: verifiedEntry,
+    nativeApi: verifiedNativeApi,
+    requiredCapabilities,
+  };
 }
 
 function versionInRange(hostVersion: string, range: { min: string; maxExclusive?: string | null }): boolean {
@@ -406,7 +429,12 @@ export interface DirectConnectResult {
   error?: string;
 }
 
+export type SerialPluginChoice = Pick<HardwareMatchCandidateDto, "module_id" | "version"> & {
+  action?: HardwareMatchCandidateDto["action"];
+};
+
 interface HardwareConnectBarProps {
+  onSelectDirect?: (plugin: SerialPluginChoice) => Promise<CandidateSelectionResult>;
   language: "zh" | "en";
   onDirectConnect?: () => Promise<DirectConnectResult | void> | DirectConnectResult | void;
   onSelectCandidate?: (
@@ -418,9 +446,13 @@ interface HardwareConnectBarProps {
 export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
   language,
   onDirectConnect,
+  onSelectDirect,
   onSelectCandidate,
 }) => {
   const isZh = language === "zh";
+  const { t } = useI18n();
+  const [installed, setInstalled] = useState<(SerialPluginChoice & { label: string })[]>([]);
+  const [selecting, setSelecting] = useState(false);
   const [transport, setTransport] = useState<SerialTransportKind>("unavailable");
   const [transportError, setTransportError] = useState<SerialErrorCode | null>(null);
   const [probing, setProbing] = useState(false);
@@ -466,6 +498,53 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
     };
   }, []);
 
+  const chooseDirect = async (plugin?: SerialPluginChoice) => {
+    const selectEpoch = ++sessionEpochRef.current;
+    setSelecting(true);
+    setStatusMessage(null);
+    setInstalled([]);
+    try {
+      if (plugin) {
+        const res = await onSelectDirect?.(plugin);
+        if (!mountedRef.current || sessionEpochRef.current !== selectEpoch) return;
+        if (res?.message) setStatusMessage(res.message);
+        return;
+      }
+      const response = await fetch("/api/workshop/v1/v3/catalog");
+      if (!mountedRef.current || sessionEpochRef.current !== selectEpoch) return;
+      if (!response.ok) throw new Error(String(response.status));
+      const catalog = await response.json() as V3CatalogResponseDto;
+      if (!mountedRef.current || sessionEpochRef.current !== selectEpoch) return;
+      const choices = Object.values(catalog.installed).flatMap((inst) => {
+        if (inst.source !== "registry") return [];
+        const verified = verifyInstalledModule(catalog, inst.module_id, inst.version);
+        if (!verified.ok || !verified.requiredCapabilities?.includes("serial")) return [];
+        const mod = catalog.index?.modules.find((item) => item.moduleId === inst.module_id);
+        const name = mod?.name?.[isZh ? "zh-CN" : "en-US"] || inst.module_id;
+        return [{ module_id: inst.module_id, version: inst.version, label: `${name} v${inst.version}` }];
+      });
+      setInstalled(choices);
+      if (!choices.length) setStatusMessage(t("workshop.serial.empty"));
+    } catch (err) {
+      if (!mountedRef.current || sessionEpochRef.current !== selectEpoch) return;
+      setStatusMessage(
+        plugin && err instanceof Error && err.message
+          ? err.message
+          : t("workshop.serial.unavailable"),
+      );
+    } finally {
+      if (mountedRef.current && sessionEpochRef.current === selectEpoch) {
+        setSelecting(false);
+      }
+    }
+  };
+
+  function handleSelectInstalled(plugin: SerialPluginChoice) {
+    return () => {
+      void chooseDirect(plugin);
+    };
+  }
+
   const handleReleaseCurrent = useCallback(async () => {
     if (!probeResult || releasingRef.current) return;
     const releaseEpoch = ++sessionEpochRef.current;
@@ -476,20 +555,17 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
     setReleasing(true);
     handoffInFlightRef.current = false;
     setHandoffInProgress(false);
-    try {
-      await probeResult.release();
-    } finally {
-      if (mountedRef.current && sessionEpochRef.current === releaseEpoch) {
-        releasingRef.current = false;
-        setReleasing(false);
-      }
-    }
+    const released = await probeResult.release().then(() => true, () => false);
     if (!mountedRef.current || sessionEpochRef.current !== releaseEpoch) return;
+    releasingRef.current = false;
+    setReleasing(false);
     activeProbeRef.current = null;
     setProbeResult(null);
     setCandidates([]);
-    setStatusMessage(isZh ? "已释放当前识别会话。" : "Released current identification session.");
-  }, [isZh, probeResult]);
+    setStatusMessage(released
+      ? t("workshop.serial.released")
+      : t("workshop.serial.releaseFailed"));
+  }, [probeResult, t]);
 
   const handleIdentify = useCallback(async () => {
     if (probing || releasingRef.current) return;
@@ -503,6 +579,7 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
       );
       return;
     }
+    setInstalled([]);
     setProbing(true);
     const identifyEpoch = ++sessionEpochRef.current;
     handoffInFlightRef.current = false;
@@ -526,6 +603,10 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
         return;
       }
       if (outcome.status === "error") {
+        if (outcome.error === "serial_close_failed" || outcome.error === "port_faulted_worker_stuck") {
+          setStatusMessage(t("workshop.serial.releaseFailed"));
+          return;
+        }
         if (outcome.error === "serial_no_ports") {
           setStatusMessage(
             isZh
@@ -598,10 +679,14 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
       setCandidates(list);
       setLastVerifiedAt(catalog.last_verified_at ?? null);
       if (list.length === 0) {
-        await outcome.release();
+        const released = await outcome.release().then(() => true, () => false);
         if (!mountedRef.current || sessionEpochRef.current !== identifyEpoch) return;
         activeProbeRef.current = null;
         setProbeResult(null);
+        if (!released) {
+          setStatusMessage(t("workshop.serial.releaseFailed"));
+          return;
+        }
         setStatusMessage(
           isZh
             ? `已识别设备型号 ${outcome.identity.deviceModel}，目录中暂无匹配插件，请手动选择。`
@@ -612,13 +697,13 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
       if (err instanceof DOMException && err.name === "AbortError") {
         return;
       }
-      throw err;
+      setStatusMessage(err instanceof Error ? err.message : t("workshop.serial.unavailable"));
     } finally {
       if (mountedRef.current && sessionEpochRef.current === identifyEpoch) {
         setProbing(false);
       }
     }
-  }, [isZh, probeResult, probing]);
+  }, [isZh, probeResult, probing, t]);
 
   const unavailableHint =
     transportError === "serial_binding_missing"
@@ -659,18 +744,28 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
           <Button
             variant="primary"
             size="sm"
-            disabled={transport === "unavailable" || probing || releasing || Boolean(probeResult)}
+            disabled={transport === "unavailable" || probing || releasing || selecting || Boolean(probeResult)}
             onClick={() => void handleIdentify()}
             label={identifyLabel}
           />
+          {onSelectDirect ? (
+            <Button
+              size="sm"
+              loading={selecting}
+              disabled={transport === "unavailable" || probing || releasing || Boolean(probeResult)}
+              onClick={() => void chooseDirect()}
+              label={t("workshop.serial.choose")}
+            />
+          ) : null}
           {onDirectConnect ? (
             <Button
               variant="secondary"
               size="sm"
-              disabled={transport === "unavailable"}
+              disabled={transport === "unavailable" || probing || releasing || selecting || Boolean(probeResult)}
               onClick={() => {
                 void Promise.resolve(onDirectConnect())
                   .then((res) => {
+                    if (!mountedRef.current) return;
                     if (res && typeof res === "object") {
                       if (res.error) {
                         setStatusMessage(res.error);
@@ -680,6 +775,7 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
                     }
                   })
                   .catch((err) => {
+                    if (!mountedRef.current) return;
                     setStatusMessage(
                       err instanceof Error
                         ? err.message
@@ -695,6 +791,18 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
         </div>
       </div>
 
+      {installed.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-2">
+          {installed.map((plugin) => (
+            <Button
+              key={plugin.module_id}
+              size="sm"
+              label={plugin.label}
+              onClick={handleSelectInstalled(plugin)}
+            />
+          ))}
+        </div>
+      )}
       {statusMessage ? (
         <p className="mt-2 text-xs text-[var(--text-secondary)]" role="status">
           {statusMessage}
@@ -747,7 +855,7 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
                     try {
                       await currentProbe.release();
                     } catch {
-                      // Best-effort cleanup so failed handoff never leaves the probe lease occupied.
+                      err = new Error(t("workshop.serial.releaseFailed"));
                     }
                     if (!mountedRef.current || sessionEpochRef.current !== handoffEpoch) {
                       return;

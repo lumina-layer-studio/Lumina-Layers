@@ -182,6 +182,7 @@ class InstalledWorkshopVersionResponse(WorkshopHttpModel):
     backend: WorkshopBackendSummaryResponse | None = None
     project_snapshot_protocol: int | None = None
     project_snapshot_schemas: tuple[str, ...] = ()
+    integrity_verified: bool = True
 
 
 class InstalledWorkshopModuleResponse(WorkshopHttpModel):

@@ -315,6 +315,18 @@ describe("SettingsPanel information architecture", () => {
     expect(
       screen.getByLabelText("关于平滑 SVG 轻量预览"),
     ).toBeInTheDocument();
+
+    expect(screen.getAllByText("模拟真实打印效果")).toHaveLength(1);
+    const printPreviewSwitch = screen.getByRole("switch", {
+      name: "模拟真实打印效果",
+    });
+    expect(printPreviewSwitch).toBeChecked();
+    expect(screen.getByTestId("settings-print-resolution-process-source").textContent).toContain(
+      "当前按默认工艺参数模拟",
+    );
+    fireEvent.click(printPreviewSwitch);
+    expect(printPreviewSwitch).not.toBeChecked();
+    expect(useSettingsStore.getState().enablePrintResolutionPreview).toBe(false);
   });
 
   it("offers uploaded filename help without toggling the default-off setting", async () => {

@@ -2665,6 +2665,7 @@ export interface UserSettings {
   enable_witty_loading: boolean;
   enable_completion_notifications: boolean;
   enable_smooth_vector_preview: boolean;
+  enable_print_resolution_preview?: boolean;
   preserve_upload_filename_for_3mf: boolean;
   printer_model: string;
   slicer_software: string;

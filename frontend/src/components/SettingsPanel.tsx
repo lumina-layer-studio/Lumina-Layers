@@ -57,6 +57,10 @@ import GeneratedFileDirectorySetting from "./settings/GeneratedFileDirectorySett
 import HeaderNavAlignmentSetting from "./settings/HeaderNavAlignmentSetting";
 import InterfaceScaleSetting from "./settings/InterfaceScaleSetting";
 import SvgHoleCompensationSettings from "./sections/SvgHoleCompensationSettings";
+import {
+  formatPrintProcessSourceLabel,
+  usePrintPreviewProcess,
+} from "../hooks/usePrintPreviewProcess";
 import SettingsCategoryNav, {
   type SettingsCategory,
   type SettingsCategoryId,
@@ -181,6 +185,13 @@ export default function SettingsPanel() {
   const setEnableSmoothVectorPreview = useSettingsStore(
     (s) => s.setEnableSmoothVectorPreview,
   );
+  const enablePrintResolutionPreview = useSettingsStore(
+    (s) => s.enablePrintResolutionPreview,
+  );
+  const setEnablePrintResolutionPreview = useSettingsStore(
+    (s) => s.setEnablePrintResolutionPreview,
+  );
+  const printPreviewProcess = usePrintPreviewProcess();
   const preserveUploadFilenameFor3mf = useSettingsStore(
     (s) => s.preserveUploadFilenameFor3mf,
   );
@@ -1185,6 +1196,39 @@ export default function SettingsPanel() {
                   onChange={setEnableSmoothVectorPreview}
                   ariaLabel={t("settings.smooth_vector_preview_heading")}
                 />
+              </div>
+
+              <div
+                data-testid="settings-print-resolution-preview-section"
+                className="flex flex-col gap-2 border-t panel-divider pt-5"
+              >
+                <div className="flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <h3 className="text-sm font-medium text-slate-700 dark:text-slate-200">
+                        {t("settings.print_resolution_preview_heading")}
+                      </h3>
+                      <HelpDot
+                        title={t("settings.print_resolution_preview_heading")}
+                        description={`${t("settings.print_resolution_preview_description")}\n\n${t("settings.print_resolution_preview_hint")}`}
+                        ariaLabel={t("settings.print_resolution_preview_help_aria")}
+                      />
+                    </div>
+                  </div>
+                  <Switch
+                    checked={enablePrintResolutionPreview}
+                    onChange={setEnablePrintResolutionPreview}
+                    ariaLabel={t("settings.print_resolution_preview_heading")}
+                  />
+                </div>
+                {enablePrintResolutionPreview && (
+                  <p
+                    data-testid="settings-print-resolution-process-source"
+                    className="text-xs leading-5 text-slate-500 dark:text-slate-400"
+                  >
+                    {formatPrintProcessSourceLabel(printPreviewProcess, t)}
+                  </p>
+                )}
               </div>
             </section>
           )}

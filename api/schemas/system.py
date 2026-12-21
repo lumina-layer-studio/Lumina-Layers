@@ -97,6 +97,7 @@ class UserSettings(BaseModel):
     enable_witty_loading: StrictBool = True
     enable_completion_notifications: StrictBool = False
     enable_smooth_vector_preview: StrictBool = True
+    enable_print_resolution_preview: StrictBool = True
     preserve_upload_filename_for_3mf: StrictBool = False
     printer_model: str = "bambu-h2d"
     slicer_software: str = "BambuStudio"

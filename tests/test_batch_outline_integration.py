@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 from fastapi.testclient import TestClient
+import numpy as np
 from PIL import Image
 import pytest
 import trimesh
@@ -318,3 +319,130 @@ def test_large_format_clip_path_fallback_keeps_global_outline(
             assert sorted(outline.extents[:2]) == pytest.approx(
                 [22, 44] if outer else [10, 20], abs=0.25,
             )
+
+
+@pytest.mark.parametrize(("outer", "inner"), [(True, False), (False, True)])
+def test_large_format_clip_path_offset_hole_matches_global_grid(
+    batch_client: tuple[TestClient, SessionStore], tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch, outer: bool, inner: bool,
+) -> None:
+    import shapely
+
+    from api.routers.converter import generate
+    from config import MIN_PRINTABLE_ALPHA
+    from core.vector_large_format import SVG_LARGE_FORMAT_GENERATE_FALLBACK_WARNING
+
+    client, _ = batch_client
+    svg = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80" viewBox="0 0 80 80">'
+        b'<defs><clipPath id="canvas"><rect width="80" height="80"/></clipPath></defs>'
+        b'<path clip-path="url(#canvas)" fill="white" fill-rule="evenodd" '
+        b'd="M0 0H80V80H0Z M20.5 16.5H60.5V56.5H20.5Z"/></svg>'
+    )
+    source = tmp_path / "offset-hole.svg"
+    source.write_bytes(svg)
+    density = 7.3
+    global_rgba = generate._rasterize_svg_fallback_window(
+        svg_path=str(source), total_width_mm=40, total_height_mm=40,
+        x0_mm=0, y0_mm=0, x1_mm=40, y1_mm=40, pixels_per_mm=density,
+    )
+    actual_inputs: list[tuple[np.ndarray, dict]] = []
+    worker = generate.worker_generate_model
+
+    def inspect_tile(image_path: str, lut_path: str, params: dict) -> dict:
+        with Image.open(image_path) as tile:
+            actual_inputs.append((np.array(tile), params["frame_crop"]))
+        return worker(image_path, lut_path, params)
+
+    monkeypatch.setattr(generate, "worker_generate_model", inspect_tile)
+    preview = client.post("/api/convert/preview", data={
+        "lut_name": "bambulab - bambulab_pla_basic_rybw",
+        "color_mode": "4-Color (RYBW)", "target_width_mm": "40",
+        "modeling_mode": "vector", "large_format_enabled": "true",
+    }, files={"image": ("offset-hole.svg", svg, "image/svg+xml")})
+    assert preview.status_code == 200, preview.text
+    response = client.post("/api/convert/generate-large-format", json={
+        "session_id": preview.json()["session_id"],
+        "params": {
+            "target_height_mm": 40, "tile_width_mm": 17.35, "tile_height_mm": 23.15,
+            "params": {
+                "modeling_mode": "vector", "target_width_mm": 40,
+                "lut_name": "bambulab - bambulab_pla_basic_rybw",
+                "color_mode": "4-Color (RYBW)", "svg_pixels_per_mm": density,
+                "spacer_thick": 1.2, "structure_mode": "Single-sided", "enable_cleanup": False,
+                "enable_outline": outer, "outline_width": 2,
+                "enable_inner_outline": inner, "inner_outline_width": 2,
+                "printer_id": "bambu-a1", "enable_wipe_tower_auto_placement": False,
+            },
+        },
+    })
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert SVG_LARGE_FORMAT_GENERATE_FALLBACK_WARNING in result["warnings"]
+    assert result["tile_count"] == 6 and not result["failed_tiles"]
+    h, w = global_rgba.shape[:2]
+    hole_y, hole_x = np.where(global_rgba[..., 3] < MIN_PRINTABLE_ALPHA)
+    gx0, gx1 = hole_x.min(), hole_x.max() + 1
+    gy0, gy1 = hole_y.min(), hole_y.max() + 1
+    x_edges = [0, round(17.35 / 40 * w), round(34.7 / 40 * w), w]
+    y_edges = [0, round(23.15 / 40 * h), h]
+    assert len(actual_inputs) == 6
+
+    download = client.get(result["download_url"])
+    assert download.status_code == 200, download.text
+    with zipfile.ZipFile(io.BytesIO(download.content)) as archive:
+        names = [n for n in archive.namelist() if n.endswith(".3mf")]
+        assert len(names) == 6
+        source_mismatches = []
+        for tile_index, (rgba, frame) in enumerate(actual_inputs):
+            row, col = divmod(tile_index, 3)
+            x0, x1 = x_edges[col:col + 2]
+            y0, y1 = y_edges[row:row + 2]
+            expected_rgba = global_rgba[y0:y1, x0:x1]
+            name, = [name for name in names if frame["label"] in name]
+            scene = trimesh.load_scene(io.BytesIO(archive.read(name)), file_type="3mf", process=False)
+            body = [mesh.bounds for key, mesh in scene.geometry.items() if "Outline" not in key]
+            base_x, base_y = np.min([bounds[0] for bounds in body], axis=0)[:2]
+            max_x, max_y = np.max([bounds[1] for bounds in body], axis=0)[:2]
+            # Single-sided face-down export reverses both image axes on the bed.
+            local_w, local_h = round((max_x - base_x) * 10), round((max_y - base_y) * 10)
+            sampled = np.asarray(Image.fromarray(expected_rgba[..., 3]).resize(
+                (local_w, local_h), Image.Resampling.NEAREST,
+            ))
+            local_y, local_x = np.where(sampled < MIN_PRINTABLE_ALPHA)
+            outlines = [mesh for key, mesh in scene.geometry.items() if "Outline" in key]
+            horizontal = []
+            for mesh in outlines:
+                flat = mesh.triangles[np.ptp(mesh.triangles[:, :, 2], axis=1) < 1e-6]
+                # Work in integer 0.1 mm cells. 3MF writes rounded decimal
+                # coordinates; verify they are on-grid before removing that noise.
+                grid_xy = (np.array([max_x, max_y]) - flat[:, :, :2]) * 10
+                snapped = np.rint(grid_xy)
+                np.testing.assert_allclose(grid_xy, snapped, rtol=0, atol=1e-3)
+                horizontal.append(snapped)
+            footprint = (
+                shapely.union_all(shapely.polygons(np.concatenate(horizontal)))
+                if horizontal else shapely.GeometryCollection()
+            )
+
+            if local_x.size:
+                lx, rx = local_x.min(), local_x.max() + 1
+                by, ty = local_y.min(), local_y.max() + 1
+                hole = shapely.box(lx, by, rx, ty)
+                # Do not create a rectangle edge at a tile seam. Only the
+                # true hole walls should contribute the 20-cell inner band.
+                clear = shapely.box(
+                    lx + (20 if x0 <= gx0 else 0),
+                    by + (20 if y0 <= gy0 else 0),
+                    rx - (20 if gx1 <= x1 else 0),
+                    ty - (20 if gy1 <= y1 else 0),
+                )
+                expected_frame = hole.difference(clear) if inner else shapely.GeometryCollection()
+                assert footprint.intersection(hole).symmetric_difference(expected_frame).area == 0, name
+                if inner:
+                    assert footprint.difference(hole).area == 0, name
+            elif inner:
+                assert footprint.is_empty, name
+            if not np.array_equal(rgba, expected_rgba):
+                source_mismatches.append(frame["label"])
+        assert not source_mismatches, source_mismatches

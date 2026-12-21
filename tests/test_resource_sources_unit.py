@@ -9,7 +9,8 @@ from api.routers.resources import router
 from api.services.lut_registry_sync import get_registry_config
 from api.services.resource_contribution import ContributionConnection
 from core.public_resources import (
-    GITHUB_CATALOG_URL, is_static_catalog, lut_registry_url, material_registry_url, registry_read_token,
+    GITHUB_CATALOG_URL, LEGACY_GITHUB_CATALOG_URL, is_static_catalog, lut_registry_url,
+    material_registry_url, registry_read_token,
 )
 from core.resource_sources import save_source_preferences, source_preferences, sources_path
 from core.single_stage.material_registry_client import list_material_registry_catalog
@@ -50,6 +51,8 @@ def test_switching_static_sources_preserves_default_and_never_forwards_private_c
     assert lut_registry_url() == "https://lut.test/api"
     assert registry_read_token("MATERIAL") == "private-secret"
     assert registry_read_token("LUT") == "lut-secret"
+    assert is_static_catalog(LEGACY_GITHUB_CATALOG_URL)
+    assert registry_read_token("MATERIAL", LEGACY_GITHUB_CATALOG_URL) == ""
 
 
 def test_preferences_survive_reload_and_are_workspace_local(tmp_path, monkeypatch):

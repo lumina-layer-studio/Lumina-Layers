@@ -36,6 +36,8 @@ from .constants import (
     WORKSHOP_MANIFEST_VERSION,
     WORKSHOP_MATERIAL_IMPORT_API_VERSION,
     WORKSHOP_MATERIAL_IMPORT_PERMISSION,
+    WORKSHOP_STACK_RESULT_API_VERSION,
+    WORKSHOP_STACK_RESULT_PERMISSIONS,
 )
 
 
@@ -205,6 +207,18 @@ class _WorkshopManifestBase(StrictFrozenModel):
             raise ValueError(
                 "material.import requires workshopApi.min >= "
                 f"{WORKSHOP_MATERIAL_IMPORT_API_VERSION}"
+            )
+        # The generic converter stack-result bridge methods are opt-in behind
+        # permissions introduced by Workshop API 1.3.0.
+        declared_stack_permissions = WORKSHOP_STACK_RESULT_PERMISSIONS.intersection(names)
+        if declared_stack_permissions and compare_semver(
+            self.workshop_api.minimum,
+            WORKSHOP_STACK_RESULT_API_VERSION,
+        ) < 0:
+            permission = sorted(declared_stack_permissions)[0]
+            raise ValueError(
+                f"{permission} requires workshopApi.min >= "
+                f"{WORKSHOP_STACK_RESULT_API_VERSION}"
             )
         if any("reason_i18n" in permission.model_fields_set for permission in self.permissions):
             if compare_semver(self.workshop_api.minimum, WORKSHOP_DOWNLOAD_SOURCES_API_VERSION) < 0:

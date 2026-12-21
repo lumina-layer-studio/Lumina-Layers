@@ -321,10 +321,11 @@ def test_large_format_clip_path_fallback_keeps_global_outline(
             )
 
 
+@pytest.mark.parametrize("density", [10.0, 7.3])
 @pytest.mark.parametrize(("outer", "inner"), [(True, False), (False, True)])
 def test_large_format_clip_path_offset_hole_matches_global_grid(
     batch_client: tuple[TestClient, SessionStore], tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch, outer: bool, inner: bool,
+    monkeypatch: pytest.MonkeyPatch, outer: bool, inner: bool, density: float,
 ) -> None:
     import shapely
 
@@ -341,7 +342,6 @@ def test_large_format_clip_path_offset_hole_matches_global_grid(
     )
     source = tmp_path / "offset-hole.svg"
     source.write_bytes(svg)
-    density = 7.3
     global_rgba = generate._rasterize_svg_fallback_window(
         svg_path=str(source), total_width_mm=40, total_height_mm=40,
         x0_mm=0, y0_mm=0, x1_mm=40, y1_mm=40, pixels_per_mm=density,

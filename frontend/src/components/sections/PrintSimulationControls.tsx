@@ -169,7 +169,6 @@ export function PrintSimulationToolbar({
       <p
         data-testid="color-preview-2d-physical-readout"
         className="min-w-0 truncate text-[11px] leading-4 text-slate-600 dark:text-slate-300"
-        title={physicalReadoutText}
       >
         {physicalReadoutText}
       </p>

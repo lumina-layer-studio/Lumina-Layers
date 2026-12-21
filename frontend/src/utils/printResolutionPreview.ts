@@ -180,8 +180,7 @@ function normalizeProcessPct(
 ): number {
   const parsed = Number(value);
   if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
-  const pct = parsed <= 1 ? parsed * 100 : parsed;
-  return round3(Math.min(maximum, Math.max(minimum, pct)));
+  return round3(Math.min(maximum, Math.max(minimum, parsed)));
 }
 
 export function resolvePrintPreviewProcess(

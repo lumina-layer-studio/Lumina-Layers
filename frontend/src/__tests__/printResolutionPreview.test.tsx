@@ -183,6 +183,13 @@ describe("printResolutionPreview physical estimate and vector simulation", () =>
     });
     expect(overridden.min_feature_size_pct).toBe(10);
     expect(overridden.effective_min_feature_mm).toBe(0.096);
+
+    const tinyFeature = resolvePrintPreviewProcess({
+      wall_generator: "arachne",
+      min_feature_size_pct: 1.0,
+      min_bead_width_pct: 85,
+    });
+    expect(tinyFeature.minFeatureSizePct).toBe(5);
   });
 
   it("builds cubic-bezier vector layers and keeps source pixels unchanged", () => {

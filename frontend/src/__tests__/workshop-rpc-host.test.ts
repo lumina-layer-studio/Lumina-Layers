@@ -98,6 +98,8 @@ describe("createWorkshopRpcHost", () => {
       "colorLibrary.read": "color-library.read",
       "handoff.image": "handoff.image",
       "material.import": "material.import",
+      "stackResult.read": "stack-result.read",
+      "file.download": "file.download",
       "ui.getState": null,
       "status.progress": null,
       "status.error": null,
@@ -734,5 +736,264 @@ describe("createWorkshopRpcHost", () => {
       },
     });
     expect(JSON.stringify(response)).not.toContain("rpcHost");
+  });
+
+  describe("generic file.download payload validation", () => {
+    function downloadHost(handler: WorkshopRpcHandler) {
+      return createWorkshopRpcHost(
+        hostOptions({ "file.download": handler }, ["file.download"]),
+      );
+    }
+
+    it("accepts every supported extension with its exact MIME type", async () => {
+      const handler = vi.fn((payload: unknown) => payload);
+      const host = downloadHost(handler);
+      const pairs = [
+        ["MODEL-01.3mf", "model/3mf"],
+        ["BUNDLE-01.zip", "application/zip"],
+        ["REPORT-01.html", "text/html;charset=utf-8"],
+        ["PREVIEW-01.png", "image/png"],
+        ["PREVIEW-01.svg", "image/svg+xml"],
+        ["DATA-01.json", "application/json;charset=utf-8"],
+      ] as const;
+
+      for (const [fileName, mimeType] of pairs) {
+        const content = new Uint8Array([1, 2, 3]).buffer;
+        const response = await host.dispatch(
+          request("file.download", { fileName, mimeType, content }, fileName),
+        );
+        expect(response.ok).toBe(true);
+        expect(handler).toHaveBeenCalledWith(
+          { fileName, mimeType, content },
+          expect.anything(),
+        );
+      }
+    });
+
+    it("rejects mismatched MIME types, traversal, and unexpected keys", async () => {
+      const handler = vi.fn();
+      const host = downloadHost(handler);
+      const content = new Uint8Array([1]).buffer;
+      const cases: Array<[string, Record<string, unknown>]> = [
+        [
+          "mime-mismatch",
+          { fileName: "REPORT-01.html", mimeType: "image/png", content },
+        ],
+        [
+          "suffix-swapped",
+          { fileName: "MODEL-01.3mf", mimeType: "application/zip", content },
+        ],
+        [
+          "path-traversal",
+          { fileName: "../REPORT-01.html", mimeType: "text/html;charset=utf-8", content },
+        ],
+        [
+          "nested-traversal",
+          { fileName: "REPORT..01.html", mimeType: "text/html;charset=utf-8", content },
+        ],
+        [
+          "backslash-name",
+          { fileName: "dir\\REPORT-01.html", mimeType: "text/html;charset=utf-8", content },
+        ],
+        [
+          "unsupported-extension",
+          { fileName: "REPORT-01.exe", mimeType: "text/html;charset=utf-8", content },
+        ],
+        [
+          "uppercase-extension",
+          { fileName: "REPORT-01.HTML", mimeType: "text/html;charset=utf-8", content },
+        ],
+        [
+          "leading-dot",
+          { fileName: ".REPORT-01.html", mimeType: "text/html;charset=utf-8", content },
+        ],
+        [
+          "extra-key",
+          { fileName: "REPORT-01.html", mimeType: "text/html;charset=utf-8", content, extra: 1 },
+        ],
+      ];
+
+      for (const [name, payload] of cases) {
+        const response = await host.dispatch(
+          request("file.download", payload, name),
+        );
+        expect(response).toMatchObject({
+          ok: false,
+          error: { code: "rpc-payload-invalid" },
+        });
+      }
+      expect(handler).not.toHaveBeenCalled();
+    });
+
+    it("rejects empty, typed-array, and shared buffers", async () => {
+      const handler = vi.fn();
+      const host = downloadHost(handler);
+      const cases: Array<[string, Record<string, unknown>]> = [
+        [
+          "empty-buffer",
+          {
+            fileName: "REPORT-01.html",
+            mimeType: "text/html;charset=utf-8",
+            content: new ArrayBuffer(0),
+          },
+        ],
+        [
+          "typed-array",
+          {
+            fileName: "REPORT-01.html",
+            mimeType: "text/html;charset=utf-8",
+            content: new Uint8Array(1),
+          },
+        ],
+        [
+          "shared-buffer",
+          {
+            fileName: "REPORT-01.html",
+            mimeType: "text/html;charset=utf-8",
+            content: new SharedArrayBuffer(1),
+          },
+        ],
+      ];
+
+      for (const [name, payload] of cases) {
+        const response = await host.dispatch(
+          request("file.download", payload, name),
+        );
+        expect(response).toMatchObject({
+          ok: false,
+          error: { code: "rpc-payload-invalid" },
+        });
+      }
+      expect(handler).not.toHaveBeenCalled();
+    });
+
+    it("rejects content above 64 MiB with rpc-binary-too-large", async () => {
+      const handler = vi.fn();
+      const host = downloadHost(handler);
+
+      const response = await host.dispatch(
+        request(
+          "file.download",
+          {
+            fileName: "PREVIEW-01.png",
+            mimeType: "image/png",
+            content: new ArrayBuffer(64 * 1024 * 1024 + 1),
+          },
+          "too-large",
+        ),
+      );
+
+      expect(response).toMatchObject({
+        ok: false,
+        error: { code: "rpc-binary-too-large" },
+      });
+      expect(handler).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("stackResult.read payload validation", () => {
+    function stackHost(handler: WorkshopRpcHandler) {
+      return createWorkshopRpcHost(
+        hostOptions({ "stackResult.read": handler }, ["stack-result.read"]),
+      );
+    }
+
+    it("accepts the closed boolean request and normalizes defaults", async () => {
+      const handler = vi.fn((payload: unknown) => payload);
+      const host = stackHost(handler);
+      const cases: Array<[Record<string, unknown>, Record<string, boolean>]> = [
+        [
+          {},
+          {
+            includePreviewPng: true,
+            includePixelMap: true,
+            includeSourceImage: false,
+          },
+        ],
+        [
+          { includePreviewPng: false },
+          {
+            includePreviewPng: false,
+            includePixelMap: true,
+            includeSourceImage: false,
+          },
+        ],
+        [
+          { includePixelMap: false },
+          {
+            includePreviewPng: true,
+            includePixelMap: false,
+            includeSourceImage: false,
+          },
+        ],
+        [
+          { includeSourceImage: true },
+          {
+            includePreviewPng: true,
+            includePixelMap: true,
+            includeSourceImage: true,
+          },
+        ],
+        [
+          { includeSourceImage: false },
+          {
+            includePreviewPng: true,
+            includePixelMap: true,
+            includeSourceImage: false,
+          },
+        ],
+        [
+          {
+            includePreviewPng: false,
+            includePixelMap: false,
+            includeSourceImage: true,
+          },
+          {
+            includePreviewPng: false,
+            includePixelMap: false,
+            includeSourceImage: true,
+          },
+        ],
+      ];
+      let index = 0;
+      for (const [payload, expected] of cases) {
+        index += 1;
+        handler.mockClear();
+        const response = await host.dispatch(
+          request("stackResult.read", payload, `valid-${index}`),
+        );
+        expect(response.ok).toBe(true);
+        expect(handler).toHaveBeenCalledWith(expected, expect.anything());
+      }
+    });
+
+    it("rejects non-boolean includeSourceImage and unknown keys", async () => {
+      const handler = vi.fn();
+      const host = stackHost(handler);
+      const payloads: Array<Record<string, unknown>> = [
+        { includeSourceImage: "true" },
+        { includeSourceImage: 1 },
+        { includeSourceImage: 0 },
+        { includeSourceImage: null },
+        { includeSourceImage: {} },
+        { includeSourceImage: [] },
+        { includePreviewPng: false, includeSourceImage: "false" },
+        { extra: true },
+        { includeSourceImage: true, path: "/tmp/source.png" },
+        { includeSourceImage: true, includePreviewPng: "true" },
+      ];
+      let index = 0;
+      for (const payload of payloads) {
+        index += 1;
+        const response = await host.dispatch(
+          request("stackResult.read", payload, `invalid-${index}`),
+        );
+        expect(response, JSON.stringify(payload)).toMatchObject({
+          ok: false,
+          error: { code: "rpc-payload-invalid" },
+        });
+      }
+      expect(handler).not.toHaveBeenCalled();
+    });
   });
 });

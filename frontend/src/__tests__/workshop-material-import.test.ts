@@ -152,8 +152,12 @@ describe("Workshop material.import contract", () => {
       "color-library.read",
       "handoff.image",
       "material.import",
+      "stack-result.read",
+      "file.download",
     ]);
     expect(isWorkshopRpcMethod("material.import")).toBe(true);
+    expect(isWorkshopRpcMethod("stackResult.read")).toBe(true);
+    expect(isWorkshopRpcMethod("file.download")).toBe(true);
   });
 
   it("denies a module that did not declare material.import", async () => {

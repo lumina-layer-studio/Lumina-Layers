@@ -5,6 +5,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { StrictMode } from "react";
 import {
   afterEach,
   beforeEach,
@@ -14,9 +15,22 @@ import {
   vi,
 } from "vitest";
 
+import type {
+  InstalledWorkshopModule,
+  WorkshopManagerApi,
+} from "../api/workshop";
+import type { StackResultSnapshot } from "../api/stackResult";
+import { stackResultApi } from "../api/stackResult";
+import { translations } from "../i18n/translations";
+import { useConverterStore } from "../stores/converter";
+import { useSettingsStore } from "../stores/settingsStore";
+import { WorkshopPanel } from "../workshop/WorkshopPanel";
+import type { ManagedWorkshopProjectStorage } from "../workshop/projectStorage";
+import { useWorkshopStore } from "../workshop/store";
 import {
   WorkshopFrame,
   type WorkshopFrameModule,
+  type WorkshopFrameProps,
 } from "../workshop/runtime/WorkshopFrame";
 import {
   WORKSHOP_RUNTIME_CSP,
@@ -138,6 +152,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   useWorkshopProjectRuntime.setState({ disconnected: null });
+  useWorkshopStore.setState({ activeModule: null, view: "installed" });
   window.localStorage.clear();
 });
 
@@ -1257,6 +1272,329 @@ describe("WorkshopFrame", () => {
   });
 });
 
+describe("WorkshopPanel stack-result bridge lifecycle", () => {
+  const capturedFrameProps: WorkshopFrameProps[] = [];
+
+  function CapturingFrame(props: WorkshopFrameProps) {
+    capturedFrameProps.push(props);
+    return <div data-testid="captured-workshop-frame" />;
+  }
+
+  function stackResultModule(): InstalledWorkshopModule {
+    return {
+      module_id: "fixture.stack",
+      source: "registry",
+      source_repository: "https://github.com/example/fixture",
+      official: false,
+      enabled: true,
+      active_version: "1.0.0",
+      previous_version: null,
+      candidate_version: null,
+      versions: ["1.0.0"],
+      official_uninstalled: false,
+      consecutive_start_failures: 0,
+      runtime_url: "/api/workshop/v1/modules/fixture.stack/1.0.0/runtime",
+      icon_url: "/icon.png",
+      asset_base_url: "/assets",
+      version_details: [
+        {
+          version: "1.0.0",
+          name: { zh_cn: "叠色结果", en_us: "Stack result" },
+          description: { zh_cn: "测试", en_us: "Fixture" },
+          publisher: "Fixture Publisher",
+          workshop_api_min: "1.3.0",
+          workshop_api_max_exclusive: "2.0.0",
+          lumina_version_min: "2.0.0",
+          permissions: [
+            { name: "stack-result.read", reason: "Read the committed stack" },
+            { name: "file.download", reason: "Save generated files" },
+          ],
+          runtime_url: "/api/workshop/v1/modules/fixture.stack/1.0.0/runtime",
+          details_url: "/api/workshop/v1/modules/fixture.stack/1.0.0/details",
+          icon_url: "/icon-1.0.0.png",
+          asset_base_url: "/assets-1.0.0",
+        },
+      ],
+    };
+  }
+
+  function managerApi(module: InstalledWorkshopModule): WorkshopManagerApi {
+    return {
+      listModules: vi.fn().mockResolvedValue({ modules: [module] }),
+      fetchCatalog: vi.fn().mockResolvedValue({
+        source: "remote",
+        verified: true,
+        generated_at: "2026-12-04T00:00:00Z",
+        modules: [],
+      }),
+      fetchDetails: vi.fn(),
+      installRegistry: vi.fn(),
+      installGithub: vi.fn(),
+      installLocal: vi.fn(),
+      activateModule: vi.fn(),
+      rollbackModule: vi.fn(),
+      setModuleEnabled: vi.fn(),
+      uninstallModule: vi.fn(),
+      restoreOfficialSeed: vi.fn(),
+      recordRuntimeSuccess: vi.fn(),
+      recordRuntimeFailure: vi.fn(),
+      presence: vi.fn().mockResolvedValue(null),
+    } as WorkshopManagerApi;
+  }
+
+  function projectStorage(): ManagedWorkshopProjectStorage {
+    return {
+      save: vi.fn().mockResolvedValue(undefined),
+      load: vi.fn(),
+      latest: vi.fn().mockResolvedValue(null),
+      remove: vi.fn(),
+      snapshotModule: vi.fn().mockResolvedValue(null),
+      restoreSnapshot: vi.fn(),
+      deleteSnapshot: vi.fn(),
+      deleteModuleProjects: vi.fn(),
+    };
+  }
+
+  it("keeps stackResult.read open after StrictMode's simulated remount", async () => {
+    const module = stackResultModule();
+    capturedFrameProps.length = 0;
+    useWorkshopStore.setState({
+      view: "installed",
+      activeModule: { moduleId: module.module_id, version: "1.0.0" },
+      activeRuntimeContext: null,
+      catalogStatus: "idle",
+      pendingRecipeSource: null,
+      diagnostics: null,
+    });
+
+    const view = render(
+      <StrictMode>
+        <WorkshopPanel
+          api={managerApi(module)}
+          projectStorage={projectStorage()}
+          runtimeMode="browser-restricted"
+          FrameComponent={CapturingFrame}
+        />
+      </StrictMode>,
+    );
+
+    await waitFor(() =>
+      expect(capturedFrameProps.length).toBeGreaterThan(0),
+    );
+    const handlers = capturedFrameProps.at(-1)?.handlers;
+    const stackResultRead = handlers?.["stackResult.read"];
+    expect(typeof stackResultRead).toBe("function");
+
+    const context = {
+      identity: { moduleId: module.module_id, moduleVersion: "1.0.0" },
+      signal: new AbortController().signal,
+    };
+    // React StrictMode unmounted and remounted the panel, which disposed and
+    // then reactivated the same bridge. The handler must be usable again.
+    await expect(stackResultRead!({}, context)).resolves.toEqual({
+      available: false,
+      reason: "no-active-session",
+    });
+
+    view.unmount();
+    await expect(stackResultRead!({}, context)).rejects.toMatchObject({
+      code: "stack-result-unavailable",
+    });
+  });
+
+  it("describes file.download as saving module files to the device", () => {
+    const label = translations["workshop.manager.permission.file.download"];
+    expect(label.zh).toContain("3MF/ZIP/HTML/PNG/SVG/JSON");
+    expect(label.zh).toContain("64 MiB");
+    expect(label.en).toContain("3MF/ZIP/HTML/PNG/SVG/JSON");
+    expect(label.en).toContain("64 MiB");
+  });
+
+  it("injects the live coating and nozzle hints from the panel stores", async () => {
+    const module = stackResultModule();
+    capturedFrameProps.length = 0;
+    useWorkshopStore.setState({
+      view: "installed",
+      activeModule: { moduleId: module.module_id, version: "1.0.0" },
+      activeRuntimeContext: null,
+      catalogStatus: "idle",
+      pendingRecipeSource: null,
+      diagnostics: null,
+    });
+    const settingsSnapshot = useSettingsStore.getState();
+    const converterSnapshot = useConverterStore.getState();
+    useSettingsStore.setState({
+      printerModel: "bambu-h2d",
+      slicerSoftware: "BambuStudio",
+      nozzleSize: "0.4",
+      deviceProfileId: "BambuStudio:bbl:bambu-lab-h2d:0.4",
+      buildPlateId: "Textured PEI Plate",
+      custom3mfTemplateId: "tpl-7f",
+      enableWipeTowerAutoPlacement: false,
+    });
+    useConverterStore.setState({
+      sessionId: "session-1",
+      contentCommitStatus: "committed",
+      confirmedEditorCommit: {
+        sessionId: "session-1",
+        selectionRevision: 1,
+        contentRevision: 7,
+      },
+      projectSettings: null,
+      enable_coating: true,
+      modelSurfaceEnabled: false,
+      coating_height_mm: 0.08,
+    });
+    const readSpy = vi
+      .spyOn(stackResultApi, "readStackSnapshot")
+      .mockResolvedValue({
+        available: true,
+        snapshot: {
+          snapshotId: "snap_BACKENDFIXTURE0001",
+          capturedAt: "2026-12-12T00:00:00Z",
+          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          contentRevision: 7,
+          filaments: [
+            {
+              slotId: 0,
+              role: "color",
+              displayName: "Red",
+              brand: null,
+              hex: "#ff0000",
+              rgb: [255, 0, 0],
+              tdMm: null,
+              isVirtual: false,
+            },
+          ],
+          entries: [{ entryId: "e_0000000000000001", matchedHex: "#ff0000" }],
+          previewImage: null,
+          pixelMap: null,
+        } as unknown as StackResultSnapshot,
+      });
+
+    let view: ReturnType<typeof render> | null = null;
+    try {
+      view = render(
+        <WorkshopPanel
+          api={managerApi(module)}
+          projectStorage={projectStorage()}
+          runtimeMode="browser-restricted"
+          FrameComponent={CapturingFrame}
+        />,
+      );
+      await waitFor(() =>
+        expect(capturedFrameProps.length).toBeGreaterThan(0),
+      );
+      const handlers = capturedFrameProps.at(-1)?.handlers;
+      const context = {
+        identity: { moduleId: module.module_id, moduleVersion: "1.0.0" },
+        signal: new AbortController().signal,
+      };
+      const read = (await handlers!["stackResult.read"]!({}, context)) as {
+        available: true;
+        snapshot: StackResultSnapshot;
+      };
+
+      expect(readSpy).toHaveBeenCalledTimes(1);
+      expect(read.snapshot).toMatchObject({
+        enableCoating: true,
+        coatingHeightMm: 0.08,
+        activeNozzleSizeMm: 0.4,
+        contentRevision: 7,
+      });
+      expect(read.snapshot.snapshotId).toMatch(/^snap_/);
+      expect(read.snapshot.entries[0].matchedHex).toBe("#FF0000");
+      // Device identifiers stay inside the host and never reach the module.
+      const serialized = JSON.stringify(read);
+      expect(serialized).not.toContain("bambu-h2d");
+      expect(serialized).not.toContain("Textured PEI Plate");
+      expect(serialized).not.toContain("tpl-7f");
+      expect(serialized).not.toContain("session-1");
+    } finally {
+      view?.unmount();
+      useSettingsStore.setState(settingsSnapshot, true);
+      useConverterStore.setState(converterSnapshot, true);
+    }
+  });
+
+  it("reports coating disabled when model surface mode owns the surface", async () => {
+    const module = stackResultModule();
+    capturedFrameProps.length = 0;
+    useWorkshopStore.setState({
+      view: "installed",
+      activeModule: { moduleId: module.module_id, version: "1.0.0" },
+      activeRuntimeContext: null,
+      catalogStatus: "idle",
+      pendingRecipeSource: null,
+      diagnostics: null,
+    });
+    const settingsSnapshot = useSettingsStore.getState();
+    const converterSnapshot = useConverterStore.getState();
+    useSettingsStore.setState({ nozzleSize: "0.25" });
+    useConverterStore.setState({
+      sessionId: "session-1",
+      contentCommitStatus: "committed",
+      confirmedEditorCommit: {
+        sessionId: "session-1",
+        selectionRevision: 1,
+        contentRevision: 7,
+      },
+      projectSettings: null,
+      enable_coating: true,
+      modelSurfaceEnabled: true,
+      coating_height_mm: 0.1,
+    });
+    const readSpy = vi
+      .spyOn(stackResultApi, "readStackSnapshot")
+      .mockResolvedValue({
+        available: true,
+        snapshot: {
+          snapshotId: "snap_BACKENDFIXTURE0001",
+          capturedAt: "2026-12-12T00:00:00Z",
+          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          contentRevision: 7,
+          filaments: [],
+          entries: [],
+          previewImage: null,
+          pixelMap: null,
+        } as unknown as StackResultSnapshot,
+      });
+
+    let view: ReturnType<typeof render> | null = null;
+    try {
+      view = render(
+        <WorkshopPanel
+          api={managerApi(module)}
+          projectStorage={projectStorage()}
+          runtimeMode="browser-restricted"
+          FrameComponent={CapturingFrame}
+        />,
+      );
+      await waitFor(() =>
+        expect(capturedFrameProps.length).toBeGreaterThan(0),
+      );
+      const handlers = capturedFrameProps.at(-1)?.handlers;
+      const context = {
+        identity: { moduleId: module.module_id, moduleVersion: "1.0.0" },
+        signal: new AbortController().signal,
+      };
+      const read = (await handlers!["stackResult.read"]!({}, context)) as {
+        available: true;
+        snapshot: StackResultSnapshot;
+      };
+
+      expect(readSpy).toHaveBeenCalledTimes(1);
+      expect(read.snapshot.enableCoating).toBe(false);
+      expect(read.snapshot.coatingHeightMm).toBeNull();
+      expect(read.snapshot.activeNozzleSizeMm).toBe(0.25);
+    } finally {
+      view?.unmount();
+      useSettingsStore.setState(settingsSnapshot, true);
+      useConverterStore.setState(converterSnapshot, true);
+    }
+  });
+});
+
 describe("Workshop runtime helpers", () => {
   it("builds one encoded custom-scheme desktop URL", () => {
     expect(
@@ -1278,7 +1616,7 @@ describe("Workshop runtime helpers", () => {
         maxExclusive: "2.0.0",
       }),
     ).toBe(true);
-    // Host API 1.2.0 supports backends, material import, and download sources.
+    // Host API 1.3.0 supports backends, material import, stack reads, and file downloads.
     expect(
       isWorkshopApiCompatible({
         min: "1.1.0",
@@ -1294,6 +1632,12 @@ describe("Workshop runtime helpers", () => {
     expect(
       isWorkshopApiCompatible({
         min: "1.3.0",
+        maxExclusive: "2.0.0",
+      }),
+    ).toBe(true);
+    expect(
+      isWorkshopApiCompatible({
+        min: "1.4.0",
         maxExclusive: "2.0.0",
       }),
     ).toBe(false);

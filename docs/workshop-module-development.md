@@ -170,10 +170,14 @@ publisher or trust changes still require separate review.
 | `color-library.read` | `client.colorLibrary.read()` | 只返回规范化色库，不暴露 LUT、耗材档案路径或私有状态 |
 | `handoff.image` | `client.handoff.image()` | 重新校验 PNG、像素、物理尺寸、色库身份和 1 MiB 配方信封 |
 | `material.import` | `client.materials.import()` | 每次调用都由宿主对话框确认；每次一个 Stage-A 耗材归档，最多 8 MiB；复用耗材库导入器校验与回滚；仅限本机或桌面宿主（Workshop API 1.2.0） |
+| `stack-result.read` | `client.stackResult.read()` | 只读取主工作区**已提交**的叠色快照，并可按请求附带与叠色结果对齐的未量化源图 PNG；未提交编辑返回 `stack-result-uncommitted`；不暴露 `session_id`、路径或磁盘位置（Workshop API 1.3.0） |
+| `file.download` | `client.file.download()` | 把模块本地生成的 3MF/ZIP/HTML/PNG/SVG/JSON 保存到设备；纯 ASCII 基名、后缀与 MIME 强绑定、单次最多 64 MiB；由宿主顶层受信窗口触发，每个模块最多同时 2 个下载租约（Workshop API 1.3.0） |
 
 | Permission | SDK call | Host boundary |
 | --- | --- | --- |
 | `material.import` | `client.materials.import()` | A host dialog confirms every call; one Stage-A material archive per call, at most 8 MiB; validated and rolled back by the material-library importer; local or desktop hosts only (Workshop API 1.2.0) |
+| `stack-result.read` | `client.stackResult.read()` | Reads only the main workspace's **committed** stack snapshot and, on request, its aligned unquantized source PNG; uncommitted edits fail with `stack-result-uncommitted`; never exposes `session_id`, paths, or disk locations (Workshop API 1.3.0) |
+| `file.download` | `client.file.download()` | Saves module-generated 3MF/ZIP/HTML/PNG/SVG/JSON to the device; pure ASCII basename, exact suffix-to-MIME pairing, at most 64 MiB per call; triggered by the trusted top-level host window, with at most two active download leases per module (Workshop API 1.3.0) |
 
 权限理由会显示给用户。更新新增权限时，宿主必须再次确认，拒绝后旧版本继续可用。
 v1 没有一般网络权限。
@@ -371,6 +375,146 @@ retryable), and `material-import-outcome-unknown` (cancelled or closed after
 commit). The call works
 only where the material library itself accepts imports. Synthetic fixture
 handlers return a fixed `fixture-material` result without touching the library.
+
+## 叠色结果与通用文件下载（Workshop API 1.3.0）/ Stack results and file downloads
+
+需要读取主工作区叠色配方或保存模块本地生成文件的模块，可显式声明两项通用权限。它们与
+`material.import` 一样由宿主侧契约承接，旧版 1.0.0–1.2.0 模块无需修改。
+
+- manifest 声明 `stack-result.read`（`stackResult.read`）或 `file.download`
+  （`file.download`），`workshopApi.min` 至少为 `1.3.0`；读取叠色结果时模块以
+  `features: ["converter.stackResult"]` 连接，`file.download` 仅由清单权限与版本门控。
+- `stackResult.read` 只读取**已提交**的转换会话。若主工作区仍有挂起、未知或失败的
+  编辑，返回可重试的 `stack-result-uncommitted`。快照包含 `snapshotId`、
+  `contentRevision`、PNG 预览、唯一 `(matchedRgb, layerStackTopToBottom)` 条目
+  （含 CIE L\*a\*b\* / L\*C\*h° 坐标）和紧凑 `Uint16Array` 像素归属图；预览 PNG、索引
+  与可选源图合计受 64 MiB 二进制预算限制，超出返回 `rpc-binary-too-large`。返回的
+  `snapshotId` 是宿主签发的模块作用域不透明令牌，不包含 `session_id` 或路径。读取
+  期间提交了新版本时返回可重试的 `stack-snapshot-stale`。
+- `stackResult.read` 的可选请求字段 `includeSourceImage` 默认为 `false`，仅接受严格布尔值。
+  省略或为 `false` 时不会附加该请求键，也不会读取源图或返回新增字节；仅当其为 `true` 且存在
+  可验证对齐的源图时，成功快照才附带
+  `sourceImage: { mimeType: "image/png", widthPx, heightPx, pngBuffer }`。`pngBuffer` 为纯普通
+  `ArrayBuffer`（不出现 base64、别名或 `null`，拒绝 `SharedArrayBuffer`、类型化数组、描述符对象、
+  畸形或空数据），宽高为 `1..16384` 的整数并与 PNG IHDR、快照 `dimensions` 及存在的
+  `pixelMap` 完全一致，左上原点、行主序。源图 PNG 与已提交叠色结果对齐：实体像素保留原始
+  RGBA 与 Alpha，透明区四通道清零，不携带元数据、路径、文件名或会话标识；未请求或源图不可用时
+  省略该键，基础快照仍成功返回。
+- 三块二进制（预览 PNG、像素索引图与可选源图）合并计入 64 MiB（67,108,864 字节）硬上限，
+  缺失字段计零。宿主先按 base64 填充预估解码长度并预检剩余预算，超限返回 `rpc-binary-too-large`，
+  其余非法字段或畸形载荷返回 `rpc-payload-invalid`。源图不参与 `contentRevision` 计算，
+  也不改变过期与实时提示语义。
+- 兼容回退：旧宿主会以 `rpc-payload-invalid` 拒绝未知请求键，新调用方仅在合法读请求加入
+  `includeSourceImage: true` 并收到该请求校验错误时去掉该键原样重试一次；新旧混合部署中旧后端
+  因未知字段返回字段级 422 时，宿主 HTTP 适配器同样仅移除该键重试一次。权限、超时、未提交、
+  过期、其他 422 或服务端错误绝不重试；成功响应缺少 `sourceImage` 时按原有离散结果处理。
+  宿主锁定的 SDK 1.0.1 类型未声明该读请求的新参数，调用方须验证其实际客户端能透传新键
+  （SDK 文档见 1.0.2），否则沿用旧读法。
+- 快照顶层的 `enableCoating` / `coatingHeightMm`（成对）与 `activeNozzleSizeMm`
+  （独立）是宿主在读取时注入的实时界面提示：`enableCoating` 为布尔值，
+  `coatingHeightMm` 在启用时为 `0.04..0.12` mm 内的有限数值、否则为 `null`；
+  `activeNozzleSizeMm` 为 `(0, 2.0]` mm 内的数值或 `null`；状态源不可用时对应字段
+  整体省略。三项都不参与 `contentRevision` 哈希，单独变化不会使快照过期。设备标识
+  （打印机、切片软件、设备配置、板型、模板）永不进入快照。
+- `file.download` 接受 `{ fileName, mimeType, content }`：`fileName` 必须匹配
+  `^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(3mf|zip|html|png|svg|json)$`
+  的纯 ASCII 基名，并与 `model/3mf`、`application/zip`、
+  `text/html;charset=utf-8`、`image/png`、`image/svg+xml`、
+  `application/json;charset=utf-8` 严格配对；`content` 必须为 1 字节–64 MiB 的
+  普通 `ArrayBuffer`（拒绝 `SharedArrayBuffer`；超限返回 `rpc-binary-too-large`，
+  其余非法入参返回 `rpc-payload-invalid`）。
+- 下载由宿主顶层受信文档创建并点击 `<a download>` 触发，沙箱 iframe 从不创建或点击
+  任何节点；成功后立即返回 `{ status: "triggered", fileName, mimeType, sizeBytes }`，
+  仅表示已触发。每个桥接实例最多同时持有 2 个 URL 租约，满额立即返回可重试的
+  `rpc-rate-limited`（不排队、不撤销已有租约）；每个 URL 自创建起 60 秒后独立
+  `revokeObjectURL` 并释放槽位。30 秒 RPC 截止只约束应答，超时返回 `rpc-timeout`
+  且不提前撤销已触发的 URL；创建或点击失败立即清理本次节点、URL、计时器与槽位并返回
+  `file-download-failed`（不可重试），桥 `dispose()` 时全部回收，销毁后与旧代次调用
+  一律不创建 URL。
+- 快照令牌、文件字节与 blob URL 只存在于宿主内存，绝不进入诊断信息、Bug 报告或错误消息。
+
+A module that needs the main workspace's stack recipes or saves its own generated
+files can declare two generic permissions. Like `material.import`, the host
+carries the contract until the pinned SDK exports it, and 1.0.0–1.2.0 modules
+are unaffected.
+
+- The manifest declares `stack-result.read` (`stackResult.read`) or
+  `file.download` (`file.download`) with `workshopApi.min >= 1.3.0`. Stack
+  reads connect with `features: ["converter.stackResult"]`; `file.download` is
+  gated purely by the manifest permission and API version.
+- `stackResult.read` reads only a **committed** converter session; pending,
+  unknown, or failed edits return the retryable `stack-result-uncommitted`. The
+  snapshot carries `snapshotId`, `contentRevision`, a PNG preview, unique
+  `(matchedRgb, layerStackTopToBottom)` entries with CIE L\*a\*b\* / L\*C\*h°
+  coordinates, and a compact `Uint16Array` pixel map. The preview PNG, index
+  buffer and optional source image share the 64 MiB binary budget
+  (`rpc-binary-too-large` above it). The returned `snapshotId` is a host-minted
+  module-scoped opaque token with no `session_id` or path. A commit that lands
+  during the read returns the retryable `stack-snapshot-stale`.
+- The optional `stackResult.read` request field `includeSourceImage` defaults to
+  `false` and accepts only strict booleans. When omitted or `false`, the request
+  key is not sent, no source image is read, and no extra response bytes are
+  returned. Only when it is `true` and a verifiably aligned source exists does a
+  successful snapshot carry
+  `sourceImage: { mimeType: "image/png", widthPx, heightPx, pngBuffer }`.
+  `pngBuffer` is a plain `ArrayBuffer` (never base64, aliases or `null`;
+  `SharedArrayBuffer`, typed arrays, descriptor objects, malformed data and empty
+  buffers are rejected). `widthPx` and `heightPx` are integers in `1..16384` that
+  match the PNG IHDR, snapshot `dimensions` and any present `pixelMap` exactly,
+  with a top-left origin and row-major order. The source PNG is aligned to the
+  committed stack result: solid pixels keep their original RGBA and alpha, air
+  pixels have all four channels zeroed, and no metadata, path, file name or
+  session identifier is carried. The key is omitted when it was not requested or
+  no aligned source is available, while the baseline snapshot still succeeds.
+- Preview PNG, pixel index map and optional source PNG share one combined 64 MiB
+  (67,108,864 bytes) hard cap; absent fields count as zero. The host estimates the
+  decoded length from base64 padding and checks the remaining budget before
+  allocating: overflow returns `rpc-binary-too-large`, while other malformed
+  fields or payloads return `rpc-payload-invalid`. The source image never
+  participates in `contentRevision` and does not change expiry or live-hint
+  semantics.
+- Compatibility fallback: older hosts reject the unknown request key with
+  `rpc-payload-invalid`. A new caller that added `includeSourceImage: true` to an
+  otherwise valid read retries exactly once without that key upon receiving this
+  request-validation error; in mixed deployments the host HTTP adapter likewise
+  retries once without the key only for a field-specific 422 naming that extra
+  field. Permission, timeout, uncommitted, expired, other 422 and server errors
+  are never retried. A successful response without `sourceImage` is handled as
+  the baseline discrete result. The host-pinned SDK 1.0.1 types do not declare
+  this new read parameter; callers must verify their actual client forwards the
+  key (SDK documentation is listed under 1.0.2) or keep using the original read
+  call.
+- The optional snapshot-level `enableCoating` / `coatingHeightMm` pair and the
+  independent `activeNozzleSizeMm` are live UI hints injected by the host at
+  read time. `enableCoating` is a boolean; `coatingHeightMm` is a finite
+  `0.04..0.12` mm value when enabled and `null` otherwise;
+  `activeNozzleSizeMm` is a `(0, 2.0]` mm value or `null`; both fields are
+  omitted entirely when their source state is unavailable. Hints never
+  participate in `contentRevision` and never make a snapshot stale on their own.
+  Device identifiers (printer, slicer, device profile, build plate, template)
+  never enter the snapshot.
+- `file.download` accepts `{ fileName, mimeType, content }`. `fileName` must be
+  a pure ASCII basename matching
+  `^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(3mf|zip|html|png|svg|json)$`
+  and pair exactly with `model/3mf`, `application/zip`,
+  `text/html;charset=utf-8`, `image/png`, `image/svg+xml`, or
+  `application/json;charset=utf-8`. `content` must be a plain `ArrayBuffer` of
+  1 byte–64 MiB (`SharedArrayBuffer` is rejected; above the cap
+  `rpc-binary-too-large`, otherwise malformed input `rpc-payload-invalid`).
+- The trusted top-level host document creates and clicks the `<a download>`;
+  the sandboxed iframe never creates or clicks anything. Success returns
+  `{ status: "triggered", fileName, mimeType, sizeBytes }` immediately, which
+  only means the download was triggered. Each bridge holds at most two URL
+  leases; a third call fails immediately with the retryable `rpc-rate-limited`
+  without queuing or disturbing earlier leases. Every URL is revoked
+  independently 60 s after its own creation and frees its slot. The 30 s RPC
+  deadline bounds the reply only: a timeout returns `rpc-timeout` and never
+  revokes an already-triggered URL. A failed create or click cleans up the
+  node, URL, timer, and slot and returns the non-retryable
+  `file-download-failed`; `dispose()` reclaims everything, and calls after
+  disposal or from an older lifecycle generation never create a URL.
+- Snapshot tokens, file bytes, and blob URLs live only in host memory and never
+  enter diagnostics, bug reports, or error messages.
 
 ## 模块后端（Workshop API 1.1.0–1.2.0）
 

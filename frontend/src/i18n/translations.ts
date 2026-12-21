@@ -7224,6 +7224,16 @@ export const translations: Record<string, TranslationEntry> = {
     zh: "设置项旁边的问号图标可以查看说明和在线文档；右上角这个菜单里的“反馈问题”可以把问题发给开发者。\n想再看一遍这份引导，随时打开这个菜单选择“新手引导”。祝打印顺利！",
     en: "The question-mark icons next to settings show explanations and link to the online docs, and Report a bug in this menu at the top right sends problems to the developers.\nTo see this tour again, open this menu and choose Beginner tour any time. Happy printing!",
   },
+  // Workshop API 1.3.0 permission labels kept in the always-loaded core
+  // dictionary so the host can label permissions without loading plugin data.
+  "workshop.manager.permission.stack-result.read": {
+    zh: "读取主工作区已提交的叠色预览结果，以及按请求读取与叠色结果对齐的未量化源图",
+    en: "Read the committed stack preview from the main workspace, including the aligned unquantized source image when requested",
+  },
+  "workshop.manager.permission.file.download": {
+    zh: "将模块本地生成的文件保存到你的设备（3MF/ZIP/HTML/PNG/SVG/JSON，单次最多 64 MiB）",
+    en: "Save files the module generated locally to your device (3MF/ZIP/HTML/PNG/SVG/JSON, up to 64 MiB each)",
+  },
 
 };
 

@@ -213,7 +213,7 @@ class TileGeometrySlicer:
         self.xoff = xoff
         self.yoff = yoff
 
-    def slice_geometry(self, geometry):
+    def slice_geometry(self, geometry: shapely.Geometry | None) -> shapely.Geometry | None:
         """Clip one geometry to the tile bounds and translate it to tile-local space."""
 
         from core.vector_engine import VectorProcessor

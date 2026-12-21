@@ -194,15 +194,18 @@ def run(ctx: dict) -> dict:
             str(ctx.get("bambu_face_orientation", "down")),
         )
 
-        # Cover-thumbnail diagnostics: log which image is forwarded as
-        # cover_source for this export, plus structure_mode / face_orientation
-        # to help correlate single-sided vs double-sided behaviour.
-        # 封面缩略图诊断日志：记录本次导出实际使用的 cover_source 路径，
-        # 以及 structure_mode / face_orientation，帮助定位单面/双面差异。
-        _cover_path = None if piece_path else (ctx.get("cover_source_path") or ctx.get("image_path"))
-        _cover_exists = bool(_cover_path) and os.path.exists(str(_cover_path))
+        # Cover-thumbnail resolution: prefer Lumina's already-generated 2D
+        # color-matched preview (matched_rgb + mask_solid) so 3MF covers and
+        # Launcher library thumbnails show the real print preview instead of
+        # the unconverted raw artwork.
+        from utils.bambu_3mf_cover import resolve_export_cover_source
+
+        _cover_source = resolve_export_cover_source(ctx, piece_path=piece_path)
+        _cover_is_path = isinstance(_cover_source, (str, os.PathLike))
+        _cover_path_str = os.fspath(_cover_source) if _cover_is_path else ""
+        _cover_exists = bool(_cover_path_str) and os.path.exists(_cover_path_str)
         try:
-            _cover_size = os.path.getsize(str(_cover_path)) if _cover_exists else 0
+            _cover_size = os.path.getsize(_cover_path_str) if _cover_exists else 0
         except OSError:
             _cover_size = -1
         _log.debug(
@@ -212,9 +215,10 @@ def run(ctx: dict) -> dict:
                 "structure_mode": str(ctx.get("structure_mode", "")),
                 "face_orientation": str(ctx.get("bambu_face_orientation", "down")),
                 "color_mode": str(color_mode),
+                "cover_source_kind": "preview_image" if not _cover_is_path and _cover_source is not None else ("path" if _cover_is_path else "none"),
                 "cover_source_path_param": str(ctx.get("cover_source_path") or ""),
                 "image_path": str(ctx.get("image_path") or ""),
-                "resolved_cover_path": str(_cover_path or ""),
+                "resolved_cover_path": _cover_path_str,
                 "resolved_cover_exists": bool(_cover_exists),
                 "resolved_cover_size_bytes": int(_cover_size),
                 "out_path": str(out_path),
@@ -270,7 +274,7 @@ def run(ctx: dict) -> dict:
             face_orientation=plan.structure.face,
             backing_planes_mm=plan.backing_planes_mm,
             backing_infill_density_percent=plan.backing.requested_density,
-            cover_source=_cover_path,
+            cover_source=_cover_source,
             coating_height_mm=plan.coating_height_mm,
             device_profile_id=ctx.get("device_profile_id") or None,
             custom_3mf_template_id=ctx.get("custom_3mf_template_id") or None,

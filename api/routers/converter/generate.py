@@ -3582,14 +3582,6 @@ async def _generate_large_format_raster(
             )
             raise preview_session_expired(LARGE_FORMAT_RECIPE_OVERRIDE_LOAD_FAILED_DETAIL) from exc
 
-    x_tiles = _raster_tile_axis(total_width_mm, tile_width_mm, px_w)
-    y_tiles = _raster_tile_axis(total_height_mm, tile_height_mm, px_h)
-    cols, rows = len(x_tiles), len(y_tiles)
-    cache_x_boundaries: list[int] | None = None
-    cache_y_boundaries: list[int] | None = None
-    if full_material_matrix is not None:
-        cache_x_boundaries = _cache_axis_boundaries(x_tiles, total_width_mm, spatial_target_w)
-        cache_y_boundaries = _cache_axis_boundaries(y_tiles, total_height_mm, spatial_target_h)
     shared_params = _resolve_large_format_shared_params(
         session_data,
         request,
@@ -3638,6 +3630,7 @@ async def _generate_large_format_raster(
 
     try:
         frame_source = None
+        svg_topology_image = None
         holes_path = None
         frame_schedule = None
         if outer_width or inner_width:
@@ -3649,8 +3642,9 @@ async def _generate_large_format_raster(
             if use_svg_outline_halos:
                 frame_mask = None
             elif svg_fallback_path is not None:
-                # A cached preview can be alpha-cropped. Render the same full
-                # viewport used by the tiles, then classify before any cut.
+                # Render the untrimmed viewport once. The body and the holes
+                # must come from the very same pixels, not a second viewport
+                # rasterization whose subpixel phase can shift a hole wall.
                 try:
                     rgba = await asyncio.to_thread(
                         _rasterize_svg_fallback_window,
@@ -3676,6 +3670,8 @@ async def _generate_large_format_raster(
                         "recoverable": True,
                     }) from exc
                 frame_mask = rgba[..., 3] >= MIN_PRINTABLE_ALPHA
+                svg_topology_image = Image.fromarray(rgba)
+                px_w, px_h = svg_topology_image.size
                 del rgba
             else:
                 frame_source = mask_solid_path or get_preview_cache_field_path(cache, "mask_solid")
@@ -3699,13 +3695,21 @@ async def _generate_large_format_raster(
                     route_local_cleanup_paths.add(holes_path)
                     np.save(holes_path, await asyncio.to_thread(raster_outline_holes, frame_mask))
             del frame_mask
+        x_tiles = _raster_tile_axis(total_width_mm, tile_width_mm, px_w)
+        y_tiles = _raster_tile_axis(total_height_mm, tile_height_mm, px_h)
+        cols, rows = len(x_tiles), len(y_tiles)
+        cache_x_boundaries: list[int] | None = None
+        cache_y_boundaries: list[int] | None = None
+        if full_material_matrix is not None:
+            cache_x_boundaries = _cache_axis_boundaries(x_tiles, total_width_mm, spatial_target_w)
+            cache_y_boundaries = _cache_axis_boundaries(y_tiles, total_height_mm, spatial_target_h)
         futures = []
         tile_labels: list[str] = []
         tile_ids: list[str] = []
         for r, (y0_mm, y1_mm, source_px_y0, source_px_y1) in enumerate(y_tiles):
             for c, (x0_mm, x1_mm, source_px_x0, source_px_x1) in enumerate(x_tiles):
                 cur_tile_w = x1_mm - x0_mm
-                if svg_fallback_path is not None:
+                if svg_fallback_path is not None and svg_topology_image is None:
                     tile_path = _rasterize_svg_fallback_tile(
                         svg_path=svg_fallback_path,
                         total_width_mm=total_width_mm,
@@ -3737,10 +3741,11 @@ async def _generate_large_format_raster(
                         min(hm_height, int(round(y1_mm * hm_height / total_height_mm))),
                     )
 
-                if svg_fallback_path is None:
-                    if full_img is None:
+                if svg_fallback_path is None or svg_topology_image is not None:
+                    source_img = svg_topology_image if svg_topology_image is not None else full_img
+                    if source_img is None:
                         raise RuntimeError("Large-format raster source image is unavailable")
-                    tile_img = full_img.crop(
+                    tile_img = source_img.crop(
                         (source_px_x0, source_px_y0, source_px_x1, source_px_y1)
                     )
                     fd, tile_path = tempfile.mkstemp(suffix=".png", dir=TEMP_DIR)
@@ -3787,6 +3792,10 @@ async def _generate_large_format_raster(
                         "schedule": frame_schedule,
                         "exterior": (c == 0, r == 0, c + 1 == cols, r + 1 == rows),
                     }
+                    if svg_topology_image is not None:
+                        tile_params["frame_crop"]["pixel_bounds"] = (
+                            source_px_x0, source_px_y0, source_px_x1, source_px_y1,
+                        )
                 if custom_wire_params:
                     tile_params.update(custom_wire_params, cloisonne_tiled_export=True, cloisonne_wire_map_box=(
                         x0_mm / total_width_mm, y0_mm / total_height_mm,

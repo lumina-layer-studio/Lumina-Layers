@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 import cv2
 import numpy as np
+from PIL import Image
 import trimesh
 from shapely.affinity import translate
 
@@ -102,7 +103,8 @@ def prepare_raster_frame(ctx: dict, boundary_mask: np.ndarray | None = None) -> 
                 if holes.shape != source.shape:
                     raise ValueError(f"Frame topology grid mismatch for {crop['label']}")
             ring = tile_frame_mask(
-                body, outer, source, crop["bounds"], crop["exterior"], inner_radius=inner, holes=holes,
+                body, outer, source, crop["bounds"], crop["exterior"],
+                inner_radius=inner, holes=holes, pixel_bounds=crop.get("pixel_bounds"),
             )
         else:
             ring = np.asarray(source, dtype=bool)
@@ -125,18 +127,36 @@ def prepare_raster_frame(ctx: dict, boundary_mask: np.ndarray | None = None) -> 
     return RasterFrame(body, ring, pad, raster_frame_bands(ctx, body))
 
 
+def _cropped_axis_samples(start: int, stop: int, size: int, pad: int) -> np.ndarray:
+    """Map the halo and use the worker's exact nearest-neighbour map inside."""
+    span = stop - start
+    samples = start + ((2 * np.arange(-pad, size + pad, dtype=np.int64) + 1) * span) // (2 * size)
+    if span != size:
+        # The image worker resizes cropped RGBA with Pillow, including its
+        # half-pixel tie behavior. Use the same operation on source indices.
+        indexes = Image.fromarray(np.arange(start, stop, dtype=np.int32)[None, :])
+        samples[pad:-pad] = np.asarray(indexes.resize((size, 1), Image.Resampling.NEAREST))[0]
+    return samples
+
+
 def tile_frame_mask(
     body: np.ndarray, radius: int, source: np.ndarray,
     bounds: tuple[float, float, float, float], exterior: tuple[bool, bool, bool, bool],
     *, inner_radius: int | None = None, holes: np.ndarray | None = None,
+    pixel_bounds: tuple[int, int, int, int] | None = None,
 ) -> np.ndarray:
     """Dilate with global neighbours while preserving closed source holes and cuts."""
     height, width = body.shape
     x0, y0, x1, y1 = bounds
     inner_radius = radius if inner_radius is None else inner_radius
     pad = max(radius, inner_radius) + 1
-    xs = np.floor((x0 + (np.arange(-pad, width + pad) + .5) * (x1 - x0) / width) * source.shape[1]).astype(int)
-    ys = np.floor((y0 + (np.arange(-pad, height + pad) + .5) * (y1 - y0) / height) * source.shape[0]).astype(int)
+    if pixel_bounds is None:
+        xs = np.floor((x0 + (np.arange(-pad, width + pad) + .5) * (x1 - x0) / width) * source.shape[1]).astype(int)
+        ys = np.floor((y0 + (np.arange(-pad, height + pad) + .5) * (y1 - y0) / height) * source.shape[0]).astype(int)
+    else:
+        px0, py0, px1, py1 = pixel_bounds
+        xs = _cropped_axis_samples(px0, px1, width, pad)
+        ys = _cropped_axis_samples(py0, py1, height, pad)
     grid = np.ix_(ys.clip(0, source.shape[0] - 1), xs.clip(0, source.shape[1] - 1))
     valid = ((ys >= 0) & (ys < source.shape[0]))[:, None] & ((xs >= 0) & (xs < source.shape[1]))[None, :]
     halo = source[grid].astype(bool) & valid

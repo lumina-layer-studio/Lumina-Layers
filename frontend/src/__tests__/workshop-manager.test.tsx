@@ -1208,4 +1208,49 @@ describe("Workshop installable module manager", () => {
     expect(persisted).not.toContain("private-mode");
     expect(persisted).not.toContain("private-error");
   });
+
+  it("allows opening an intact staged candidate and labels tampered local modules as blocked in desktop mode", async () => {
+    const freshInstallModule = installed({
+      module_id: "fixture.fresh",
+      source: "local",
+      source_repository: "",
+      active_version: null,
+      candidate_version: "0.5.0",
+      versions: ["0.5.0"],
+      runtime_url: null,
+      integrity_verified: true,
+      version_details: [{ ...version("0.5.0"), integrity_verified: true }],
+    });
+    const upgradeModule = installed({
+      module_id: "fixture.upgrade",
+      source: "local",
+      source_repository: "",
+      active_version: "1.0.0",
+      candidate_version: "1.1.0",
+      versions: ["1.0.0", "1.1.0"],
+      integrity_verified: false,
+      version_details: [
+        { ...version("1.0.0"), integrity_verified: false },
+        { ...version("1.1.0"), integrity_verified: true },
+      ],
+    });
+    const api = fakeApi([freshInstallModule, upgradeModule]);
+    renderManager(api, fakeStorage(), "desktop-secure");
+
+    const blockedActiveButton = await screen.findByRole("button", {
+      name: "已被 Registry 阻止",
+    });
+    expect(blockedActiveButton).toBeDisabled();
+
+    const reviewCandidateButtons = screen.getAllByRole("button", {
+      name: "审查权限并打开候选版本",
+    });
+    expect(reviewCandidateButtons).toHaveLength(2);
+    expect(
+      reviewCandidateButtons.every((button) => !button.hasAttribute("disabled")),
+    ).toBe(true);
+    expect(
+      screen.queryByRole("button", { name: "仅桌面版可打开" }),
+    ).not.toBeInTheDocument();
+  });
 });

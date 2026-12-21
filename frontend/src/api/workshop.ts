@@ -52,6 +52,7 @@ export interface InstalledWorkshopVersion {
   backend?: WorkshopBackendSummary | null;
   project_snapshot_protocol?: number | null;
   project_snapshot_schemas?: string[];
+  integrity_verified?: boolean;
 }
 
 export type WorkshopInstallSource =

@@ -269,6 +269,19 @@ function sourceKey(
     : "unreviewed";
 }
 
+function isVersionIntegrityVerified(
+  module: InstalledWorkshopModule,
+  version?: string | null,
+): boolean {
+  if (version) {
+    const detail = moduleVersion(module, version);
+    if (detail && detail.integrity_verified !== undefined) {
+      return detail.integrity_verified;
+    }
+  }
+  return module.integrity_verified !== false;
+}
+
 function moduleAuditStatus(
   module: InstalledWorkshopModule,
   catalog: WorkshopCatalog | null,
@@ -279,7 +292,7 @@ function moduleAuditStatus(
         .find((item) => item.module_id === module.module_id)
         ?.versions.find((item) => item.version === version)
     : undefined;
-  const installedIntact = module.integrity_verified !== false;
+  const installedIntact = isVersionIntegrityVerified(module, version);
   if (!installedIntact) {
     return "blocked";
   }
@@ -339,7 +352,7 @@ function canOpenModule(
   const catalogVersion = catalogModule?.versions.find(
     (candidate) => candidate.version === version,
   );
-  const installedIntact = module.integrity_verified !== false;
+  const installedIntact = isVersionIntegrityVerified(module, version);
   if (!installedIntact) {
     return false;
   }
@@ -460,7 +473,6 @@ function InstalledCard({
     module.candidate_version,
   );
   const activeBlocked =
-    module.source === "registry" &&
     !activeOpenAllowed &&
     canRunWorkshopInBrowser(
       module.source,
@@ -468,7 +480,6 @@ function InstalledCard({
       frameRuntimeMode(runtimeMode),
     );
   const candidateBlocked =
-    module.source === "registry" &&
     !candidateOpenAllowed &&
     canRunWorkshopInBrowser(
       module.source,

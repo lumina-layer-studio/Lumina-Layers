@@ -350,6 +350,10 @@ def _installed_version_response(
         asset_base_url=asset_base_url,
         project_snapshot_protocol=manifest.project_snapshots.protocol if manifest.project_snapshots else None,
         project_snapshot_schemas=manifest.project_snapshots.schemas if manifest.project_snapshots else (),
+        integrity_verified=installer.verify_version_integrity(
+            state.module_id,
+            version,
+        ),
     )
 
 
@@ -376,11 +380,32 @@ def _state_response(
             f"/api/workshop/v1/modules/{module_id}/"
             f"{quote(state.active_version, safe='')}/runtime"
         )
-    integrity_verified = (
-        installer.verify_version_integrity(state.module_id, state.active_version)
-        if state.active_version is not None
-        else False
+    version_details = tuple(
+        detail
+        for version in state.versions
+        if (
+            detail := _installed_version_response(
+                installer,
+                state,
+                version,
+            )
+        )
+        is not None
     )
+    integrity_by_version = {
+        detail.version: detail.integrity_verified
+        for detail in version_details
+    }
+    target_version = state.active_version or state.candidate_version
+    if target_version is None:
+        integrity_verified = False
+    elif target_version in integrity_by_version:
+        integrity_verified = integrity_by_version[target_version]
+    else:
+        integrity_verified = installer.verify_version_integrity(
+            state.module_id,
+            target_version,
+        )
     return InstalledWorkshopModuleResponse(
         module_id=state.module_id,
         source=state.source,
@@ -397,18 +422,7 @@ def _state_response(
         icon_url=icon_url,
         asset_base_url=asset_base_url,
         integrity_verified=integrity_verified,
-        version_details=tuple(
-            detail
-            for version in state.versions
-            if (
-                detail := _installed_version_response(
-                    installer,
-                    state,
-                    version,
-                )
-            )
-            is not None
-        ),
+        version_details=version_details,
     )
 
 

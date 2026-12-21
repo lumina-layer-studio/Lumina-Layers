@@ -1026,6 +1026,14 @@ export const calibrationTranslations: Record<string, TranslationEntry> = {
     zh: "保存耗材档案",
     en: "Save Material Archive",
   },
+  mat_gradient_share_after_save: {
+    zh: "保存后顺手分享到公共耗材库",
+    en: "Share to public material library after saving",
+  },
+  mat_gradient_share_after_save_hint: {
+    zh: "默认不勾选；保存成功后自动弹出投稿确认框，并预填品牌、名称及刚上传的双底色卡照，保留你的署名并遵循 Lumina 数据协议",
+    en: "Off by default. Opens the contribution dialog after saving with your brand, name, and uploaded white/black card photos pre-filled, keeping your attribution under the Lumina Data License.",
+  },
   mat_gradient_warp_preview_title: {
     zh: "透视校正预览",
     en: "Perspective Warp Preview",

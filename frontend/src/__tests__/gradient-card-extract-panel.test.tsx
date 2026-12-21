@@ -1,5 +1,5 @@
 ﻿import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import GradientCardExtractPanel from "../components/GradientCardExtractPanel";
 import {
@@ -8,8 +8,15 @@ import {
   rotateExtractorImage,
   saveGradientCardMaterial,
 } from "../api/extractor";
+import {
+  getContributionConnection,
+  prepareContribution,
+  submitContribution,
+} from "../api/contributions";
 import { uploadImagePreview } from "../api/system";
+import { useCommunityStore } from "../stores/communityStore";
 import { useSingleStageStore } from "../stores/singleStageStore";
+import { prepareFeedbackImage } from "../utils/feedbackImages";
 
 vi.mock("../api/extractor", () => ({
   colorcheckerConfirm: vi.fn(),
@@ -64,6 +71,25 @@ vi.mock("../api/system", () => ({
   uploadImagePreview: vi.fn(),
 }));
 
+vi.mock("../api/contributions", () => ({
+  getContributionConnection: vi.fn(),
+  startContributionConnection: vi.fn(),
+  disconnectContribution: vi.fn(),
+  prepareContribution: vi.fn(),
+  submitContribution: vi.fn(),
+  fetchContributionHistory: vi.fn(),
+  checkOriginalSource: vi.fn(),
+  getContributionQueue: vi.fn().mockResolvedValue({ enabled: false, account_id: null, items: [] }),
+  prepareQueuedContribution: vi.fn(),
+  prepareContributionRevision: vi.fn(),
+  changeContributionReview: vi.fn(),
+}));
+
+vi.mock("../utils/feedbackImages", async () => ({
+  ...(await vi.importActual("../utils/feedbackImages")),
+  prepareFeedbackImage: vi.fn(),
+}));
+
 vi.mock("../components/GradientCardCanvasPreview", () => ({
   default: (props: {
     dataTestId: string;
@@ -84,6 +110,23 @@ beforeEach(() => {
   vi.mocked(listGradientCardMaterials).mockImplementation(
     () => new Promise(() => {}),
   );
+  useCommunityStore.setState({ connection: null, error: "", connectionError: "" });
+  vi.mocked(getContributionConnection).mockResolvedValue({
+    state: "connected",
+    subject: "maker",
+    display_name: "Maker",
+    web_url: "http://localhost:8018",
+  });
+  vi.mocked(prepareContribution).mockResolvedValue({
+    kind: "materials",
+    key: "pla-basic",
+    fingerprint: "a".repeat(64),
+    bytes: 100,
+    display: { material_name: "PLA Basic", brand: "Bambu Lab", material_type: "PLA" },
+    compatibility: {},
+  });
+  vi.mocked(submitContribution).mockResolvedValue({ kind: "materials", status: "pending" });
+  vi.mocked(prepareFeedbackImage).mockResolvedValue("cHJpbnQtcGhvdG8=");
   useSingleStageStore.setState({
     workflow: "single-stage",
     datasetFile: null,
@@ -1434,5 +1477,87 @@ describe("GradientCardExtractPanel save feedback placement", () => {
       within(topActions.closest("section") as HTMLElement).getByTestId("save-success"),
     ).toBeInTheDocument();
     expect(screen.getAllByTestId("save-success")).toHaveLength(1);
+  });
+
+  it("keeps the share-after-save checkbox off by default and does not open the contribution dialog after an unchecked save", async () => {
+    vi.mocked(saveGradientCardMaterial).mockResolvedValueOnce(saveResponse(1));
+    useSingleStageStore.setState({ sessionId: "sess-1", materialName: "PLA Basic" });
+
+    render(<GradientCardExtractPanel />);
+
+    const shareCheckbox = screen.getByRole("checkbox", { name: "保存后顺手分享到公共耗材库" });
+    expect(shareCheckbox).not.toBeChecked();
+
+    await act(async () => {
+      fireEvent.click(saveButton());
+    });
+
+    expect(within(topSaveSection()).getByTestId("save-success")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "贡献到公共库" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "贡献到公共库" })).not.toBeInTheDocument();
+    expect(prepareContribution).not.toHaveBeenCalled();
+    expect(submitContribution).not.toHaveBeenCalled();
+  });
+
+  it("opens the contribution dialog after a checked save and pre-fills the dual-backing card photos without submitting", async () => {
+    const whiteImageFile = new File(["white"], "white.png", { type: "image/png" });
+    const blackImageFile = new File(["black"], "black.png", { type: "image/png" });
+    vi.mocked(saveGradientCardMaterial).mockResolvedValueOnce(saveResponse(1));
+    useSingleStageStore.setState({
+      sessionId: "sess-1",
+      materialName: "PLA Basic",
+      materialBrand: "Bambu Lab",
+      whiteImageFile,
+      blackImageFile,
+    });
+
+    render(<GradientCardExtractPanel />);
+    fireEvent.click(screen.getByRole("checkbox", { name: "保存后顺手分享到公共耗材库" }));
+
+    await act(async () => {
+      fireEvent.click(saveButton());
+    });
+
+    const dialog = await screen.findByRole("dialog", { name: "贡献到公共库" });
+    await within(dialog).findByDisplayValue("PLA Basic");
+    await waitFor(() => {
+      expect(within(dialog).getByAltText("白底梯度卡实拍")).toBeInTheDocument();
+      expect(within(dialog).getByAltText("黑底梯度卡实拍")).toBeInTheDocument();
+    });
+    expect(prepareFeedbackImage).toHaveBeenCalledWith(whiteImageFile);
+    expect(prepareFeedbackImage).toHaveBeenCalledWith(blackImageFile);
+    expect(within(dialog).getByRole("checkbox")).not.toBeChecked();
+    expect(submitContribution).not.toHaveBeenCalled();
+  });
+
+  it("does not reopen the contribution dialog after close and resets the share checkbox when the session restarts", async () => {
+    vi.mocked(saveGradientCardMaterial).mockResolvedValueOnce(saveResponse(1));
+    useSingleStageStore.setState({
+      sessionId: "sess-1",
+      materialName: "PLA Basic",
+      whiteImageFile: new File(["white"], "white.png", { type: "image/png" }),
+      blackImageFile: new File(["black"], "black.png", { type: "image/png" }),
+    });
+
+    render(<GradientCardExtractPanel />);
+    const shareCheckbox = screen.getByRole("checkbox", { name: "保存后顺手分享到公共耗材库" });
+    fireEvent.click(shareCheckbox);
+    expect(shareCheckbox).toBeChecked();
+
+    await act(async () => {
+      fireEvent.click(saveButton());
+    });
+
+    const dialog = await screen.findByRole("dialog", { name: "贡献到公共库" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "贡献到公共库" })).not.toBeInTheDocument();
+    });
+    expect(screen.queryByRole("dialog", { name: "贡献到公共库" })).not.toBeInTheDocument();
+
+    await act(async () => {
+      useSingleStageStore.getState().setDatasetFile(new File(["zip"], "next.zip", { type: "application/zip" }));
+    });
+    expect(screen.getByRole("checkbox", { name: "保存后顺手分享到公共耗材库" })).not.toBeChecked();
   });
 });

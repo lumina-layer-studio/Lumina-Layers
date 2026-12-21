@@ -178,7 +178,7 @@ it("only offers a through wall with an outline and a same-project backing", () =
   store.setState({ separate_backing: true, backingOutput: "same_project", enable_outline: true,
     outline_through_backing: false, enable_relief: false, modelSurfaceEnabled: false });
   const { unmount } = render(<OutlineSettings />);
-  const control = () => screen.queryByRole("checkbox", { name: /外轮廓贯穿底板|Extend Outline Through Backing/ });
+  const control = () => screen.queryByRole("checkbox", { name: /描边贯穿底板|Extend Outline Through Backing/ });
   expect(control()).not.toBeChecked();
   fireEvent.click(control()!);
   expect(store.getState().outline_through_backing).toBe(true);

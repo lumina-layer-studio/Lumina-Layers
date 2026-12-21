@@ -1954,3 +1954,57 @@ def test_puzzle_outline_matches_worker_grid_across_pixel_and_half_cell_widths(
                 union_cs = union_cs + extra
             piece_unions.append(union_cs)
         assert (piece_unions[0] ^ piece_unions[1]).area() == pytest.approx(0.0, abs=1e-6)
+
+
+@pytest.mark.parametrize("case", ["plain", "changed_settings", "edited_recipe", "ambiguous"])
+def test_lut_puzzle_reuses_only_equivalent_preview_stacks(puzzle_harness, tmp_path, case):
+    from core.pipeline.processing_ops.lut_loader import load_lut
+
+    store = puzzle_harness["store"]
+    sid = _seed_puzzle_generate_session(store, tmp_path)
+    body = _generate_puzzle_body(sid)
+    params = body["params"]["params"]
+    lut = next((Path(__file__).parent / "fixtures/frozen_assets/luts/4c").glob("*RYBW*.npy"))
+    store.put(sid, "lut_path", str(lut))
+    data = load_lut(str(lut), params["color_mode"])
+    rgb = [0, 70, 172] if case == "ambiguous" else data["lut_rgb"][0]
+    rows = np.flatnonzero(np.all(data["lut_rgb"] == rgb, axis=1))
+    assert (len(rows) > 1) == (case == "ambiguous")
+    stack = data["ref_stacks"][rows[0]]
+    cache = store.get(sid)["preview_cache"]
+    cache.update(ConvertGenerateRequest.model_validate(params).model_dump())
+    cache.update(material_source="lut", color_layers=len(stack), layer_height_mm=0.08)
+    cache["matched_rgb"][:] = rgb
+    cache["preview_rgba"][..., :3] = rgb
+    cache["material_matrix"] = np.tile(stack, (*cache["mask_solid"].shape, 1))
+    if case == "edited_recipe":
+        cache["material_matrix"][:] = (stack + 1) % 4
+    if case == "changed_settings":
+        params["quantize_colors"] = cache["quantize_colors"] + 1
+    store.put(sid, "preview_cache", externalize_preview_cache(sid, store, cache, root_dir=tmp_path))
+
+    async def submit(_worker, source, _lut, job):
+        assert bool(job.get("reuse_preview_analysis")) == (case == "plain")
+        if case == "plain":
+            solid = np.load(job["mask_solid_path"])
+            matrix = np.load(job["material_matrix_path"])
+            np.testing.assert_array_equal(solid, np.asarray(Image.open(source))[..., 3] > 0)
+            assert np.all(matrix[solid] == stack)
+            assert np.all(matrix[~solid] == -1)
+            assert job["cached_raster_pixel_scale"] == 0.1
+        else:
+            assert "material_matrix_path" not in job
+        path = Path(job["export_only_3mf_path"])
+        path.write_bytes(b"piece")
+        return dict(threemf_path=str(path), x_mirrored=False, mirror_span_mm=1.0)
+
+    def assemble(*, output_path, **kwargs):
+        Path(output_path).write_bytes(b"combined")
+        return output_path
+
+    pool = puzzle_harness["pool"]
+    pool.submit = AsyncMock(side_effect=submit)
+    with patch.object(puzzle_router, "assemble_puzzle_3mf", assemble):
+        response = puzzle_harness["client"].post("/api/convert/generate-puzzle", json=body)
+    assert response.status_code == 200, response.text
+    assert pool.submit.await_count == 4

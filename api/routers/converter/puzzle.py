@@ -58,7 +58,6 @@ from api.workers.converter_workers import (
 from config import ModelingMode as CoreModelingMode
 from config import LUTMetadata, MIN_PRINTABLE_ALPHA, TEMP_DIR, get_printer_profile, get_source_kind
 from core.errors import CloisonneSolidError
-from core.mesh_generators import rasterize_boundary_geometry
 from core.outline_geometry import outline_pixels, outline_widths
 from core.preview_analysis_cache import REQUIRED_PREVIEW_ANALYSIS_REUSE
 from core.projects.export import embed_project_in_generated_file
@@ -111,6 +110,7 @@ from .common import (
 from .generate import (
     _EXPORT_INPUT_ERRORS,
     _assert_editor_snapshot_current,
+    _can_reuse_preview_analysis,
     _capture_generation_snapshot,
     _preview_analysis_params_match,
     _resolve_effective_cached_layer_settings,
@@ -602,11 +602,39 @@ def _prepare_piece_worker_assets(
     )
 
 
+def _lut_piece_analysis(
+    assets: PuzzlePieceWorkerAssets,
+    matrix: np.ndarray,
+    keys: np.ndarray,
+    recipes: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Reuse a crop only if every printable pixel maps to its cached recipe."""
+    from core.pipeline.processing_ops.color_histogram import RGB_LOOKUP_BLOCK_PIXELS, pack_rgb24
+
+    solid = assets.rgba[..., 3] >= MIN_PRINTABLE_ALPHA
+    x0, y0, x1, y1 = assets.bbox_px
+    h, w = solid.shape
+    stacks = _resize_piece_array_nearest(matrix[y0:y1, x0:x1], (w, h))
+    stacks[~solid] = -1
+    block_height = max(1, RGB_LOOKUP_BLOCK_PIXELS // w)
+    for y in range(0, h, block_height):
+        rows = slice(y, y + block_height)
+        visible = solid[rows]
+        pixels = pack_rgb24(assets.matched_rgb[rows][visible])
+        indices = np.searchsorted(keys, pixels)
+        if np.any(indices == len(keys)) or not np.array_equal(keys[indices], pixels):
+            return None
+        if not np.array_equal(recipes[indices], stacks[rows][visible]):
+            return None
+    return solid, stacks
+
+
 def _piece_frame_schedule(
     assets: PuzzlePieceWorkerAssets, cache: dict, request: ConvertGenerateRequest,
     grayscale: np.ndarray | None, params: dict,
 ) -> tuple[int, list[tuple[int, int]]] | None:
     """Measure only columns retained by the worker's final cut, including its inset fallback."""
+    from core.mesh_generators import rasterize_boundary_geometry
     from core.print_layers import resolve_layer_height_mm
     from .relief import tiled_frame_schedule
 
@@ -662,6 +690,8 @@ def _resolve_piece_worker_boundary(
         return boundary, False, None
 
     def rasterize(payload: dict[str, Any]) -> np.ndarray:
+        from core.mesh_generators import rasterize_boundary_geometry
+
         geometry = Polygon(payload["polygon_px"], payload["holes_px"])
         return rasterize_boundary_geometry(
             geometry, width_px=raster_size[0], height_px=raster_size[1],
@@ -1163,6 +1193,43 @@ async def _generate_puzzle_in_workspace(
             },
         )
         raise preview_session_expired("Puzzle color resources are unavailable. Re-run preview before generating.") from exc
+
+    lut_analysis = None
+    can_reuse, _ = _can_reuse_preview_analysis(
+        cache=cache,
+        cache_ref=preview_cache_ref if is_preview_cache_artifact_ref(preview_cache_ref) else None,
+        request=generate_params,
+        core_modeling_mode=core_modeling_mode,
+        session_material_source=session_material_source,
+        replacement_regions=generate_params.replacement_regions or session_data.get("replacement_regions"),
+        recipe_overrides=generate_params.recipe_overrides or session_data.get("recipe_overrides"),
+        free_color_set=free_color_set,
+        preview_color_layers=cache.get("color_layers"),
+        preview_layer_height_mm=cache.get("layer_height_mm"),
+    )
+    if can_reuse and not (generate_params.model_enable or generate_params.model_only):
+        from core.pipeline.processing_ops.color_histogram import pack_rgb24
+        from core.pipeline.processing_ops.lut_loader import load_lut
+
+        matrix = _require_puzzle_cache(session_data, fields={"material_matrix"})["material_matrix"]
+        if (
+            isinstance(matrix, np.ndarray) and matrix.ndim == 3
+            and np.issubdtype(matrix.dtype, np.signedinteger)
+            and matrix.shape[:2] == matched_rgb.shape[:2] == source_rgba.shape[:2]
+            and np.array_equal(cache["mask_solid"], source_rgba[..., 3] >= MIN_PRINTABLE_ALPHA)
+        ):
+            lut = load_lut(
+                lut_path, generate_params.color_mode.value,
+                color_layers=color_layers, layer_height_mm=layer_height_mm,
+            )
+            # S02 breaks Lab ties by RGB and row order, S03 uses the raw
+            # KDTree result. Exclude ambiguous colours before cropping tiles.
+            _, first, counts = np.unique(lut["lut_lab"], axis=0, return_index=True, return_counts=True)
+            unique_rows = first[counts == 1]
+            keys = pack_rgb24(lut["lut_rgb"][unique_rows])
+            order = np.argsort(keys)
+            lut_analysis = matrix, keys[order], lut["ref_stacks"][unique_rows[order]]
+
     piece_jobs: list[_PuzzlePieceJob] = []
     skipped_transparent_count = 0
     skipped_cells_count = 0
@@ -1267,6 +1334,16 @@ async def _generate_puzzle_in_workspace(
             worker_params["backing_mask_path"] = _save_npy_array(
                 work_dir / f"{piece_prefix}backing.npy", assets.backing_mask,
             )
+        if lut_analysis is not None:
+            analysis = _lut_piece_analysis(assets, *lut_analysis)
+            if analysis is not None:
+                solid, stacks = analysis
+                worker_params.update(
+                    mask_solid_path=_save_npy_array(work_dir / f"{piece_prefix}solid.npy", solid),
+                    material_matrix_path=_save_npy_array(work_dir / f"{piece_prefix}materials.npy", stacks),
+                    reuse_preview_analysis=REQUIRED_PREVIEW_ANALYSIS_REUSE,
+                    cached_raster_pixel_scale=assets.pixel_scale,
+                )
         if material_puzzle_analysis is not None:
             if (
                 assets.mask_solid is None

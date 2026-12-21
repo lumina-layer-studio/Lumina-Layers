@@ -11,7 +11,6 @@ from typing import Any
 from api.structured_logging import get_logger
 from core import geos_buffer_fast
 from core.outline_geometry import expand_outline
-from core.vector_layer_geometry import resolve_vector_writer_grid_mm
 from core.svg_coordinate_domain import SvgCoordinateDomain
 
 from shapely import affinity, difference, get_precision, set_precision, union_all
@@ -439,6 +438,8 @@ def resolve_structure_plan(
     Returns:
         Shared structural footprints in mm. 共用的毫米结构范围。
     """
+    from core.vector_layer_geometry import resolve_vector_writer_grid_mm
+
     inner = outline_width_mm if inner_outline_width_mm is None else inner_outline_width_mm
     if not math.isfinite(inner) or inner < 0:
         raise ValueError("Inner outline width must be non-negative and finite.")

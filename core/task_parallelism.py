@@ -246,14 +246,17 @@ def resolve_task_parallelism_plan(
         else _positive_int(hard_max_workers)
     )
 
-    default_outer_workers = min(effective_cpu, 4)
+    snapshot_path = current_demand_snapshot_path()
+    # Standalone raster conversions have no pool sharing the CPU. An installed
+    # but unreadable snapshot still needs the conservative pool fallback.
+    default_outer_workers = 1 if workload == "raster" and snapshot_path is None else min(effective_cpu, 4)
     configured_outer_workers = _positive_int_or_default(
         os.getenv("LUMINA_MAX_WORKERS"),
         default_outer_workers,
     )
     if outer_demand is None:
         demand_state = read_outer_demand(
-            current_demand_snapshot_path(),
+            snapshot_path,
             fallback_outer_workers=configured_outer_workers,
         )
         demand = demand_state.outer_demand

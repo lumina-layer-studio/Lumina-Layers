@@ -12,7 +12,6 @@ import uuid
 
 import anyio
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
-import trimesh
 
 from api.dependencies import get_file_registry
 from api.file_registry import FileRegistry

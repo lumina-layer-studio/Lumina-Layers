@@ -1127,6 +1127,25 @@ class TestS03ColorReplacement:
             result["height_identity_rgb"], height_identity
         )
 
+    def test_override_scatters_repeated_colors_only_to_changed_solid_pixels(self, tmp_path):
+        from core.pipeline.s03_color_replacement import run
+
+        ctx = self._make_valid_ctx()
+        processor = ctx["processor"]
+        processor._rgb_to_lab.side_effect = lambda colors: colors
+        processor.kdtree.query.side_effect = lambda colors: (None, colors[:, 0])
+        processor.ref_stacks[:] = np.arange(10)[:, None]
+        override = ctx["matched_rgb"].copy()
+        override[0, :, 0] = [3, 1, 3, 2]
+        ctx["mask_solid"][0, 3] = False
+        ctx["matched_rgb_path"] = str(tmp_path / "colors.npy")
+        np.save(ctx["matched_rgb_path"], override)
+
+        result = run(ctx)
+        np.testing.assert_array_equal(result["material_matrix"][0, :, 0], [3, 1, 3, 0])
+        assert not result["material_matrix"][1:].any()
+        processor.kdtree.query.assert_called_once()
+
     def test_legacy_matched_path_becomes_default_height_identity(self, tmp_path):
         """Old callers without the new keyword inherit the final cached RGB."""
         from core.pipeline.s03_color_replacement import run

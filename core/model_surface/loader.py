@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
-import trimesh
 
 from core.model_surface.cleanup import clean_model_surface_mesh_with_map
 from core.model_surface.types import (
@@ -15,6 +14,9 @@ from core.model_surface.types import (
     ModelSurfaceError,
 )
 from core.model_surface.validation import MODEL_SURFACE_EMPTY_GEOMETRY
+
+if TYPE_CHECKING:
+    import trimesh
 
 SUPPORTED_MODEL_EXTENSIONS = {".stl", ".obj"}
 _MAX_MODEL_SURFACE_VERTICES = 2_000_000
@@ -39,6 +41,8 @@ def load_model_surface_mesh(path: str | Path) -> LoadedSurfaceMesh:
             be converted into a triangle mesh.
             当文件缺失、格式不支持、为空或无法转换为三角网格时抛出。
     """
+
+    import trimesh
 
     model_path = Path(path)
     suffix = model_path.suffix.lower()
@@ -113,6 +117,8 @@ def _load_obj_preserving_face_order(model_path: Path) -> trimesh.Trimesh:
     triangulation keeps global triangle indices 1:1 identical to the frontend.
     """
 
+    import trimesh
+
     raw_bytes = model_path.read_bytes()
     try:
         text = raw_bytes.decode("utf-8-sig")
@@ -180,6 +186,8 @@ def _load_obj_preserving_face_order(model_path: Path) -> trimesh.Trimesh:
 
 
 def _coerce_trimesh(loaded: Any) -> trimesh.Trimesh:
+    import trimesh
+
     if isinstance(loaded, trimesh.Trimesh):
         return loaded
     if isinstance(loaded, trimesh.Scene):

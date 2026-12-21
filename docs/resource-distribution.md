@@ -25,11 +25,11 @@
 ## 当前状态
 
 - “来源设置”支持恢复发行默认、主动切换 GitHub 或自定义同格式静态镜像，耗材和 LUT 共用偏好，保留搜索筛选、本地安装和社区账号；不会让源码首次启动依赖用户配置。
-- Studio 源码默认读取 `Lumina-materials/master/public/v1`。`LUMINA_PUBLIC_CATALOG_URL` 可配置同格式静态镜像；明确配置 Registry 地址时继续使用实时协议。
+- Studio 源码默认读取 GitHub Pages 静态快照 `https://lumina-layer-studio.github.io/Lumina-materials/public/v1`（旧地址 `raw.githubusercontent.com/.../Lumina-materials/master/public/v1` 仍保留历史快照以兼容旧版客户端）。`LUMINA_PUBLIC_CATALOG_URL` 可配置同格式静态镜像；明确配置 Registry 地址时继续使用实时协议。
 - 发行层现有 `official-runtime.cjs` 显式设置官方 Registry 地址，源码默认源改变不会把打包版切到 GitHub。
 - 首份 GitHub 公开快照已发布，当期共 662 份耗材、99 个 LUT，包括六朔厂商供稿。匿名读取目录和所选单项包已验证。Registry 导出与发布器保留原公开署名、身份和原包，不导出数据库、邮箱、个人收藏、待审核或 team 数据。
 - 本体的 `assets/resource-release.json` 仍固定该全量快照。桌面打包由 Distribution 独立固定种子来源。新增的赞助品牌入门包生成器可供本地暂存，待相应发行输入切换到新产物后，新筛选才会用于发行。
-- 数据仓库另有 GitHub Actions 每小时匿名拉取的同步工作流，无需在服务器存放 GitHub 写入密钥。复用未改变的包与色板，失败不替换快照；已用真实升级候选验证 761 个包全部复用，资源包网络下载为零。正式服务升级后才开启 `PUBLIC_CATALOG_SYNC=enabled`；当前定时同步保持关闭。
+- 数据仓库另有 GitHub Actions 每 6 小时匿名拉取并发布至 GitHub Pages 的同步工作流，不向主分支追加自动提交，也无需在服务器存放 GitHub 写入密钥。复用未改变的包与色板，失败不替换快照。
 - 统计附带生成时间。未知或无法获取时显示 `—`，真实零值显示 `0`；GitHub 匿名下载不冒充账号下载人数。操作和图像转换中的收藏沿用社区账号及原资源 ID。
 - **官方云权益校验尚未接通。** 当前官方公开读接口仍可匿名访问。默认地址分流区分了使用路径，但不是商业权限隔离。
 - 候选服务端保留已配置的邮箱／GitHub 正常注册，注册开关默认开启，仅供运维显式暂停新注册；尚未部署。升级保留账号原有投稿和角色。

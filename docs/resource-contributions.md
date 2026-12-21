@@ -75,7 +75,7 @@ LUT 保留 `.npy`、键控 `.json`、`.npz`、`.msgpack` 文件原始字节。�
 
 | 用途 | 默认地址 |
 | --- | --- |
-| 源码默认公开目录 | `https://raw.githubusercontent.com/lumina-layer-studio/Lumina-materials/master/public/v1` |
+| 源码默认公开目录 | `https://lumina-layer-studio.github.io/Lumina-materials/public/v1` |
 | 打包版实时目录 | `https://materials.luminastudio.com.cn/api/material-registry/v1` |
 | 账号与投稿主站 | `https://dan5.shmx.top/api/material-registry/v1` |
 

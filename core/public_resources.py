@@ -9,7 +9,8 @@ from core.resource_sources import effective_preferences
 PUBLIC_REGISTRY_URL = "https://materials.luminastudio.com.cn/api/material-registry/v1"
 PUBLIC_REGISTRY_FALLBACK_URL = "https://dan5.shmx.top/api/material-registry/v1"
 PUBLIC_CHANNELS = ("official", "community")
-GITHUB_CATALOG_URL = "https://raw.githubusercontent.com/lumina-layer-studio/Lumina-materials/master/public/v1"
+GITHUB_CATALOG_URL = "https://lumina-layer-studio.github.io/Lumina-materials/public/v1"
+LEGACY_GITHUB_CATALOG_URL = "https://raw.githubusercontent.com/lumina-layer-studio/Lumina-materials/master/public/v1"
 
 
 def public_catalog_url() -> str:
@@ -30,7 +31,7 @@ def workshop_mirror_token() -> str:
 def is_static_catalog(url: str) -> bool:
     preferences = effective_preferences()
     return bool(url) and url.rstrip("/") in {
-        public_catalog_url(), GITHUB_CATALOG_URL, preferences["mirror_url"],
+        public_catalog_url(), GITHUB_CATALOG_URL, LEGACY_GITHUB_CATALOG_URL, preferences["mirror_url"],
     }
 
 

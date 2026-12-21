@@ -2887,6 +2887,78 @@ export const translations: Record<string, TranslationEntry> = {
     zh: "按住按钮或按住 Shift 键查看原图",
     en: "Hold this button or hold Shift to view the original image",
   },
+  color_2d_view_design: {
+    zh: "原图预览",
+    en: "Original",
+  },
+  color_2d_view_print_preview: {
+    zh: "模拟打印",
+    en: "Simulated Print",
+  },
+  color_2d_view_mode_group: {
+    zh: "2D 预览视图模式",
+    en: "2D preview view mode",
+  },
+  color_2d_nozzle_compare_group: {
+    zh: "模拟打印喷嘴口径",
+    en: "Simulated print nozzle size",
+  },
+  color_2d_physical_readout_arachne: {
+    zh: "{nozzle} mm 喷嘴 · 最细线宽 ~{feature} mm · {width}×{height} mm",
+    en: "{nozzle} mm nozzle · min line ~{feature} mm · {width}×{height} mm",
+  },
+  color_2d_physical_readout_classic: {
+    zh: "{nozzle} mm 喷嘴 · 线宽 ~{feature} mm · {width}×{height} mm",
+    en: "{nozzle} mm nozzle · line width ~{feature} mm · {width}×{height} mm",
+  },
+  color_2d_process_source_default_arachne: {
+    zh: "当前按默认工艺参数模拟",
+    en: "Simulated with default slicer process",
+  },
+  color_2d_process_source_default_classic: {
+    zh: "当前按默认工艺参数模拟（经典墙）",
+    en: "Simulated with default slicer process (Classic)",
+  },
+  color_2d_process_source_template_arachne: {
+    zh: "当前按自定义模板工艺参数模拟（最细特征 {pct}%）",
+    en: "Simulated with custom template process (min feature {pct}%)",
+  },
+  color_2d_process_source_template_classic: {
+    zh: "当前按自定义模板工艺参数模拟（经典墙）",
+    en: "Simulated with custom template process (Classic)",
+  },
+  small_format_recommend_vector_svg: {
+    zh: "当前画幅 {width}×{height} mm（{nozzle} mm 喷嘴）细微色块接近首层极限；当前模式可正常导出，优先推荐矢量模式（或 0.2 mm 喷嘴）使轮廓更干净。",
+    en: "At {width}×{height} mm ({nozzle} mm nozzle), fine details approach first-layer limits; the current mode exports normally, while Vector mode (or a 0.2 mm nozzle) is recommended for cleaner contours.",
+  },
+  small_format_recommend_vector_bitmap: {
+    zh: "当前画幅 {width}×{height} mm（{nozzle} mm 喷嘴）细微色块接近首层极限；当前模式可正常导出，优先推荐先转为矢量（或换 0.2 mm 喷嘴）以减少杂色。",
+    en: "At {width}×{height} mm ({nozzle} mm nozzle), fine details approach first-layer limits; the current mode exports normally, while vectorizing first (or using a 0.2 mm nozzle) is recommended to reduce color noise.",
+  },
+  small_format_already_vector_finer_nozzle: {
+    zh: "当前小画幅已启用矢量平滑轮廓；若含极细瞳孔或发丝，可切换 0.2 mm 喷嘴对比模拟打印效果。",
+    en: "Vector smooth contours are active for this small print; switch to a 0.2 mm nozzle to compare simulated print results.",
+  },
+  small_format_action_switch_vector: {
+    zh: "切到矢量模式",
+    en: "Switch to Vector",
+  },
+  small_format_action_vectorize: {
+    zh: "转为矢量",
+    en: "Vectorize",
+  },
+  small_format_action_try_02_nozzle: {
+    zh: "对比 0.2 mm",
+    en: "Try 0.2 mm",
+  },
+  small_format_action_open_print_preview: {
+    zh: "模拟打印",
+    en: "Simulated Print",
+  },
+  small_format_action_dismiss: {
+    zh: "关闭小尺寸提示",
+    en: "Dismiss small-size tip",
+  },
   preview_debug_action_2d: {
     zh: "操作栏 2D 小预览",
     en: "ActionBar Mini Preview",

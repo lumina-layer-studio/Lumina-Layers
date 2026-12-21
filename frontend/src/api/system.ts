@@ -12,6 +12,13 @@ import type {
   SlicerListResponse,
 } from "./types";
 
+export interface Custom3mfPrintProcess {
+  wall_generator: "arachne" | "classic";
+  initial_layer_line_width_mm: number | null;
+  min_feature_size_pct: number | null;
+  min_bead_width_pct: number | null;
+}
+
 export interface Custom3mfTemplate {
   id: string;
   name: string;
@@ -19,6 +26,7 @@ export interface Custom3mfTemplate {
   slicer: string;
   nozzle_diameter: string[];
   filament_count: number;
+  print_process?: Custom3mfPrintProcess | null;
 }
 
 export async function getCustom3mfTemplates(): Promise<Custom3mfTemplate[]> {

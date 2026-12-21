@@ -86,6 +86,12 @@ import {
 } from "../../stores/converter/legacyLutSelection";
 import WorkshopSourceBanner from "../../workshop/WorkshopSourceBanner";
 import { useSettingsStore } from "../../stores/settingsStore";
+import { usePrintResolutionPreviewStore } from "../../stores/printResolutionPreviewStore";
+import { useVectorizerStore } from "../../stores/vectorizerStore";
+import { useWidgetStore } from "../../stores/widgetStore";
+import CloseButton from "../ui/CloseButton";
+import { estimatePrintResolution, normalizeNozzleSizeMm } from "../../utils/printResolutionPreview";
+import { usePrintPreviewProcess } from "../../hooks/usePrintPreviewProcess";
 import { getPrinterBedDimensions } from "../../stores/converter/dimensions";
 import {
   buildWorkshopColorLibrary,
@@ -540,6 +546,83 @@ export default function BasicSettings() {
   const rotateImageForExport = useConverterStore((s) => s.rotateImageForExport);
   const isVectorModelingAvailable = useConverterStore(hasOnlySvgInputs);
   const disabledModelingModes = isVectorModelingAvailable ? [] : [ModelingMode.VECTOR];
+  const sessionId = useConverterStore((s) => s.sessionId);
+  const aspectRatio = useConverterStore((s) => s.aspectRatio);
+  const projectNozzleSize = useConverterStore((s) => s.projectSettings?.nozzleSize ?? null);
+  const settingsNozzleSize = useSettingsStore((s) => s.nozzleSize);
+  const printPreviewProcess = usePrintPreviewProcess();
+  const dismissedRecommendationKey = usePrintResolutionPreviewStore(
+    (s) => s.dismissedRecommendationKey,
+  );
+  const dismissRecommendation = usePrintResolutionPreviewStore(
+    (s) => s.dismissRecommendation,
+  );
+  const setPrintPreviewViewMode = usePrintResolutionPreviewStore(
+    (s) => s.setViewMode,
+  );
+
+  const basicDeviceNozzleMm = useMemo(
+    () => normalizeNozzleSizeMm(projectNozzleSize ?? settingsNozzleSize),
+    [projectNozzleSize, settingsNozzleSize],
+  );
+  const basicEffectiveHeightMm = useMemo(() => {
+    if (target_height_mm && Number.isFinite(target_height_mm) && target_height_mm > 0) {
+      return target_height_mm;
+    }
+    if (previewPixelWidth && previewPixelHeight && previewPixelWidth > 0 && previewPixelHeight > 0) {
+      return (target_width_mm * previewPixelHeight) / previewPixelWidth;
+    }
+    if (aspectRatio && Number.isFinite(aspectRatio) && aspectRatio > 0) {
+      return target_width_mm / aspectRatio;
+    }
+    return target_width_mm;
+  }, [aspectRatio, previewPixelHeight, previewPixelWidth, target_height_mm, target_width_mm]);
+
+  const basicSmallFormatEstimate = useMemo(
+    () =>
+      estimatePrintResolution({
+        nozzleSizeMm: basicDeviceNozzleMm,
+        targetWidthMm: target_width_mm,
+        targetHeightMm: basicEffectiveHeightMm,
+        modelingMode: modeling_mode,
+        arachneEnabled: printPreviewProcess.arachneEnabled,
+        firstLayerLineWidthMm: printPreviewProcess.firstLayerLineWidthMm,
+        minFeatureSizePct: printPreviewProcess.minFeatureSizePct,
+        minBeadWidthPct: printPreviewProcess.minBeadWidthPct,
+      }),
+    [
+      basicDeviceNozzleMm,
+      basicEffectiveHeightMm,
+      modeling_mode,
+      printPreviewProcess.arachneEnabled,
+      printPreviewProcess.firstLayerLineWidthMm,
+      printPreviewProcess.minBeadWidthPct,
+      printPreviewProcess.minFeatureSizePct,
+      target_width_mm,
+    ],
+  );
+  const basicRecommendationDismissKey = `${sessionId ?? "no-session"}:${modeling_mode}`;
+  const showBasicSmallFormatBanner =
+    printPreviewProcess.enabled &&
+    Boolean(imageFile) &&
+    !batchMode &&
+    batchFiles.length === 0 &&
+    !largeFormatEnabled &&
+    basicSmallFormatEstimate.recommendation.should_recommend_vector &&
+    dismissedRecommendationKey !== basicRecommendationDismissKey;
+
+  const basicNozzleLabel =
+    Math.abs(basicDeviceNozzleMm * 10 - Math.round(basicDeviceNozzleMm * 10)) < 1e-6
+      ? basicDeviceNozzleMm.toFixed(1)
+      : basicDeviceNozzleMm.toFixed(2).replace(/0$/, "");
+  const basicSmallFormatCopy = t(
+    isVectorModelingAvailable
+      ? "small_format_recommend_vector_svg"
+      : "small_format_recommend_vector_bitmap",
+  )
+    .replace("{width}", String(Math.max(1, Math.round(basicSmallFormatEstimate.target_width_mm))))
+    .replace("{height}", String(Math.max(1, Math.round(basicSmallFormatEstimate.target_height_mm))))
+    .replace("{nozzle}", basicNozzleLabel);
 
   const handleFileReplace = useCallback(
     (file: File) => {
@@ -1805,6 +1888,59 @@ export default function BasicSettings() {
           onChange={(v) => setModelingMode(v as ModelingMode)}
           disabledValues={disabledModelingModes}
         />
+        {showBasicSmallFormatBanner && (
+          <StatusBanner
+            tone="info"
+            role="status"
+            data-testid="basic-small-format-vector-banner"
+            className="items-start py-2"
+            action={
+              <CloseButton
+                label={t("small_format_action_dismiss")}
+                onClick={() => dismissRecommendation(basicRecommendationDismissKey)}
+                data-testid="basic-small-format-vector-dismiss"
+              />
+            }
+          >
+            <div className="flex flex-col gap-2">
+              <span className="text-xs leading-5">{basicSmallFormatCopy}</span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="basic-small-format-vector-action"
+                  onClick={() => {
+                    if (isVectorModelingAvailable) {
+                      setModelingMode(ModelingMode.VECTOR);
+                    } else if (imageFile) {
+                      useVectorizerStore.getState().setImageFile(imageFile);
+                      useWidgetStore.getState().setActiveTab("vectorizer");
+                    }
+                  }}
+                  className="action-control rounded-md px-2.5 py-1 text-xs font-medium"
+                >
+                  {t(
+                    isVectorModelingAvailable
+                      ? "small_format_action_switch_vector"
+                      : "small_format_action_vectorize",
+                  )}
+                </button>
+                {previewImageUrl && (
+                  <button
+                    type="button"
+                    data-testid="basic-small-format-open-print-preview"
+                    onClick={() => {
+                      setPrintPreviewViewMode("print");
+                      useWidgetStore.getState().openColor2DOverlay();
+                    }}
+                    className="action-control rounded-md px-2.5 py-1 text-xs font-medium"
+                  >
+                    {t("small_format_action_open_print_preview")}
+                  </button>
+                )}
+              </div>
+            </div>
+          </StatusBanner>
+        )}
       </Block>
 
       <Block>

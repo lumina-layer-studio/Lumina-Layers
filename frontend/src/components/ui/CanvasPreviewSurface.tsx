@@ -891,7 +891,7 @@ export default function CanvasPreviewSurface({
         ) : null}
         {overlay && imageRect ? (
           <div
-            className="pointer-events-none absolute inset-0"
+            className="pointer-events-none absolute inset-0 z-[5]"
             style={{
               opacity: activeComparisonImage ? 0 : undefined,
               transformOrigin: "0 0",

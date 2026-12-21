@@ -99,6 +99,11 @@ export interface SettingsState {
    * lightweight 3D preview; exact 3MF generation never consumes it.
    */
   enableSmoothVectorPreview: boolean;
+  /**
+   * Show the 2D print-resolution estimate entry and small-format print hints.
+   * Off keeps the design view only. Default on.
+   */
+  enablePrintResolutionPreview: boolean;
   preserveUploadFilenameFor3mf: boolean;
   paletteMode: "swatch" | "card";
   printerModel: string;
@@ -178,6 +183,7 @@ export interface SettingsActions {
   setEnableWittyLoading: (enabled: boolean) => void;
   setEnableCompletionNotifications: (enabled: boolean) => void;
   setEnableSmoothVectorPreview: (enabled: boolean) => void;
+  setEnablePrintResolutionPreview: (enabled: boolean) => void;
   setPreserveUploadFilenameFor3mf: (enabled: boolean) => void;
   setPaletteMode: (mode: "swatch" | "card") => void;
   setPrinterModel: (id: string) => void;
@@ -229,6 +235,7 @@ export const DEFAULT_SETTINGS: SettingsState = {
   enableWittyLoading: true,
   enableCompletionNotifications: false,
   enableSmoothVectorPreview: true,
+  enablePrintResolutionPreview: true,
   preserveUploadFilenameFor3mf: false,
   paletteMode: "swatch",
   printerModel: "bambu-h2d",
@@ -468,6 +475,12 @@ export function deriveBackendDeviceSettingsPatch(
       : undefined,
   );
   setScalarIfFresh(
+    "enablePrintResolutionPreview",
+    typeof settings.enable_print_resolution_preview === "boolean"
+      ? settings.enable_print_resolution_preview
+      : undefined,
+  );
+  setScalarIfFresh(
     "preserveUploadFilenameFor3mf",
     typeof settings.preserve_upload_filename_for_3mf === "boolean"
       ? settings.preserve_upload_filename_for_3mf
@@ -687,6 +700,9 @@ export const useSettingsStore = create<SettingsState & SettingsActions>()(
 
       setEnableSmoothVectorPreview: (enabled: boolean) =>
         set({ enableSmoothVectorPreview: enabled }),
+
+      setEnablePrintResolutionPreview: (enabled: boolean) =>
+        set({ enablePrintResolutionPreview: enabled }),
 
       setPreserveUploadFilenameFor3mf: (enabled: boolean) => {
         if (get().preserveUploadFilenameFor3mf === enabled) {
@@ -946,6 +962,7 @@ export const useSettingsStore = create<SettingsState & SettingsActions>()(
             enable_completion_notifications:
               state.enableCompletionNotifications,
             enable_smooth_vector_preview: state.enableSmoothVectorPreview,
+            enable_print_resolution_preview: state.enablePrintResolutionPreview,
             preserve_upload_filename_for_3mf:
               state.preserveUploadFilenameFor3mf,
             printer_model: state.printerModel,
@@ -1004,6 +1021,10 @@ export const useSettingsStore = create<SettingsState & SettingsActions>()(
             typeof persistedSettings.enableWipeTowerAutoPlacement === "boolean"
               ? persistedSettings.enableWipeTowerAutoPlacement
               : currentState.enableWipeTowerAutoPlacement,
+          enablePrintResolutionPreview:
+            typeof persistedSettings.enablePrintResolutionPreview === "boolean"
+              ? persistedSettings.enablePrintResolutionPreview
+              : currentState.enablePrintResolutionPreview,
           headerNavAlignment: isHeaderNavAlignment(
             persistedSettings.headerNavAlignment,
           )

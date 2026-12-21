@@ -20,10 +20,9 @@ import json
 import os
 import time
 import traceback
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
-import trimesh
 from shapely import STRtree, box as shapely_box, get_num_coordinates
 from shapely.affinity import scale as shapely_scale
 from shapely.affinity import translate as shapely_translate
@@ -32,14 +31,9 @@ from shapely.geometry import MultiPolygon, Polygon, shape as shapely_shape
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 from shapely.validation import make_valid
-from trimesh.visual.material import PBRMaterial
 
 from api.structured_logging import get_logger
 from config import PrinterConfig
-from core.vector_engine import (
-    _load_vector_parse_clip_cache_artifact_by_provenance,
-    _rasterize_geometry_roi_mask,
-)
 from core.pipeline.s11_glb_preview import (
     PREVIEW_CANVAS_BOUNDS_NODE_NAME,
     _build_color_extruded_mesh_v2,
@@ -50,6 +44,9 @@ from core.vector_structure import (
     resolve_structure_plan,
     safe_union_geometries,
 )
+
+if TYPE_CHECKING:
+    import trimesh
 
 
 log = get_logger(__name__)
@@ -146,6 +143,8 @@ def load_vector_quick_preview_source(
     从会话持有的 provenance 校验并加载有资源上限的 Vector 预览源；不会仅凭
     工件自报身份接受复用。
     """
+
+    from core.vector_engine import _load_vector_parse_clip_cache_artifact_by_provenance
 
     if not path or max_bytes <= 0 or max_shapes <= 0 or max_coordinates <= 0:
         return _quick_preview_fallback(on_fallback, "invalid_source")
@@ -372,6 +371,8 @@ def _mesh_with_rgba(
     mesh: trimesh.Trimesh,
     rgba: tuple[int, int, int, int],
 ) -> trimesh.Trimesh:
+    import trimesh
+
     vertices = np.asarray(mesh.vertices, dtype=np.float64)
     faces = np.asarray(mesh.faces, dtype=np.int64)
     geom = trimesh.Trimesh(vertices=vertices.copy(), faces=faces.copy(), process=False)
@@ -384,6 +385,8 @@ def _mesh_with_rgba(
 
 
 def _mesh_geometry_only_copy(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
+    import trimesh
+
     vertices = np.asarray(mesh.vertices, dtype=np.float64)
     faces = np.asarray(mesh.faces, dtype=np.int64)
     return trimesh.Trimesh(vertices=vertices.copy(), faces=faces.copy(), process=False)
@@ -395,6 +398,9 @@ def _mesh_with_material_rgba(
     *,
     material_name: str,
 ) -> trimesh.Trimesh:
+    import trimesh
+    from trimesh.visual.material import PBRMaterial
+
     rgba_list = [int(value) for value in rgba]
     mesh.visual = trimesh.visual.TextureVisuals(
         material=PBRMaterial(
@@ -475,6 +481,8 @@ def _build_mesh_chunk(
     source_vertices: np.ndarray,
     source_faces: np.ndarray,
 ) -> trimesh.Trimesh:
+    import trimesh
+
     unique_indices, inverse = np.unique(source_faces.reshape(-1), return_inverse=True)
     chunk_vertices = source_vertices[unique_indices]
     chunk_faces = inverse.reshape((-1, 3)).astype(np.int64, copy=False)
@@ -496,6 +504,8 @@ def _pack_meshes_for_uint16_indices(
     vertex_count = 0
 
     def flush() -> None:
+        import trimesh
+
         nonlocal vertex_batches, face_batches, vertex_count
         if not vertex_batches:
             return
@@ -1566,6 +1576,8 @@ def export_vector_glb_preview_v1(
     复制 descriptor 中的 V1 fallback mesh，保持现有 GLB 行为。
     """
 
+    import trimesh
+
     glb_scene = trimesh.Scene()
     for part in parts:
         check_task_cancelled()
@@ -1597,6 +1609,8 @@ def export_vector_glb_preview_v2_scene_reuse(
     changes GLB serialization details such as material colors and buffer
     post-processing.
     """
+
+    import trimesh
 
     t0 = time.perf_counter()
     glb_scene = trimesh.Scene()
@@ -1955,6 +1969,8 @@ def build_vector_quick_preview_parts(
     SVG 原始外轮廓始终保持解析几何；空间编辑在单个形状内部产生多种
     分类时，仅新增的内部边界来自预览网格，并裁剪在平滑的源轮廓内。
     """
+
+    from core.vector_engine import _rasterize_geometry_roi_mask
 
     display = np.asarray(matched_rgb)
     identity = (
@@ -2548,6 +2564,8 @@ def _mesh_from_analytic_extrusion(
 ) -> trimesh.Trimesh:
     """Extrude parsed Polygon footprints directly without a pixel grid."""
 
+    import trimesh
+
     footprints = (
         tuple(extrusion.footprints or (extrusion.footprint,))
         if extrusion.footprints_validated
@@ -2683,6 +2701,8 @@ def export_vector_glb_preview_v2(
 ) -> str:
     """Export GLB by generating meshes from descriptor footprints."""
 
+    import trimesh
+
     t0 = time.perf_counter()
     glb_scene = trimesh.Scene()
     for part in parts:
@@ -2749,6 +2769,8 @@ def export_vector_quick_preview_glb(
     post_process_scene: Callable[[trimesh.Scene], None] | None = None,
 ) -> str:
     """Export a display-only GLB from analytic Vector footprints."""
+
+    import trimesh
 
     t0 = time.perf_counter()
     glb_scene = trimesh.Scene()

@@ -475,3 +475,14 @@ class TestClientLogEndpoint:
         assert "Users" not in serialized_details
         assert "/private/tmp" not in serialized_details
         assert "<redacted:local-path>" in serialized_details
+
+
+def test_app_defers_trimesh_until_mesh_work(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+
+    monkeypatch.setenv("LUMINA_LOG_DIR", str(tmp_path))
+    subprocess.run(
+        [sys.executable, "-c", "import sys, api.app; assert 'trimesh' not in sys.modules"],
+        check=True,
+    )

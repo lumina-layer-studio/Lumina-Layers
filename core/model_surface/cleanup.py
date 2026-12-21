@@ -3,17 +3,19 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import asdict, dataclass
 import hashlib
-from typing import Any, Iterator
+from typing import TYPE_CHECKING, Any, Iterator
 
 import numpy as np
 from scipy.spatial import cKDTree
-import trimesh
 
 from core.model_surface.types import (
     MODEL_SURFACE_FATAL_ERRORS,
     MODEL_SURFACE_SELECTION_TOO_COMPLEX,
     ModelSurfaceError,
 )
+
+if TYPE_CHECKING:
+    import trimesh
 
 DEFAULT_VERTEX_WELD_TOLERANCE_MM = 1e-4
 DEFAULT_DEGENERATE_AREA_EPS_MM2 = 1e-10
@@ -105,6 +107,8 @@ def clean_model_surface_mesh_with_map(
 
     清洗网格并返回原面索引到清洗后面索引的映射（已删除退化面映射为 -1）。
     """
+
+    import trimesh
 
     vertices = np.asarray(mesh.vertices, dtype=np.float64)
     faces = np.asarray(mesh.faces, dtype=np.int64)
@@ -446,6 +450,8 @@ def _build_local_submesh(
     vertices: np.ndarray,
     comp_faces: np.ndarray,
 ) -> trimesh.Trimesh:
+    import trimesh
+
     referenced, inverse = np.unique(comp_faces.reshape(-1), return_inverse=True)
     local_faces = inverse.reshape((-1, 3))
     return trimesh.Trimesh(
@@ -981,6 +987,8 @@ def _repair_winding_if_needed(
     solids never block parity repair of unrelated hollow or disjoint components,
     while intersecting groups themselves are never silently auto-repaired.
     """
+
+    import trimesh
 
     if not bool(mesh.is_watertight):
         return mesh, False

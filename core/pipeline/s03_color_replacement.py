@@ -26,6 +26,7 @@ from core.pipeline.material_dynamic_layers import (
     _record_dynamic_material_error,
     _solve_dynamic_material_targets,
 )
+from core.pipeline.processing_ops.color_histogram import pack_rgb24
 from core.pipeline.pipeline_utils import _hex_to_rgb_tuple
 
 _log = get_logger(__name__)
@@ -1108,13 +1109,14 @@ def run(ctx: dict) -> dict:
                     diff_mask = np.any(matched_rgb != override_rgb, axis=-1) & mask_solid
                     if np.any(diff_mask) and processor is not None:
                         diff_pixels = override_rgb[diff_mask]  # (N, 3)
-                        unique_colors = np.unique(diff_pixels, axis=0)
-                        for color in unique_colors:
-                            color_mask = np.all(override_rgb == color, axis=-1) & diff_mask
-                            repl_lab = processor._rgb_to_lab(color.reshape(1, 3))
-                            _, lut_idx = processor.kdtree.query(repl_lab)
-                            new_stacks = processor.ref_stacks[lut_idx[0]]
-                            material_matrix[color_mask] = new_stacks
+                        # Gather changed pixels once instead of scanning the entire
+                        # image again for each replacement colour.
+                        _, first, inverse = np.unique(
+                            pack_rgb24(diff_pixels), return_index=True, return_inverse=True,
+                        )
+                        unique_colors = diff_pixels[first]
+                        _, lut_idx = processor.kdtree.query(processor._rgb_to_lab(unique_colors))
+                        material_matrix[diff_mask] = processor.ref_stacks[lut_idx][inverse]
                         _log.debug(
                             f"matched_rgb override applied: "
                             f"{np.sum(diff_mask)} pixels updated across {len(unique_colors)} colors"

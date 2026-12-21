@@ -1,6 +1,9 @@
 """Place keychain loops in artwork millimetres and validate the printable joint."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 import shapely
@@ -8,11 +11,13 @@ from shapely.affinity import scale, translate
 from shapely.geometry import GeometryCollection, Point, Polygon, box
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import nearest_points
-import trimesh
 
 from core.errors import KeychainPlacementError
 from core.geometry_utils import KEYCHAIN_JOINT_INSET_MM, keychain_loop_footprint
 from core.vector_structure import resolve_structure_plan
+
+if TYPE_CHECKING:
+    import trimesh
 
 _AREA_EPSILON_MM2 = 1e-6
 _CLEARANCE_EPSILON_MM = 1e-5
@@ -223,6 +228,8 @@ def model_plate_z_range(scene: trimesh.Scene) -> tuple[float, float]:
 
 def validate_keychain_export(scene: trimesh.Scene, *, separate_backing: bool = False) -> None:
     """Require a solid overlap and a through opening in the final print scene."""
+    import trimesh
+
     if "Keychain_Loop" not in scene.graph.nodes_geometry:
         raise KeychainPlacementError.detached()
     ring_transform, ring_name = scene.graph["Keychain_Loop"]

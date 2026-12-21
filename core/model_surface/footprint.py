@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+from typing import TYPE_CHECKING
 
 import numpy as np
 import shapely.geometry as sg
@@ -9,7 +10,6 @@ from shapely.geometry.base import BaseGeometry
 import shapely.ops as so
 from shapely.strtree import STRtree
 from shapely.validation import make_valid
-import trimesh
 
 from core.model_surface.cleanup import (
     _mesh_geometry_fingerprint,
@@ -22,6 +22,9 @@ from core.model_surface.validation import (
     _REBUILT_GROUP_FACE_RANGES_KEY,
     get_prepared_boolean_mesh_with_face_map,
 )
+
+if TYPE_CHECKING:
+    import trimesh
 
 _MICRO_GAP_CLOSE_MM = 1e-4
 _MIN_PHYSICAL_ISLAND_AREA_MM2 = 1e-6

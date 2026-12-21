@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 import math
 import xml.etree.ElementTree as ET
+from typing import TYPE_CHECKING
 
 from shapely import affinity
 import shapely
@@ -11,10 +12,11 @@ from shapely.geometry import GeometryCollection, box
 from shapely.validation import make_valid
 
 from core.naming import _sanitize, _strip_temp_prefix
-from core.vector_engine import VectorAnalysis, VectorProcessor
 from core.vector_structure import VectorStructurePlan
 from core.svg_coordinate_domain import PRINT_GRID_KEY, SvgCoordinateDomain, project_print_regions
-from core.vector_layer_geometry import resolve_vector_writer_grid_mm
+
+if TYPE_CHECKING:
+    from core.vector_engine import VectorAnalysis
 
 SVG_LARGE_FORMAT_PREVIEW_FALLBACK_WARNING = (
     "Native vector large-format is unavailable for this SVG; large-format generation will fall back to raster tiling."
@@ -214,6 +216,8 @@ class TileGeometrySlicer:
     def slice_geometry(self, geometry):
         """Clip one geometry to the tile bounds and translate it to tile-local space."""
 
+        from core.vector_engine import VectorProcessor
+
         if geometry is None or geometry.is_empty:
             return None
 
@@ -281,6 +285,8 @@ class VectorAnalysisTiler:
     _print_regions: tuple | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
+        from core.vector_layer_geometry import resolve_vector_writer_grid_mm
+
         if self.analysis.scale_factor <= 0:
             raise ValueError("analysis.scale_factor must be positive")
         resolve_large_format_grid_shape(
@@ -344,6 +350,8 @@ class VectorAnalysisTiler:
         )
 
     def _build_tile_analysis(self, spec: VectorTileSpec) -> SlicedVectorTile | None:
+        from core.vector_engine import VectorAnalysis
+
         svg_domain = getattr(self.analysis, "svg_coordinate_domain", None)
         tile_x0_svg, tile_y0_svg, tile_x1_svg, tile_y1_svg = self._tile_svg_bounds(spec)
         slicer = TileGeometrySlicer(

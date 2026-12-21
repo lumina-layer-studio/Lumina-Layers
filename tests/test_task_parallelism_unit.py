@@ -459,3 +459,23 @@ def test_unbounded_stage_uses_cpu_and_work_ceilings(
 
     assert plan.workers == expected_workers
     assert plan.limiting_reason == expected_reason
+
+
+def test_raster_uses_visible_cpus_until_shared(monkeypatch, tmp_path):
+    monkeypatch.delenv("LUMINA_MAX_WORKERS", raising=False)
+    monkeypatch.delenv("LUMINA_RASTER_PARALLELISM", raising=False)
+    options = dict(work_items=4, effective_cpu_capacity=4)
+    assert resolve_task_parallelism("raster", **options) == 4
+
+    publisher = OuterDemandPublisher(max_workers=4, parent_dir=tmp_path)
+    try:
+        with task_parallelism_runtime_scope(publisher.snapshot_path):
+            publisher.increment()
+            assert resolve_task_parallelism("raster", **options) == 4
+            publisher.increment()
+            assert resolve_task_parallelism("raster", **options) == 2
+    finally:
+        publisher.cleanup()
+
+    with task_parallelism_runtime_scope(tmp_path / "missing.json"):
+        assert resolve_task_parallelism("raster", **options) == 1

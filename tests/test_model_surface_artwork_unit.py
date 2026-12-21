@@ -36,7 +36,7 @@ def test_surface_svg_repairs_self_intersection_before_clipping(tmp_path, monkeyp
         {"poly": Polygon([(2, 1), (2, 5), (2, 8)]), "color": (0, 0, 255)},
     ]
     monkeypatch.setattr(
-        "core.model_surface.artwork.parse_svg_geometry",
+        "core.vector_engine.parse_svg_geometry",
         lambda *args, **kwargs: (shapes, 1.0, (0, 0, 20, 20)),
     )
     result = render_surface_artwork(

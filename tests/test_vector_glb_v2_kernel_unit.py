@@ -881,7 +881,7 @@ def test_analytic_extrusion_skips_degenerate_repair_artifacts(
         return _box_mesh(z_min=0.0, z_max=1.0)
 
     monkeypatch.setattr(
-        vector_glb_preview.trimesh.creation,
+        trimesh.creation,
         "extrude_polygon",
         fake_extrude,
     )
@@ -905,7 +905,7 @@ def test_analytic_extrusion_raster_fallback_is_local_to_rejected_polygon(
 ) -> None:
     accepted = box(0.0, 0.0, 1.0, 1.0)
     rejected = box(2.0, 0.0, 3.0, 1.0)
-    original_extrude = vector_glb_preview.trimesh.creation.extrude_polygon
+    original_extrude = trimesh.creation.extrude_polygon
     fallback_calls: list[tuple[float, tuple[int, int, int, int], float]] = []
 
     def selective_extrude(polygon, *args, **kwargs):
@@ -914,7 +914,7 @@ def test_analytic_extrusion_raster_fallback_is_local_to_rejected_polygon(
         return original_extrude(polygon, *args, **kwargs)
 
     monkeypatch.setattr(
-        vector_glb_preview.trimesh.creation,
+        trimesh.creation,
         "extrude_polygon",
         selective_extrude,
     )
@@ -2017,7 +2017,7 @@ def test_v2_exporter_packs_batched_color_meshes_without_trimesh_concatenate(
         fake_mesh_from_extrusion,
     )
     monkeypatch.setattr(
-        vector_glb_preview.trimesh.util,
+        trimesh.util,
         "concatenate",
         lambda _meshes: pytest.fail("V2 color export should not concatenate batched meshes"),
     )

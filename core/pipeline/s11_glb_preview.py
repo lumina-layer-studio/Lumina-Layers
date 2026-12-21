@@ -11,17 +11,17 @@ S11 — GLB 3D 预览导出。
 - generate_empty_bed_glb: 空热床 GLB
 """
 
+from __future__ import annotations
+
 from core.task_cancellation import check_task_cancelled
 from api.structured_logging import get_logger
 from functools import lru_cache
 import os
 import time
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 import cv2
 import numpy as np
-import trimesh
-from trimesh.visual.material import PBRMaterial
 
 from config import PrinterConfig, OUTPUT_DIR, BedManager
 from core.manifold_compat import (
@@ -31,6 +31,9 @@ from core.manifold_compat import (
 )
 from core.print_layers import resolve_layer_height_mm
 from core.naming import generate_preview_filename
+
+if TYPE_CHECKING:
+    import trimesh
 
 _log = get_logger(__name__)
 
@@ -319,6 +322,8 @@ def _create_preview_mesh(
     Returns:
         trimesh.Trimesh: Simplified preview mesh, downsampled for large models.
     """
+    import trimesh
+
     height, width = matched_rgb.shape[:2]
     total_pixels = width * height
 
@@ -539,6 +544,8 @@ def _build_color_extruded_mesh_shapely_v1(
     Returns:
         trimesh.Trimesh or None: Generated mesh, or None if mask has no True pixels.
     """
+    import trimesh
+
     from shapely.geometry import box as shapely_box
     from shapely.ops import unary_union
 
@@ -665,6 +672,8 @@ def _build_color_extruded_mesh_v2(
     Returns:
         trimesh.Trimesh or None: Generated mesh, or None on empty mask / failure.
     """
+    import trimesh
+
     if not np.any(mask):
         return None
 
@@ -843,6 +852,8 @@ def _build_color_extruded_mesh_v2(
 
 
 def _sort_mesh_vertices_spatially_for_gzip(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
+    import trimesh
+
     vertices = np.asarray(mesh.vertices, dtype=np.float64)
     faces = np.asarray(mesh.faces, dtype=np.int64)
     if len(vertices) == 0 or len(faces) == 0:
@@ -1033,6 +1044,9 @@ def _assign_mesh_material_rgba(
     *,
     material_name: str,
 ) -> None:
+    import trimesh
+    from trimesh.visual.material import PBRMaterial
+
     mesh.visual = trimesh.visual.TextureVisuals(
         material=PBRMaterial(
             name=material_name,
@@ -1068,6 +1082,8 @@ def _concatenate_layered_mesh_parts(
     metadata: dict,
 ) -> trimesh.Trimesh | None:
     """Concatenate independently coloured parts without merging vertex ranges."""
+
+    import trimesh
 
     if not parts:
         return None
@@ -1333,6 +1349,8 @@ def _build_preview_canvas_bounds_mesh(
     """Build an invisible full-canvas bounds anchor for frontend overlay placement.
     构建不可见的完整画布 bounds 锚点，用于前端叠线对齐。
     """
+    import trimesh
+
     if width <= 0 or height <= 0 or pixel_scale <= 0:
         return None
 
@@ -1372,6 +1390,8 @@ def generate_empty_bed_glb(
     Returns:
         str: Path to GLB file, or None on failure.
     """
+    import trimesh
+
     try:
         # Lazy import: _create_bed_mesh lives in converter.py until P06 is wired
         from core.converter import _create_bed_mesh
@@ -1469,6 +1489,8 @@ def generate_segmented_glb(
         ``cache`` 本身属于单个会话，因此该写入不会跨会话，但调用方
         不能把入参当作只读。
     """
+    import trimesh
+
     check_task_cancelled()
     if cache is None:
         return None
@@ -1956,6 +1978,9 @@ def generate_realtime_glb(cache: dict, output_path: str) -> Optional[str]:
 
 def _apply_enamel_preview(ctx: dict, geometry: dict) -> None:
     """Show matched enamel on the printed faces and filament on their edges."""
+    import trimesh
+    from trimesh.visual.material import PBRMaterial
+
     design = ctx.get("cloisonne_design")
     rgb = ctx.get("matched_rgb")
     pitch = ctx.get("pixel_scale")
@@ -2008,6 +2033,9 @@ def _apply_enamel_preview(ctx: dict, geometry: dict) -> None:
 
 
 def _cloisonne_preview_scene(ctx: dict) -> trimesh.Scene:
+    import trimesh
+    from trimesh.visual.material import PBRMaterial
+
     scene = ctx["scene"]
     if not ctx.get("cloisonne_parts_built"):
         return scene

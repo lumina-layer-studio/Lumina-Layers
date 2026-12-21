@@ -1686,6 +1686,30 @@ def _run_vector_branch(ctx: dict) -> dict:
                     }
                 )
 
+                # Reuse the already-generated 2D preview (matched_rgb + mask_solid)
+                # as the 3MF cover thumbnail before releasing the mmap cache arrays.
+                explicit_custom_cover = bool(
+                    ctx.get("cover_source_path")
+                    and ctx.get("cover_source_path") != image_path
+                )
+                if (
+                    not ctx.get("svg_raster_preview_bytes")
+                    and not ctx.get("export_only_3mf_path")
+                    and not explicit_custom_cover
+                ):
+                    from io import BytesIO
+                    from utils.bambu_3mf_cover import build_preview_cover_image
+
+                    cached_cover_img = build_preview_cover_image(
+                        cached_matched_rgb,
+                        cached_mask_solid,
+                    )
+                    if cached_cover_img is not None:
+                        cover_buf = BytesIO()
+                        cached_cover_img.save(cover_buf, format="PNG", optimize=False)
+                        ctx["svg_raster_preview_bytes"] = cover_buf.getvalue()
+                        del cover_buf, cached_cover_img
+
                 if rewritten:
                     log.info(
                         "Vector matched RGB overrides applied",
@@ -2128,7 +2152,42 @@ def _run_vector_branch(ctx: dict) -> dict:
         vec_print_settings = plan.layer_settings(vector_line_width=resolve_vector_line_width_mm(ctx.get("nozzle_size")))
 
         # ------------------------------------------------------------------
-        # Keep the source artwork appearance in the native package and 2D preview.
+        # Prefer Lumina's already-generated 2D preview (matched_rgb + mask_solid)
+        # when available; otherwise fall back to rasterizing the source SVG.
+        explicit_custom_cover = bool(
+            ctx.get("cover_source_path")
+            and ctx.get("cover_source_path") != image_path
+        )
+        if (
+            not ctx.get("svg_raster_preview_bytes")
+            and not ctx.get("export_only_3mf_path")
+            and not explicit_custom_cover
+        ):
+            from io import BytesIO
+            from utils.bambu_3mf_cover import build_preview_cover_image
+
+            preview_cover = build_preview_cover_image(
+                ctx.get("matched_rgb"),
+                ctx.get("mask_solid"),
+            )
+            if preview_cover is None and matched_rgb_path:
+                try:
+                    loaded_rgb = np.load(matched_rgb_path, allow_pickle=False, mmap_mode="r")
+                    loaded_mask = (
+                        np.load(mask_solid_path, allow_pickle=False, mmap_mode="r")
+                        if mask_solid_path
+                        else None
+                    )
+                    preview_cover = build_preview_cover_image(loaded_rgb, loaded_mask)
+                    del loaded_rgb, loaded_mask
+                except Exception:
+                    preview_cover = None
+            if preview_cover is not None:
+                cover_buffer = BytesIO()
+                preview_cover.save(cover_buffer, format="PNG", optimize=False)
+                ctx["svg_raster_preview_bytes"] = cover_buffer.getvalue()
+                del cover_buffer, preview_cover
+
         if not ctx.get("svg_raster_preview_bytes"):
             cover_render_t0 = time.perf_counter()
             try:

@@ -45,11 +45,11 @@ MAX_STL_SCAN_BYTES = 64 * 1024 * 1024  # 64 MiB scan budget for STL bounding box
 MAX_SVG_HEADER_BYTES = 64 * 1024  # 64 KiB header inspect cap
 
 _THUMBNAIL_PRIORITY = (
-    "Auxiliaries/.thumbnails/thumbnail_small.png",
-    "Auxiliaries/.thumbnails/thumbnail_3mf.png",
     "Auxiliaries/.thumbnails/thumbnail_middle.png",
-    "Metadata/plate_1_small.png",
     "Metadata/plate_1.png",
+    "Auxiliaries/.thumbnails/thumbnail_3mf.png",
+    "Auxiliaries/.thumbnails/thumbnail_small.png",
+    "Metadata/plate_1_small.png",
 )
 _PLATE_IMAGE_RE = re.compile(r"^Metadata/plate_(\d+)(?:_small)?\.png$", re.IGNORECASE)
 _SVG_NUMBER_UNIT_RE = re.compile(

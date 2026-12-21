@@ -35,6 +35,8 @@ __all__ = [
     "clear_cover_thumbnail_cache",
     "build_plate_small_preview",
     "build_empty_plate_preview",
+    "build_preview_cover_image",
+    "resolve_export_cover_source",
     "PlatePreviewRenderer",
 ]
 
@@ -613,6 +615,82 @@ def _build_cover_bundle_uncached(source: _CoverSource) -> CoverPngBundle:
 # ---------------------------------------------------------------------------
 # Public builder
 # ---------------------------------------------------------------------------
+
+
+def build_preview_cover_image(
+    matched_rgb: object,
+    mask_solid: object = None,
+    *,
+    max_edge: int = 1024,
+) -> Optional[Image.Image]:
+    """Build a bounded PIL cover image from Lumina's already-generated 2D preview arrays.
+
+    从 Lumina 已生成的 2D 配色预览数组（``matched_rgb`` 与可选透明掩膜 ``mask_solid``）
+    构造用于 3MF 封面的轻量化 PIL 图像，避免重复光栅化或落回未转换原图。
+    """
+
+    if matched_rgb is None:
+        return None
+    try:
+        arr = np.asarray(matched_rgb)
+    except Exception:
+        return None
+    if arr.ndim != 3 or arr.shape[0] < 1 or arr.shape[1] < 1 or arr.shape[2] not in (3, 4):
+        return None
+    if arr.dtype != np.uint8:
+        arr = np.clip(np.rint(arr), 0, 255).astype(np.uint8)
+
+    if arr.shape[2] == 4:
+        img = Image.fromarray(np.ascontiguousarray(arr), mode="RGBA")
+    else:
+        rgba = None
+        if mask_solid is not None:
+            try:
+                mask_arr = np.asarray(mask_solid)
+                if mask_arr.ndim == 2 and mask_arr.shape == arr.shape[:2]:
+                    alpha = np.where(mask_arr.astype(bool, copy=False), 255, 0).astype(np.uint8)
+                    rgba = np.empty((arr.shape[0], arr.shape[1], 4), dtype=np.uint8)
+                    rgba[:, :, :3] = arr
+                    rgba[:, :, 3] = alpha
+            except Exception:
+                rgba = None
+        if rgba is not None:
+            img = Image.fromarray(rgba, mode="RGBA")
+        else:
+            img = Image.fromarray(np.ascontiguousarray(arr), mode="RGB")
+
+    if max_edge > 0 and max(img.size) > max_edge:
+        img.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+    return img
+
+
+def resolve_export_cover_source(
+    ctx: dict,
+    *,
+    piece_path: object = None,
+) -> Union[str, bytes, Image.Image, None]:
+    """Resolve the 3MF cover source, preferring Lumina's 2D color-matched preview.
+
+    解析 3MF 封面图源：
+    1. 拼图切片（``piece_path``）静默占位，返回 ``None``；
+    2. 调用方显式传入且不同于原图路径的自定义 ``cover_source_path`` 保持优先；
+    3. 优先直接复用管线中已生成的 2D 预览（``matched_rgb`` + ``mask_solid``）；
+    4. 缺失时平滑回退到 ``cover_source_path`` 或 ``image_path``。
+    """
+
+    if piece_path:
+        return None
+    explicit_cover = ctx.get("cover_source_path")
+    image_path = ctx.get("image_path")
+    if explicit_cover and explicit_cover != image_path:
+        return explicit_cover
+    preview_cover = build_preview_cover_image(
+        ctx.get("matched_rgb"),
+        ctx.get("mask_solid"),
+    )
+    if preview_cover is not None:
+        return preview_cover
+    return explicit_cover or image_path
 
 
 class CoverThumbnailBuilder:

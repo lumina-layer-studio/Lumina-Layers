@@ -719,6 +719,32 @@ def test_export_notice_follows_native_machine_minimum(tmp_path, slicer, printer,
     assert ("anycubic_save_copy_fine_layer_notice" in writer_module.read_export_warnings(output)) == warn
 
 
+@pytest.mark.parametrize(("printer", "nozzle", "expect_disabled"), [
+    ("bambu-p3c", "0.4", True),
+    ("bambu-h3c", "0.4", True),
+    ("bambu-p3c", "0.2", False),
+    ("bambu-h2d", "0.4", False),
+])
+def test_bambu_3series_exports_disable_mixed_color_sublayer(
+    tmp_path: Path, printer: str, nozzle: str, expect_disabled: bool,
+) -> None:
+    output = tmp_path / f"{printer}-{nozzle}.3mf"
+    writer = BambuStudio3MFWriter(
+        str(output), slicer="BambuStudio", printer_id=printer, nozzle_size=nozzle,
+    )
+    _add_rybw_meshes(writer)
+    writer.export()
+    with zipfile.ZipFile(output) as archive:
+        project = json.loads(archive.read("Metadata/project_settings.config"))
+    process_overrides = set(project["different_settings_to_system"][0].split(";"))
+    if expect_disabled:
+        assert project["enable_mixed_color_sublayer"] == "0"
+        assert "enable_mixed_color_sublayer" in process_overrides
+    else:
+        assert "enable_mixed_color_sublayer" not in project
+        assert "enable_mixed_color_sublayer" not in process_overrides
+
+
 def _add_rybw_meshes(writer: BambuStudio3MFWriter, *, count: int = 4) -> None:
     for offset, (name, rgb) in enumerate(
         [

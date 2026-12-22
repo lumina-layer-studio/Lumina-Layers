@@ -60,6 +60,15 @@ def align_native_initial_layer_infill_width(project: dict[str, Any], nozzle_size
         set_process_setting(project, field, initial_line_width, slicer_id)
 
 
+def disable_bambu_mixed_color_sublayer(project: dict[str, Any], slicer_id: str) -> None:
+    """Disable Bambu 3-series mixed-color sublayer on fine-layer Lumina exports."""
+    field = "enable_mixed_color_sublayer"
+    if slicer_id == "BambuStudio" and project.get(field) not in (None, "0", 0, False):
+        from utils.fatcat_metadata import set_process_setting
+
+        set_process_setting(project, field, "0", slicer_id)
+
+
 def merge_lumina_process_settings(
     defaults: dict[str, Any],
     requested: dict[str, Any] | None,

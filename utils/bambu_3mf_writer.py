@@ -1865,10 +1865,14 @@ class Slicer3MFWriter:
                 "Fat Cat C++ project composer returned invalid project JSON"
             ) from exc
         if base_project is None:
-            from core.machine_process_overlay import align_native_initial_layer_infill_width
+            from core.machine_process_overlay import (
+                align_native_initial_layer_infill_width,
+                disable_bambu_mixed_color_sublayer,
+            )
 
-            # FatCat preserves this native preset field outside its override contract.
+            # FatCat preserves these native preset fields outside its override contract.
             align_native_initial_layer_infill_width(final_project, self.nozzle_size, self.slicer)
+            disable_bambu_mixed_color_sublayer(final_project, self.slicer)
 
         # Layout consumes the exact project produced by the one C++ compose
         # call.  The placement result is then patched through Fat Cat's

@@ -1,3 +1,4 @@
+import { nativeFileInput } from "../integrations/electron";
 import {
   useCallback,
   useEffect,
@@ -2214,6 +2215,7 @@ export function WorkshopPanel({
                 <span>{t("workshop.manager.localPackage")}</span>
                 <input
                   type="file"
+                  onClick={nativeFileInput("workshop")}
                   accept=".lumina-workshop"
                   className="mt-2 block w-full text-sm text-slate-600 file:mr-3 file:rounded-xl file:border-0 file:bg-blue-600 file:px-3 file:py-2 file:text-white dark:text-slate-300"
                   onChange={(event) =>

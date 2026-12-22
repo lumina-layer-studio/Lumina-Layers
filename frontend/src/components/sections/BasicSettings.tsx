@@ -1,3 +1,4 @@
+import { nativeFileInput } from "../../integrations/electron";
 import { boundProjectResources } from "../../stores/converter/project";
 import { useRef, useEffect, useMemo, useState, useCallback } from "react";
 import { ScissorsIcon } from "@heroicons/react/24/outline";
@@ -1418,7 +1419,7 @@ export default function BasicSettings() {
           onImport={() => materialImportRef.current?.click()}
           operationError={materialImportError}
         />
-        <input ref={materialImportRef} type="file" accept=".zip" className="hidden" onChange={(event) => void handleMaterialImport(event)} />
+        <input ref={materialImportRef} type="file" onClick={nativeFileInput("calibration_material")} accept=".zip" className="hidden" onChange={(event) => void handleMaterialImport(event)} />
         <div data-tutorial="color-source-mode" className="min-w-0">
           <RadioGroup
             label={t("basic_source_version_label")}
@@ -1644,6 +1645,7 @@ export default function BasicSettings() {
             <input
               ref={lutFileRef}
               type="file"
+              onClick={nativeFileInput("calibration_material")}
               accept=".npy,.json,.npz,.msgpack"
               className="hidden"
               onChange={(e) => void handleLutUpload(e)}

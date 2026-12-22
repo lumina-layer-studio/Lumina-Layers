@@ -204,3 +204,27 @@ describe("UnifiedUploader", () => {
     expect(screen.getByText("upload_file_list_truncated")).toBeInTheDocument();
   });
 });
+
+it("delivers a native multi-selection through the uploader's existing change handler", async () => {
+  const pickOpenFiles = vi.fn().mockResolvedValue({ files: ["a.png", "b.png"].map(name =>
+    ({ name, bytes: new Uint8Array([1, 2]), type: "image/png", lastModified: 100 })) });
+  vi.stubGlobal("electronAPI", { pickOpenFiles });
+  // jsdom has no DataTransfer constructor or writable FileList.
+  vi.stubGlobal("DataTransfer", class {
+    files: File[] = [];
+    items = { add: (file: File) => this.files.push(file) };
+  });
+  try {
+    const onFilesSelect = vi.fn();
+    const { container } = render(<UnifiedUploader {...defaultProps} onFilesSelect={onFilesSelect} />);
+    const input = container.querySelector("input")!;
+    Object.defineProperty(input, "files", { writable: true, value: [] });
+    fireEvent.click(screen.getByText("upload_unified_hint"));
+    await waitFor(() => expect(onFilesSelect).toHaveBeenCalledOnce());
+    expect(pickOpenFiles).toHaveBeenCalledExactlyOnceWith({
+      category: "import_image", accept: defaultProps.accept, multiple: true,
+    });
+    expect(onFilesSelect.mock.calls[0][0]).toEqual(["a.png", "b.png"].map(name =>
+      expect.objectContaining({ name, size: 2, type: "image/png", lastModified: 100 })));
+  } finally { vi.unstubAllGlobals(); }
+});

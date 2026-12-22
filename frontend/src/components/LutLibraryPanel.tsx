@@ -1,3 +1,4 @@
+import { nativeFileInput } from "../integrations/electron";
 import { LibraryIdentity, LibraryFields, LibraryCardIdentity, LibraryCardPalette } from "./ui/LibraryDetails";
 import ResourceDetailsPanel from "./ui/ResourceDetailsPanel";
 import { resourceColorMode } from "../utils/resourcePresentation";
@@ -227,7 +228,7 @@ export default function LutLibraryPanel() {
             onClick={() => { const keys = sortedGroups.map((group) => group.manufacturer); if (query.trim()) setSearchCollapsed(hasExpanded ? keys : []); else setExpanded(hasExpanded ? [] : keys); }} />
           <Button label={t("lut_library_upload_btn")} onClick={() => uploadInputRef.current?.click()} loading={isUploading} disabled={isRefreshing} />
           <Button label={t("lut_library_refresh_btn")} onClick={() => void handleRefresh()} loading={isRefreshing} disabled={isUploading} />
-          <input ref={uploadInputRef} type="file" accept=".npy,.json,.npz,.msgpack" className="hidden" onChange={(event) => void handleUpload(event)} />
+          <input ref={uploadInputRef} type="file" onClick={nativeFileInput("calibration_material")} accept=".npy,.json,.npz,.msgpack" className="hidden" onChange={(event) => void handleUpload(event)} />
         </div>
       </div>
       <div ref={scrollRef} data-testid="lut-library-scroll-content" onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 1)}

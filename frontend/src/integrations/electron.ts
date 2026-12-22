@@ -1,7 +1,19 @@
 import { useEffect } from "react";
 import { useSettingsStore } from "../stores/settingsStore";
 
+interface OpenFilesOptions {
+  category: "import_image" | "import_model" | "calibration_material" | "workshop";
+  accept: string;
+  multiple: boolean;
+  title?: string;
+}
+
 interface ElectronAPI {
+  pickOpenFiles?: (options: OpenFilesOptions) => Promise<
+    | { files: { name: string; type: string; lastModified: number; bytes: Uint8Array }[] }
+    | { error: string }
+    | null
+  >;
   platform?: string;
   alignTrafficLights?: (centerY: number, controlsHeight: number) => Promise<null>;
   setTitlebarTheme?: (theme: "light" | "dark", scrimmed?: boolean) => void;
@@ -180,4 +192,40 @@ export function useElectronGeneratedFileDirectorySync(): void {
       }
     });
   }, []);
+}
+
+export function pickElectronOpenFiles(options: OpenFilesOptions): Promise<File[] | null> | undefined {
+  const picker = (window as Window & { electronAPI?: ElectronAPI }).electronAPI?.pickOpenFiles;
+  return picker?.(options).then((result) => {
+    if (!result) return null;
+    if ("error" in result) throw new Error(result.error);
+    return result.files.map(({ name, bytes, type, lastModified }) =>
+      new File([bytes], name, { type, lastModified }));
+  });
+}
+
+// Handle clicks on the input itself so labels, keyboard and menu commands use the same picker.
+// Chromium's FileList keeps the existing change handlers and their validation intact.
+export function nativeFileInput(category: OpenFilesOptions["category"]) {
+  return async (event: React.MouseEvent<HTMLInputElement>) => {
+    const input = event.currentTarget;
+    const selection = pickElectronOpenFiles({ category, accept: input.accept, multiple: input.multiple });
+    if (!selection) return;
+    event.preventDefault();
+    event.stopPropagation();
+    try {
+      const files = await selection;
+      if (!files?.length || !input.isConnected) return;
+      const transfer = new DataTransfer();
+      for (const file of files) transfer.items.add(file);
+      input.files = transfer.files;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    } catch (error) {
+      const zh = useSettingsStore.getState().language === "zh";
+      const tooLarge = error instanceof Error && error.message === "too-large";
+      window.alert(tooLarge
+        ? (zh ? "所选文件总计超过 512 MiB，请分批导入。" : "Select up to 512 MiB at a time.")
+        : (zh ? "无法读取所选文件，请检查文件和访问权限。" : "Cannot read the selection. Check the files and access permissions."));
+    }
+  };
 }

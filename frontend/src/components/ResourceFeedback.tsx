@@ -1,3 +1,4 @@
+import { nativeFileInput } from "../integrations/electron";
 import { useEffect, useId, useRef, useState } from "react";
 import { isAxiosError } from "axios";
 import { ChatBubbleLeftRightIcon, PhotoIcon, XMarkIcon } from "@heroicons/react/24/outline";
@@ -420,6 +421,7 @@ export function FeedbackDialog({
                   <input
                     ref={imageInput}
                     type="file"
+                    onClick={nativeFileInput("import_image")}
                     accept="image/jpeg,image/png,image/webp"
                     multiple
                     className="hidden"

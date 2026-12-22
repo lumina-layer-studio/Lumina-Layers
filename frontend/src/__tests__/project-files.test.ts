@@ -63,3 +63,24 @@ it("uses an existing PNG cover without waiting for another image decoder", async
   expect(result).toMatchObject({ persisted: true, entry: { thumbnailDataUrl: expect.stringMatching(/^data:image\/png;base64,/) } });
   expect((await target.read()).thumbnail?.data).toEqual(bytes);
 });
+
+it("groups browser open and save pickers under the same project id", async () => {
+  const { pickProject, prepareProjectSave } = await import("../project/files");
+  const open = vi.fn().mockResolvedValue([]);
+  const save = vi.fn().mockRejectedValue(new DOMException("Cancelled", "AbortError"));
+  vi.stubGlobal("showOpenFilePicker", open);
+  vi.stubGlobal("showSaveFilePicker", save);
+  expect(await pickProject()).toBeNull();
+  expect(await prepareProjectSave(null, true, "Art")).toBeNull();
+  expect(open).toHaveBeenCalledWith(expect.objectContaining({ id: "lumina-project" }));
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ id: "lumina-project", suggestedName: "Art.lum" }));
+});
+
+it("retries without the project id only if the browser rejects the option", async () => {
+  const { pickProject } = await import("../project/files");
+  const open = vi.fn().mockRejectedValueOnce(new TypeError("Unsupported id")).mockResolvedValue([]);
+  vi.stubGlobal("showOpenFilePicker", open);
+  expect(await pickProject()).toBeNull();
+  expect(open).toHaveBeenCalledTimes(2);
+  expect(open.mock.calls[1][0]).not.toHaveProperty("id");
+});

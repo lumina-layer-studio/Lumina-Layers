@@ -1,3 +1,4 @@
+import { nativeFileInput } from "../../integrations/electron";
 /**
  * Model texture panel extracted from BasicSettings into its own widget.
  * 从基础设置拆分为独立 Widget 的模型贴图面板。
@@ -251,6 +252,7 @@ export default function ModelSurfacePanel() {
           <input
             ref={fileInputRef}
             type="file"
+            onClick={nativeFileInput("import_model")}
             accept=".stl,.obj"
             className="hidden"
             onChange={(e) => void handleUploadChange(e)}

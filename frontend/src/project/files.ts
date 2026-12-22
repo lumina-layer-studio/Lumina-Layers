@@ -89,12 +89,22 @@ export function nativeOpenedFile(value: NativeProjectOpen): OpenedProjectFile | 
     ...(typeof value.workId === "string" && value.workId.trim() ? { workId: value.workId.trim() } : {}),
   };
 }
+async function projectPicker<T>(picker: (options: unknown) => Promise<T>, options: object) {
+  try {
+    return await picker({ ...options, id: "lumina-project" });
+  } catch (error) {
+    if (error instanceof TypeError || (error instanceof DOMException && error.name === "NotSupportedError")) {
+      return picker(options);
+    }
+    throw error;
+  }
+}
 export async function pickProject(): Promise<OpenedProjectFile | null> {
   if (nativeProjects) return nativeOpenedFile(await nativeProjects.open(newProjectIdentity()));
   const picker = (window as unknown as { showOpenFilePicker?: (options: unknown) => Promise<ProjectFileHandle[]> }).showOpenFilePicker;
   if (picker) {
     try {
-      const [handle] = await picker({ multiple: false, types: [{ description: "Lumina project", accept: { "application/zip": [".lum"] } }] });
+      const [handle] = await projectPicker(picker, { multiple: false, types: [{ description: "Lumina project", accept: { "application/zip": [".lum"] } }] });
       if (!handle) return null;
       const file = await handle.getFile();
       let entry: ProjectFileEntry | undefined;
@@ -159,7 +169,7 @@ export async function prepareProjectSave(entry: ProjectFileEntry | null, saveAs:
   let handle = saveAs ? undefined : entry?.handle;
   const picker = (window as unknown as { showSaveFilePicker?: (options: unknown) => Promise<ProjectFileHandle> }).showSaveFilePicker;
   if (!handle && picker) {
-    try { handle = await picker({ suggestedName: `${name.replace(/[\\/:*?"<>|]/g, "-") || "Untitled"}.lum`, types: [{ description: "Lumina project", accept: { "application/zip": [".lum"] } }] }); }
+    try { handle = await projectPicker(picker, { suggestedName: `${name.replace(/[\\/:*?"<>|]/g, "-") || "Untitled"}.lum`, types: [{ description: "Lumina project", accept: { "application/zip": [".lum"] } }] }); }
     catch (error) { if (error instanceof DOMException && error.name === "AbortError") return null; throw error; }
   }
   if (handle && await handle.requestPermission({ mode: "readwrite" }) !== "granted") throw new Error("Write access to this project file was denied");

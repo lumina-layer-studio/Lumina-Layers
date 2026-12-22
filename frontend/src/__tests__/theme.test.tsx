@@ -6,6 +6,7 @@ import { ThemeToggle } from "../components/ThemeToggle";
 import { useDocumentThemeClass } from "../hooks/useDocumentThemeClass";
 import { useThemeConfig } from "../hooks/useThemeConfig";
 import { THEME_CONFIG } from "../components/themeConfig";
+import { MODEL_SURFACE_3D_TOKENS } from "../theme/uiTokens";
 import { useSettingsStore, DEFAULT_SETTINGS } from "../stores/settingsStore";
 
 // ========== Setup ==========
@@ -107,12 +108,14 @@ describe("useThemeConfig", () => {
     const { result } = renderHook(() => useThemeConfig());
 
     expect(result.current).toEqual(THEME_CONFIG.light);
+    expect(result.current.modelSurface).toBe(MODEL_SURFACE_3D_TOKENS.light);
 
     act(() => {
       useSettingsStore.getState().setTheme("dark");
     });
 
     expect(result.current).toEqual(THEME_CONFIG.dark);
+    expect(result.current.modelSurface).toBe(MODEL_SURFACE_3D_TOKENS.dark);
   });
 });
 

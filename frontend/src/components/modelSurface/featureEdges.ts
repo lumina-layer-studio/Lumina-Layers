@@ -1,6 +1,6 @@
 import * as THREE from "three";
 
-export const DEFAULT_FEATURE_EDGE_THRESHOLD_DEG = 22;
+export const DEFAULT_FEATURE_EDGE_THRESHOLD_DEG = 27;
 export const HIGH_POLY_TRIANGLE_THRESHOLD = 120_000;
 export const HIGH_POLY_FEATURE_EDGE_THRESHOLD_DEG = 32;
 export const MAX_FEATURE_EDGE_TRIANGLES = 350_000;
@@ -12,16 +12,6 @@ export function countGeometryTriangles(geometry: THREE.BufferGeometry): number {
   }
   const position = geometry.getAttribute("position");
   return position ? Math.floor(position.count / 3) : 0;
-}
-
-export function countObjectTriangles(root: THREE.Object3D): number {
-  let totalTriangles = 0;
-  root.traverse((child) => {
-    if (child instanceof THREE.Mesh && child.geometry instanceof THREE.BufferGeometry) {
-      totalTriangles += countGeometryTriangles(child.geometry);
-    }
-  });
-  return totalTriangles;
 }
 
 export function resolveFeatureEdgeThresholdDeg(
@@ -41,7 +31,9 @@ export function resolveFeatureEdgeThresholdDeg(
 }
 
 /**
- * Build adaptive CAD-style crease/feature edges for a triangle mesh geometry.
+ * Build adaptive crease/feature edges for a triangle mesh geometry.
+ * The default 27° threshold keeps 45° chamfers, 90° steps, and groove rims
+ * while skipping dense tessellation lines on cylindrical surfaces.
  * High-poly meshes automatically raise the crease threshold or skip extraction
  * to keep viewport interaction smooth and free of dense wireframe clutter.
  */
@@ -70,24 +62,15 @@ export function createModelFeatureEdgesGeometry(
 export function createObjectFeatureEdgesGroup(
   root: THREE.Object3D,
   material: THREE.LineBasicMaterial,
-  requestedThresholdDeg = DEFAULT_FEATURE_EDGE_THRESHOLD_DEG,
+  totalTriangles: number,
 ): THREE.Group | null {
-  root.updateMatrixWorld(true);
-  const inverseRootMatrix = new THREE.Matrix4().copy(root.matrixWorld).invert();
-  let totalTriangles = 0;
-  root.traverse((child) => {
-    if (child instanceof THREE.Mesh && child.geometry instanceof THREE.BufferGeometry) {
-      totalTriangles += countGeometryTriangles(child.geometry);
-    }
-  });
-  const effectiveThreshold = resolveFeatureEdgeThresholdDeg(
-    totalTriangles,
-    requestedThresholdDeg,
-  );
+  const effectiveThreshold = resolveFeatureEdgeThresholdDeg(totalTriangles);
   if (effectiveThreshold === null) {
     return null;
   }
 
+  root.updateMatrixWorld(true);
+  const inverseRootMatrix = new THREE.Matrix4().copy(root.matrixWorld).invert();
   const group = new THREE.Group();
   group.name = "model-surface-feature-edges-group";
   root.traverse((child) => {

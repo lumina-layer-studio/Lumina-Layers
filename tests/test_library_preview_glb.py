@@ -64,6 +64,43 @@ def test_flat_and_printable_hole():
     assert mesh.volume * 1e9 == pytest.approx(1190)
 
 
+def test_faceted_filters_degenerate_triangles_and_sample_logo_footprint():
+    degenerate = np.array([
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+    ])
+    part = glb._faceted(degenerate, "#FFFFFF")
+    assert len(part.faces) == 1
+    assert np.isfinite(part.normals).all()
+    with pytest.raises(ValueError, match="non-degenerate"):
+        glb._faceted(degenerate[:1], "#FFFFFF")
+
+    # Non-rectangular transparent footprint (curved circle with collinear vertex & real sample_logo.png)
+    curved = shapely.Point(15, 15).buffer(12, quad_segs=32)
+    art = Image.new("RGB", (128, 128), "#2266cc")
+    mesh, _, _ = _read(glb.build_flat_preview_glb(30, 30, 1.6, art, "#FFFFFF", curved))
+    assert mesh.volume > 0
+
+    logo_path = Path(__file__).resolve().parents[1] / "test_images" / "sample_logo.png"
+    if logo_path.exists():
+        import cv2
+        rgba = np.array(Image.open(logo_path).convert("RGBA"))
+        mask = (rgba[:, :, 3] > 0).astype(np.uint8)
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        h, w = mask.shape
+        scale = 60.0 / w
+        polys = []
+        for cnt in contours:
+            pts = cnt.reshape(-1, 2)
+            if len(pts) >= 3:
+                poly = shapely.Polygon([(float(x) * scale, float(h - y) * scale) for x, y in pts]).buffer(0)
+                if not poly.is_empty and poly.area > 1e-3:
+                    polys.append(poly)
+        footprint = shapely.unary_union(polys)
+        blob = glb.build_flat_preview_glb(60.0, h * scale, 1.6, Image.fromarray(rgba[:, :, :3]), "#FFFFFF", footprint)
+        assert len(blob) > 0 and blob[:4] == b"glTF"
+
+
 def test_tilted_original_faces_with_hole_and_incomplete_match():
     ring = shapely.box(0, 0, 20, 20) - shapely.box(6, 6, 14, 14)
     base = trimesh.creation.extrude_polygon(ring, 3)

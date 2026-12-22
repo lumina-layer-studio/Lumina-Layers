@@ -116,7 +116,13 @@ def _unit(vectors: np.ndarray) -> np.ndarray:
 def _faceted(triangles: np.ndarray, color: str) -> _Part:
     """Share vertices only across matching positions and hard-edge normals."""
     a, b, c = triangles.transpose(1, 0, 2)
-    normals = _unit(np.cross(b - a, c - a))
+    cross = np.cross(b - a, c - a)
+    norms = np.linalg.norm(cross, axis=1, keepdims=True)
+    keep = norms[:, 0] > 1e-12
+    if not np.any(keep):
+        raise ValueError("Library preview contains no non-degenerate triangles")
+    triangles = triangles[keep]
+    normals = cross[keep] / norms[keep]
     rows = np.column_stack((triangles.reshape(-1, 3), normals.repeat(3, axis=0))).astype("<f4")
     _, ids, inverse = np.unique(rows.view("V24").ravel(), return_index=True, return_inverse=True)
     return _Part(rows[ids, :3], rows[ids, 3:], inverse.reshape(-1, 3), color=color)

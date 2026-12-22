@@ -385,6 +385,23 @@ def _to_slicer_info(slicer: DetectedSlicer) -> SlicerInfo:
     )
 
 
+def install_library_preview(
+    registry: FileRegistry, store: LibraryStore, file_id: str | None, delivery: DeliveryRecordResult,
+) -> None:
+    """Best effort only, after committing the independently verified print artifact."""
+    if not file_id:
+        return
+    try:
+        entry = registry.get_entry(file_id)
+        if not entry or entry["content_sha256"] != delivery.sha256 or not entry.get("library_preview"):
+            return
+        path, key, digest = entry["library_preview"]
+        with registry.read_lease(path, expected_key=key, expected_sha256=digest) as preview:
+            store.install_preview(delivery, preview.fd, digest)
+    except Exception:
+        log.warning("Could not install library preview for %s", delivery.asset_id, exc_info=True)
+
+
 def _safe_update_dispatch_state(
     library_store: LibraryStore | None,
     delivery: DeliveryRecordResult | None,
@@ -543,6 +560,7 @@ def launch_slicer_endpoint(
                     source_fd=lease.fd if lease is not None else None,
                     expected_source_sha256=lease.content_sha256 if lease is not None else expected_sha256,
                 )
+                install_library_preview(registry, library_store, file_id, delivery)
                 delivery_payload = delivery.to_dict()
             except LibrarySourceReplacedError:
                 return JSONResponse(

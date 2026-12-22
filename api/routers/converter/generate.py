@@ -617,6 +617,7 @@ def _paths_refer_to_same_file(left: str | None, right: str | None) -> bool:
 def _discard_generated_model(result: dict, shared_preview: str | None = None) -> None:
     """Release only the output files produced by this worker invocation."""
     _remove_temp_path(result.get("threemf_path"))
+    _remove_temp_path(result.get("library_preview_path"))
     glb = result.get("glb_path")
     if glb and not _paths_refer_to_same_file(glb, shared_preview):
         _remove_temp_path(glb)
@@ -2663,6 +2664,7 @@ async def convert_generate(
 
     # 4. Result processing (I/O + FileRegistry, main thread)
     threemf_path: str | None = result.get("threemf_path")
+    library_preview = result.get("library_preview_path")
     glb_path: str | None = result.get("glb_path")
     status_msg: str = result.get("status_msg", "")
     glb_reuses_preview_path = _paths_refer_to_same_file(
@@ -2671,6 +2673,7 @@ async def convert_generate(
     )
 
     if not threemf_path or not os.path.exists(threemf_path):
+        _remove_temp_path(library_preview)
         if glb_path and not glb_reuses_preview_path:
             _remove_temp_path(glb_path)
             glb_path = None
@@ -2694,6 +2697,7 @@ async def convert_generate(
             allow_missing_session=True,
         )
     except HTTPException:
+        _remove_temp_path(library_preview)
         _remove_temp_path(threemf_path)
         if glb_path and not glb_reuses_preview_path:
             _remove_temp_path(glb_path)
@@ -2737,6 +2741,13 @@ async def convert_generate(
             )
             raise to_http_exception(exc, "export") from exc
 
+        if library_preview:
+            try:
+                registry.bind_library_preview(download_id, library_preview)
+                library_preview = None
+            except Exception:
+                log.warning("Could not bind library preview to download", exc_info=True)
+
         if glb_reuses_preview_path:
             latest_session_data = store.get(sid)
             latest_cache_value = (
@@ -2775,6 +2786,7 @@ async def convert_generate(
             preview_3d_url = f"/api/files/{generated_glb_id}"
         registration_complete = True
     finally:
+        _remove_temp_path(library_preview)
         if download_id is None:
             _remove_temp_path(threemf_path)
         elif not registration_complete:
@@ -3905,6 +3917,7 @@ async def _generate_large_format_raster(
         for future_index, (label, fut) in enumerate(zip(tile_labels, futures)):
             try:
                 result = await await_input_consumer(fut, discard=_discard_generated_model)
+                _remove_temp_path(result.get("library_preview_path"))
                 glb_path = result.get("glb_path")
                 if glb_path and os.path.exists(glb_path):
                     cleanup_paths.add(glb_path)

@@ -1446,6 +1446,8 @@ def worker_generate_model(
         "glb_path": glb_path,
         "status_msg": status_msg,
     }
+    if preview := managed_download.get("library_preview_path"):
+        result["library_preview_path"] = preview
     if threemf_path and "filename" in managed_download:
         stem = os.path.splitext(managed_download["filename"])[0]
         result["download_filename"] = stem + os.path.splitext(threemf_path)[1]
@@ -1556,7 +1558,9 @@ def worker_generate_model_surface_overlay(
         },
     )
     try:
+        preview_output = {}
         overlay = build_surface_overlay_scene(
+            preview_output=preview_output,
             model_path=model_path,
             artwork_image_path=image_path,
             lut_path=lut_path,
@@ -1633,11 +1637,15 @@ def worker_generate_model_surface_overlay(
             "slot_count": len(overlay.slot_names),
         },
     )
-    return {
+    from core.pipeline.library_preview import save_preview
+
+    result = {
         "threemf_path": out_path,
         "glb_path": None,
         "status_msg": "Surface overlay model generated",
     }
+    save_preview(result, preview_output.get("glb"))
+    return result
 
 
 def _resolve_model_surface_cover_source(

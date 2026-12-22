@@ -9,6 +9,7 @@ import errno
 import hashlib
 import io
 import json
+import logging
 import math
 import os
 import re
@@ -79,6 +80,7 @@ _PROTECTED_SUMMARY_KEYS = frozenset(
         "projectId",
         "revisionId",
         "hasEmbeddedProject",
+        "preview3d",
         "thumbnailSource",
         "thumbnailStatus",
         "dimensionsMm",
@@ -1725,6 +1727,78 @@ class LibraryStore:
                     merged[key] = value
         merged.update(extracted.to_summary_dict())
         return merged
+
+    def install_preview(self, delivery: DeliveryRecordResult, fd: int, digest: str) -> None:
+        """Publish after delivery commit. The object digest, never a request path, names the GLB."""
+        from core.library.preview_glb import MAX_BYTES
+
+        output = validate_sha256(delivery.sha256)
+        size = os.fstat(fd).st_size
+        if delivery.format not in {"3mf", "stl"} or not 28 <= size <= MAX_BYTES:
+            raise ValueError("Invalid library preview source")
+        os.lseek(fd, 0, os.SEEK_SET)
+        if os.read(fd, 12) != b"glTF\x02\0\0\0" + size.to_bytes(4, "little"):
+            raise ValueError("Invalid library preview source")
+        directory = self.root / "previews" / "v1"
+        name = f"{output}.glb"
+        info = {"v": 1, "sha256": digest, "bytes": size}
+
+        def publish(conn: sqlite3.Connection) -> dict:
+            identity = self._verify_dir(directory, create=True)
+
+            def verify(filename: str) -> tuple[str | None, int]:
+                return _hash_verified_file(directory / filename, root=self.root,
+                                           parent_identity=identity, max_bytes=MAX_BYTES)[:2]
+
+            # A repeat export may have a newer renderer. Keep a verified historical association.
+            prior = conn.execute(
+                """SELECT json_extract(a.summary_json, '$.preview3d')
+                   FROM location l JOIN asset a ON a.id=l.asset_id
+                   WHERE l.sha256=? AND json_extract(a.summary_json, '$.preview3d.v')=1 LIMIT 1""",
+                (output,),
+            ).fetchone()
+            expected = json.loads(prior[0]) if prior else info
+            try:
+                existing = verify(name)
+            except FileNotFoundError:
+                existing = None
+            if existing != (expected["sha256"], expected["bytes"]):
+                if expected != info:
+                    raise ValueError("Cannot replace a historical preview with different bytes")
+                tmp = f".{uuid.uuid4().hex}.tmp"
+                try:
+                    _stream_copy_fd_and_hash(fd, directory, tmp, root=self.root, dest_identity=identity)
+                    if verify(tmp) != (digest, size):
+                        raise ValueError("Library preview copy did not verify")
+                    safe_replace_in_dirs(directory, tmp, directory, name, root=self.root,
+                                         src_identity=identity, dst_identity=identity)
+                finally:
+                    safe_unlink_in_dir(directory, tmp, root=self.root, expected_identity=identity, missing_ok=True)
+            conn.execute(
+                """UPDATE asset SET summary_json=json_set(summary_json, '$.preview3d', json(?))
+                   WHERE id=?""", (json.dumps(expected), delivery.asset_id),
+            )
+            return expected
+
+        delivery.summary["preview3d"] = self._run_write_tx(publish, timeout_s=0.25)
+
+    def _clean_orphan_previews(self) -> None:
+        """Launcher owns permanent deletion. Trashed outputs still have references."""
+        directory = self.root / "previews" / "v1"
+        if not directory.exists():
+            return
+        identity = self._verify_dir(directory)
+        names = safe_listdir_names(directory, root=self.root, expected_identity=identity)
+
+        def clean(conn: sqlite3.Connection) -> None:
+            referenced = {row[0] for row in conn.execute(
+                "SELECT sha256 FROM edge WHERE role='output' UNION SELECT sha256 FROM location"
+            )}
+            for name in names:
+                if re.fullmatch(r"[0-9a-f]{64}\.glb", name) and name[:-4] not in referenced:
+                    safe_unlink_in_dir(directory, name, root=self.root, expected_identity=identity, missing_ok=True)
+
+        self._run_write_tx(clean)
 
     def _save_thumbnail_if_any(
         self,
@@ -5144,6 +5218,11 @@ class LibraryStore:
 
         if not include_housekeeping:
             return stats
+
+        try:
+            self._clean_orphan_previews()
+        except Exception:
+            logging.getLogger(__name__).warning("Library preview cleanup failed", exc_info=True)
 
         # 2) Clean ONLY provably unowned orphaned .tmp files in staging/ and pending/
         # Re-verify directory identities before housekeeping

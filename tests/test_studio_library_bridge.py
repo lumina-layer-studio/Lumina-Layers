@@ -489,3 +489,145 @@ def test_standalone_disabled_mode_and_desktop_token_guard(
     # Paginated works list
     works = enabled_client.get("/api/library/works?limit=10").json()
     assert len(works["items"]) == 2
+
+
+def test_private_library_preview_follows_download_ttl_and_read_lease(tmp_path: Path) -> None:
+    registry = FileRegistry()
+    model = _make_sample_3mf(tmp_path / "print.3mf")
+    preview = tmp_path / "private.glb"
+    preview.write_bytes(b"private")
+    key = registry.register_path("owner", str(model), ttl_seconds=0)
+    registry.bind_library_preview(key, str(preview))
+    assert list(registry.get_session_entries("owner")) == [key]
+    assert registry.referenced_paths({str(preview)}) == {str(preview)}
+    with registry.read_lease(str(preview)):
+        assert registry.cleanup_expired() == 1
+        assert preview.exists() and not model.exists()
+    assert not preview.exists()
+
+
+@pytest.mark.parametrize("failure", [None, "replaced", "publish", "missing"])
+def test_library_preview_delivery_and_last_reference(tmp_path: Path, monkeypatch, failure) -> None:
+    from core.library.preview_glb import build_flat_preview_glb
+
+    out = tmp_path / "output"
+    out.mkdir()
+    monkeypatch.setattr("api.routers.slicer.OUTPUT_DIR", str(out))
+    monkeypatch.setattr("api.routers.slicer.TEMP_DIR", str(out))
+    slicer = DetectedSlicer(id="bambu_studio", display_name="Bambu Studio", exe_path="fake", source="auto")
+    monkeypatch.setattr("api.routers.slicer.detect_installed_slicers", lambda: [slicer])
+    monkeypatch.setattr("api.routers.slicer.launch_slicer", lambda *args, **kwargs: (True, "ok"))
+    root = tmp_path / "library"
+    store = LibraryStore(root, cache_root=tmp_path / "cache", forbidden_roots=(out,))
+    registry = FileRegistry()
+    client = _build_test_app(registry, store)
+    model = _make_sample_3mf(out / "object.3mf")
+    original = model.read_bytes()
+    key = registry.register_path("owner", str(model))
+    preview = out / "private.glb"
+    blob = build_flat_preview_glb(10, 10, 2, _make_png_bytes((50, 60, 70)), "#FFFFFF")
+    preview.write_bytes(blob)
+    if failure != "missing":
+        registry.bind_library_preview(key, str(preview))
+    if failure == "replaced":
+        preview.write_bytes(b"substituted")
+    if failure == "publish":
+        (root / "previews").write_bytes(b"blocked")
+    sha = hashlib.sha256(original).hexdigest()
+    sidecar = root / "previews" / "v1" / f"{sha}.glb"
+    payload = {"download_url": f"/api/files/{key}", "summary": {"preview3d": {"v": 9, "path": str(preview)}}}
+    assets = []
+    for route in ("library/deliveries/archive", "slicer/launch"):
+        if route == "slicer/launch":
+            payload["slicer_id"] = slicer.id
+        response = client.post("/api/" + route, json=payload)
+        assert response.status_code == 200, response.text
+        delivery = response.json().get("delivery") or response.json()["library_delivery"]
+        assert delivery["sha256"] == sha
+        assert (root / delivery["managed_relpath"]).read_bytes() == original
+        assets.append(delivery["asset_id"])
+        persisted = store.get_delivery(delivery["op_id"])
+        if failure:
+            assert "preview3d" not in persisted.summary and not sidecar.exists()
+        else:
+            expected = {"v": 1, "bytes": len(blob), "sha256": hashlib.sha256(blob).hexdigest()}
+            assert delivery["summary"]["preview3d"] == persisted.summary["preview3d"] == expected
+            assert sidecar.read_bytes() == blob
+            if len(assets) == 1:
+                identity = sidecar.stat().st_ino
+            else:
+                assert sidecar.stat().st_ino == identity
+
+    registry.cleanup_file(key)
+    if failure:
+        return
+    # Simulate the launcher's trash and permanent asset deletion over the shared database.
+    with sqlite3.connect(store.db_path) as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("UPDATE asset SET state='trashed'")
+        db.execute("DELETE FROM asset WHERE id=?", (assets[0],))
+        db.commit()
+        store.reconcile_pending()
+        assert sidecar.read_bytes() == blob
+        db.execute("DELETE FROM asset WHERE id=?", (assets[1],))
+        db.commit()
+        store.reconcile_pending()
+        assert not sidecar.exists()
+
+
+def test_generate_archives_by_digest_after_project_embedding(tmp_path: Path, monkeypatch) -> None:
+    from api.dependencies import get_session_store, get_worker_pool
+    from api.routers.converter import generate
+    from api.session_store import SessionStore
+    from core.pipeline import library_preview, s09_export_3mf
+
+    out = tmp_path / "output"
+    out.mkdir()
+    monkeypatch.setattr("api.routers.slicer.OUTPUT_DIR", str(out))
+    monkeypatch.setattr(library_preview, "TEMP_DIR", str(out))
+    monkeypatch.setattr(s09_export_3mf, "MODELS_DIR", str(out))
+    monkeypatch.setattr(generate, "require_material_selection", lambda *args: None)
+    registry = FileRegistry()
+    library = LibraryStore(tmp_path / "library", cache_root=tmp_path / "cache", forbidden_roots=(out,))
+    client = _build_test_app(registry, library)
+    sessions = SessionStore(ttl=1800)
+    sid = sessions.create()
+    image = tmp_path / "art.png"
+    image.write_bytes(_make_png_bytes((255, 0, 0), (20, 12)))
+    lut = Path(__file__).parent / "fixtures/lut_regression/快造&4色PLA&RYBW.npy"
+    sessions.put(sid, "image_path", str(image))
+    sessions.put(sid, "lut_path", str(lut))
+    sessions.put(sid, "preview_cache", {"target_w": 200, "target_h": 120, "target_width_mm": 20.})
+    revision = registry.register_bytes("rev", b"frozen", "file.lum", is_public=False, purpose="project_revision")
+    generated = {}
+
+    async def run_worker(fn, *args):
+        result = fn(*args)
+        generated.update(result)
+        generated["original"] = Path(result["threemf_path"]).read_bytes()
+        return result, {}
+
+    client.app.include_router(generate.router, prefix="/api/convert")
+    client.app.dependency_overrides[get_session_store] = lambda: sessions
+    client.app.dependency_overrides[get_worker_pool] = lambda: SimpleNamespace(submit_timed=run_worker)
+    response = client.post("/api/convert/generate", json={
+        "session_id": sid, "params": {"target_width_mm": 20., "lut_name": "test",
+            "modeling_mode": "high-fidelity", "color_mode": "4-Color (RYBW)", "project_revision_file_id": revision},
+    })
+    assert response.status_code == 200, response.text
+    url = response.json()["download_url"]
+    assert response.json()["preview_3d_url"] is None
+    assert "library_preview_path" not in response.text
+    final = Path(generated["threemf_path"]).read_bytes()
+    assert final != generated["original"]
+    with zipfile.ZipFile(io.BytesIO(final)) as archive:
+        assert archive.read("Metadata/Lumina/project.lum") == b"frozen"
+    saved = client.post("/api/library/deliveries/archive", json={"download_url": url})
+    assert saved.status_code == 200, saved.text
+    digest = hashlib.sha256(final).hexdigest()
+    sidecar = library.root / "previews" / "v1" / f"{digest}.glb"
+    assert sidecar.read_bytes() == Path(generated["library_preview_path"]).read_bytes()
+    assert saved.json()["delivery"]["sha256"] == digest
+    registry.clear_all()
+    sessions.clear_all()
+    assert not Path(generated["library_preview_path"]).exists() and sidecar.exists()

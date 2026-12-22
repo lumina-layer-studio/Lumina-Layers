@@ -59,6 +59,7 @@ def build_surface_overlay_scene(
     footprint: SurfaceFootprint,
     pocket_depth_mm: float,
     model_transform: dict | None = None,
+    preview_output: dict | None = None,
 ) -> OverlaySceneResult:
     """Build a model-surface overlay scene by reusing the image converter.
 
@@ -100,6 +101,12 @@ def build_surface_overlay_scene(
             style.material_name: style.rgba[:3]
             for style in styles if style.is_resolved
         }
+    if preview_output is not None:
+        from core.pipeline.library_preview import optional_preview, surface_preview
+
+        preview_output["glb"] = optional_preview(
+            lambda: surface_preview(ctx, loaded.mesh, footprint, base_color, model_transform)
+        )
     pattern_scene = _build_pattern_scene(
         ctx,
         _take_vector_scene_ownership=True,

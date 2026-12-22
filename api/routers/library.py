@@ -21,6 +21,7 @@ from api.local_origin_guard import require_local_app_origin
 from api.routers.slicer import (
     _safe_update_dispatch_state,
     extract_file_id_from_download_url,
+    install_library_preview,
     register_slicer_working_copy,
     resolve_available_slicers,
     resolve_output_artifact_source,
@@ -222,6 +223,7 @@ def archive_to_library(
                 source_fd=lease.fd if lease is not None else None,
                 expected_source_sha256=lease.content_sha256 if lease is not None else expected_sha256,
             )
+            install_library_preview(registry, store, file_id, delivery)
     except (FileIdentityMismatchError, LibrarySourceReplacedError):
         return JSONResponse(
             status_code=409,

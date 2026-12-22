@@ -2085,6 +2085,10 @@ def _run_vector_branch(ctx: dict) -> dict:
 
         style_vector_outline(scene, ctx, vec_preview_colors, list(vec_slot_list))
 
+        from core.pipeline.library_preview import capture_plate, save_preview
+
+        library_preview = capture_plate(ctx, scene, analysis, backing_slot_index)
+
         need_2d_preview = bool(ctx.get("need_2d_preview", True))
         skip_heavy_preview = (
             os.getenv("LUMINA_VECTOR_SKIP_2D_PREVIEW", "0") == "1"
@@ -2396,6 +2400,8 @@ def _run_vector_branch(ctx: dict) -> dict:
         if vector_parse_warnings:
             msg += " \u26a0 " + "; ".join(vector_parse_warnings)
         ctx["result_tuple"] = (out_path, glb_path, preview_img, msg, None)
+        if library_preview is not None:
+            save_preview(ctx["managed_download"], library_preview)
         log.info(
             "Vector branch completed",
             extra={

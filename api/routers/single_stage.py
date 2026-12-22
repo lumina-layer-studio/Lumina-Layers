@@ -1887,7 +1887,7 @@ async def extractor_import_gradient_card_materials(
 
 
 @router.get("/gradient-card-materials")
-async def extractor_list_gradient_card_materials(
+def extractor_list_gradient_card_materials(
     request: Request,
     include_file_urls: bool = Query(
         False,

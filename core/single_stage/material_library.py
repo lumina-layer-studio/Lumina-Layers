@@ -1130,7 +1130,10 @@ def list_saved_stage_a_material_archives(
     Returns:
         list[dict[str, Any]]: Material archive summaries sorted by recency. (按时间倒序的耗材档案摘要)
     """
-    from core.material_lut_synthesis import load_material_params
+    from core.material_lut_synthesis import (
+        load_material_params,
+        load_material_sync_index_snapshot,
+    )
 
     target_root = Path(materials_dir or material_files.MATERIALS_DIR)
     if not target_root.exists():
@@ -1141,7 +1144,11 @@ def list_saved_stage_a_material_archives(
 
     items: list[dict[str, Any]] = []
     snapshot = material_files._MaterialLibrarySnapshot()
-    sync_metadata_by_directory = material_sync._material_sync_metadata_by_directory(target_root)
+    sync_index_snapshot = load_material_sync_index_snapshot(target_root)
+    sync_metadata_by_directory = material_sync._material_sync_metadata_by_directory(
+        target_root,
+        index=sync_index_snapshot.index,
+    )
 
     restricted: set[Path] = set()
     directories = material_files.accessible_material_dirs(
@@ -1165,7 +1172,11 @@ def list_saved_stage_a_material_archives(
             )
             stage_path = material_dir / stage_name
             snapshot.path_states[stage_path] = material_files._material_library_path_state(stage_path)
-            load_material_params(directory_name, materials_dir=str(target_root))
+            load_material_params(
+                directory_name,
+                materials_dir=str(target_root),
+                sync_index_snapshot=sync_index_snapshot,
+            )
             item = _saved_material_library_item_from_archive(
                 target_root,
                 material_dir,

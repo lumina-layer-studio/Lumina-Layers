@@ -713,7 +713,7 @@ export function viewingFaceLock(state: ConverterState): "fixed_up" | "model_surf
 }
 
 export function effectiveCoatingEnabled(state: ConverterState): boolean {
-  return state.enable_coating && !state.modelSurfaceEnabled;
+  return state.enable_coating;
 }
 
 export function effectiveViewingFace(state: ConverterState): "up" | "down" | "double" {

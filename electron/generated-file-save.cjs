@@ -17,6 +17,19 @@ const downloadExtensions = new Set([
   ...Object.values(formats).map(format => format.extension),
 ]);
 
+function downloadCategory(filename, url) {
+  let pathname = '';
+  try { pathname = new URL(url).pathname; } catch { /* Filename alone is sufficient. */ }
+  if (/^\/api\/(lut|extractor|calibration|material-registry|gradient-card)(\/|$)/i.test(pathname) ||
+      /\.(npy|npz|msgpack|lut\.zip)$/i.test(filename) ||
+      /^(merged|temp_(5c_ext|8c(_full)?)_page|stage_a)(_.+)?\.json$/i.test(filename) ||
+      /^(lumina[_-])?(materials?|lut)([_-].*)?\.(zip|json)$/i.test(filename) ||
+      /^(lumina[_-])?(calibration|single[_-]?stage|gradient[_-]?card)([_-].*)?\.(zip|3mf|json)$/i.test(filename)) {
+    return 'calibration_material';
+  }
+  return 'export_output';
+}
+
 function chooseDownloadPath({
   filename, defaultDirectory, showSaveDialogSync, confirmOverwrite,
   pathApi = path, existsSync = fileExists,
@@ -57,7 +70,7 @@ function isUnsafeWorldWritableDirectory(dirSt) {
   return (dirSt.mode & 0o002) !== 0 && (dirSt.mode & 0o1000) === 0;
 }
 
-async function saveGeneratedFile({ event, window, trustedUrl, payload, showSaveDialog, defaultDirectory = '', fileSystem = fs, isForbiddenSaveTarget = null, onSaved = null }) {
+async function saveGeneratedFile({ event, window, trustedUrl, payload, showSaveDialog, dialogDirectories, defaultDirectory = '', fileSystem = fs, isForbiddenSaveTarget = null, onSaved = null }) {
   if (!isTrustedMainFrameSender(event, window, trustedUrl)) {
     return { status: 'error', code: 'denied' };
   }
@@ -83,7 +96,9 @@ async function saveGeneratedFile({ event, window, trustedUrl, payload, showSaveD
   let boundParentId = null;
   let tmpIdentity = null;
   try {
-    const choice = await showSaveDialog(window, { defaultPath: resolveDefaultSavePath(defaultDirectory, filename),
+    const category = purpose === 'project' || purpose === 'share-card' ? 'project' : 'export_output';
+    const directory = dialogDirectories?.resolveInitialDirectory(category, defaultDirectory) ?? defaultDirectory;
+    const choice = await showSaveDialog(window, { defaultPath: resolveDefaultSavePath(directory, filename),
       filters: [{ name: format.name, extensions: [format.extension] }] });
     if (choice.canceled || !choice.filePath) return { status: 'canceled' };
     if (!choice.filePath.toLowerCase().endsWith(`.${format.extension}`)) return { status: 'error', code: 'invalid' };
@@ -224,6 +239,7 @@ async function saveGeneratedFile({ event, window, trustedUrl, payload, showSaveD
         return { status: 'error', code: afterRenameCheck.code };
       }
     }
+    dialogDirectories?.rememberPath(category, choice.filePath);
     if (typeof onSaved === 'function') {
       try {
         await onSaved({
@@ -277,4 +293,4 @@ async function saveGeneratedFile({ event, window, trustedUrl, payload, showSaveD
     }
   }
 }
-module.exports = { chooseDownloadPath, MAX_GENERATED_FILE_BYTES, saveGeneratedFile };
+module.exports = { chooseDownloadPath, downloadCategory, MAX_GENERATED_FILE_BYTES, saveGeneratedFile };

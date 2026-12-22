@@ -1,3 +1,4 @@
+import { nativeFileInput } from "../integrations/electron";
 import CloseButton from "./ui/CloseButton";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -1454,6 +1455,7 @@ export function ColorcheckerConfirmDialogInner({
                   <input
                     ref={referenceInputRef}
                     type="file"
+                    onClick={nativeFileInput("calibration_material")}
                     accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                     className="hidden"
                     onChange={handleReferenceFileChange}

@@ -1,3 +1,4 @@
+import { nativeFileInput } from "../integrations/electron";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   ArrowPathIcon,
@@ -1580,6 +1581,7 @@ function ContributionFormDialog({
                         id={slotInputId}
                         name={`print_images_${slot.role}`}
                         type="file"
+                        onClick={nativeFileInput("import_image")}
                         accept="image/jpeg,image/png,image/webp"
                         multiple={slot.max > 1}
                         aria-describedby={`${slotHintId} ${printPhotoPrivacyId}`}

@@ -460,3 +460,35 @@ test('R18 Windows path normalization rejects forbidden target before any disk I/
   assert.deepEqual(result, { status: 'error', code: 'forbidden-target' });
   assert.equal(openCalled, false);
 });
+
+test('downloads distinguish calibration kits, LUTs and material archives from print outputs', () => {
+  const { downloadCategory } = require('../generated-file-save.cjs');
+  for (const name of ['Lumina_Calibration_Kit_8C.zip', 'single_stage_white.3mf', 'Lumina_SingleStage_Kit_1.zip',
+    'lumina_materials_3_123.zip', 'Calibration-123.json', 'test.npz', 'source.lut.zip', 'merged.json', 'temp_8c_full_page_2.json', 'lumina_lut.json']) {
+    assert.equal(downloadCategory(name), 'calibration_material', name);
+  }
+  for (const name of ['Lumina_Batch_123.zip', 'diagnostics.zip', 'material_Lumina_HiFi_4C_1.3mf', 'MaterialRecipeSwatch_2x.3mf', 'art_Lumina_ColorCard_4C_1.3mf']) {
+    assert.equal(downloadCategory(name), 'export_output', name);
+  }
+});
+
+test('generated saves remember the successful destination by purpose only', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lumina-purpose-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const dialogDirectories = require('../dialog-directory-store.cjs').createDialogDirectoryStore(root);
+  for (const purpose of ['share-card', 'screenshot']) {
+    const category = purpose === 'share-card' ? 'project' : 'export_output';
+    const dir = path.join(root, category);
+    await fs.mkdir(dir);
+    const payload = { purpose, filename: 'art.png', bytes: new Uint8Array([137,80,78,71,13,10,26,10]) };
+    const result = await saveGeneratedFile(setup({ payload, dialogDirectories, defaultDirectory: root,
+      showSaveDialog: async (_, options) => {
+        assert.equal(options.defaultPath, path.join(root, 'art.png'));
+        return { filePath: path.join(dir, 'art.png') };
+      } }));
+    assert.equal(result.status, 'saved');
+    assert.equal(dialogDirectories.resolveInitialDirectory(category), dir);
+  }
+  await saveGeneratedFile(setup({ dialogDirectories }));
+  assert.equal(dialogDirectories.resolveInitialDirectory('project'), path.join(root, 'project'));
+});

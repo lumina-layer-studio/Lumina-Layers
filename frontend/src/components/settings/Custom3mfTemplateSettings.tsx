@@ -1,3 +1,4 @@
+import { nativeFileInput } from "../../integrations/electron";
 import { useEffect, useId, useRef, useState } from "react";
 import {
   getCustom3mfTemplates,
@@ -138,6 +139,7 @@ export default function Custom3mfTemplateSettings() {
         ref={fileInput}
         aria-label={t("settings.template_file")}
         type="file"
+        onClick={nativeFileInput("calibration_material")}
         accept=".3mf"
         hidden
         disabled={busy}

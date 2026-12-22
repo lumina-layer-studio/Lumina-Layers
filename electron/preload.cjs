@@ -65,6 +65,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   openWiki: (url) => ipcRenderer.invoke("open-wiki", url),
   openGradientModel: (url) => ipcRenderer.invoke("open-gradient-model", url),
   openCommunityPage: (url) => ipcRenderer.invoke("open-community-page", url),
+  pickOpenFiles: (options) => ipcRenderer.invoke("pick-open-files", options),
   pickWorkshopImage: () =>
     ipcRenderer.invoke("pick-workshop-image"),
   serial: {

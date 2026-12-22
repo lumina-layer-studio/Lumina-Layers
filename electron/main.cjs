@@ -27,7 +27,8 @@ if (launcherStartup.enabled) {
 }
 const { createCommunityVault } = require('./community-vault.cjs');
 let communityVault = null;
-const { chooseDownloadPath, saveGeneratedFile } = require("./generated-file-save.cjs");
+const { createDialogDirectoryStore, pickOpenFiles } = require("./dialog-directory-store.cjs");
+const { chooseDownloadPath, downloadCategory, saveGeneratedFile } = require("./generated-file-save.cjs");
 const { createApplicationMenu } = require("./application-menu.cjs");
 const { createProjectsHost, projectOpenFromArgv } = require("./projects.cjs");
 const {
@@ -451,6 +452,7 @@ let win = null;
 let trafficLightButtonHeight = null;
 let interfaceScale = null;
 let applicationMenu = null;
+const dialogDirectories = createDialogDirectoryStore(app.getPath("userData"));
 const generatedFileDirectory = createGeneratedFileDirectoryState();
 let splashWin = null;
 let splashController = null;
@@ -477,6 +479,8 @@ const launcherBridge = createLauncherBridgeHost({
   fetchImpl: (...args) => electronNet.fetch(...args),
 });
 const projectsHost = createProjectsHost({
+  dialogDirectories,
+  getDefaultDirectory: generatedFileDirectory.get,
   app,
   ipcMain,
   dialog,
@@ -759,9 +763,10 @@ function createWindow() {
       event.preventDefault();
       return;
     }
+    const category = downloadCategory(item.getFilename(), item.getURL());
     const savePath = chooseDownloadPath({
       filename: item.getFilename(),
-      defaultDirectory: generatedFileDirectory.get(),
+      defaultDirectory: dialogDirectories.resolveInitialDirectory(category, generatedFileDirectory.get()),
       showSaveDialogSync: options => dialog.showSaveDialogSync(win, options),
       confirmOverwrite: target => dialog.showMessageBoxSync(win, {
         type: "warning",
@@ -784,6 +789,9 @@ function createWindow() {
         return;
       }
       item.setSavePath(savePath);
+      item.once("done", (_event, state) => {
+        if (state === "completed") dialogDirectories.rememberPath(category, item.getSavePath() || savePath);
+      });
       const downloadUrl = item.getURL();
       const suggestedFilename = item.getFilename();
       let isTrustedAppDownload = false;
@@ -1089,6 +1097,7 @@ ipcMain.handle("save-generated-file", (event, payload) => saveGeneratedFile({
   trustedUrl: trustedMainFrameUrl,
   payload,
   showSaveDialog: (owner, options) => dialog.showSaveDialog(owner, options),
+  dialogDirectories,
   defaultDirectory: generatedFileDirectory.get(),
   isForbiddenSaveTarget: (target) => launcherBridge.isForbiddenSaveTarget(target),
   onSaved: ({ filePath, purpose, format, expectedSha256 }) => launcherBridge.indexExternalSave({
@@ -1106,6 +1115,7 @@ ipcMain.handle("set-generated-file-directory", (event, directory) =>
     window: win,
     trustedUrl: trustedMainFrameUrl,
     state: generatedFileDirectory,
+    dialogDirectories,
     directory,
   }));
 
@@ -1115,6 +1125,7 @@ ipcMain.handle("pick-generated-file-directory", (event) =>
     window: win,
     trustedUrl: trustedMainFrameUrl,
     state: generatedFileDirectory,
+    dialogDirectories,
     showOpenDialog: (owner, options) => dialog.showOpenDialog(owner, options),
   }));
 
@@ -1164,6 +1175,11 @@ ipcMain.handle("get-workshop-runtime-mode", () => ({
   safeMode: workshopSafeMode,
 }));
 
+ipcMain.handle("pick-open-files", (event, options) => pickOpenFiles({
+  event, options, window: win, trustedUrl: trustedMainFrameUrl, store: dialogDirectories,
+  showOpenDialog: (owner, config) => dialog.showOpenDialog(owner, config),
+}));
+
 ipcMain.handle("pick-workshop-image", async (event) => {
   const senderUrl = event.senderFrame?.url ?? null;
   if (!isAllowedWorkshopIpcSender(senderUrl)) {
@@ -1171,6 +1187,7 @@ ipcMain.handle("pick-workshop-image", async (event) => {
   }
   const options = {
     title: "Select a Workshop image",
+    defaultPath: dialogDirectories.resolveInitialDirectory("import_image"),
     properties: ["openFile"],
     filters: [
       {
@@ -1186,6 +1203,7 @@ ipcMain.handle("pick-workshop-image", async (event) => {
   if (result.canceled || result.filePaths.length !== 1) {
     return null;
   }
+  dialogDirectories.rememberPath("import_image", result.filePaths[0]);
   return loadWorkshopImageFile(result.filePaths[0]);
 });
 

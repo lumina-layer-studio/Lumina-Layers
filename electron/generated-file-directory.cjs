@@ -53,7 +53,7 @@ function createGeneratedFileDirectoryState() {
   };
 }
 
-async function pickGeneratedFileDirectory({ event, window, trustedUrl, state, showOpenDialog }) {
+async function pickGeneratedFileDirectory({ event, window, trustedUrl, state, dialogDirectories, showOpenDialog }) {
   if (!isTrustedMainFrameSender(event, window, trustedUrl)) {
     return { status: 'error', code: 'denied' };
   }
@@ -65,16 +65,18 @@ async function pickGeneratedFileDirectory({ event, window, trustedUrl, state, sh
     const selected = choice?.filePaths?.[0];
     if (choice?.canceled || !selected) return { status: 'canceled' };
     const directory = normalizeGeneratedFileDirectory(selected);
+    if (directory) dialogDirectories?.rememberPath('export_output', directory);
     return directory ? { status: 'selected', directory } : { status: 'error', code: 'invalid' };
   } catch (_) {
     return { status: 'error', code: 'dialog-failed' };
   }
 }
 
-function setGeneratedFileDirectory({ event, window, trustedUrl, state, directory }) {
+function setGeneratedFileDirectory({ event, window, trustedUrl, state, dialogDirectories, directory }) {
   if (!isTrustedMainFrameSender(event, window, trustedUrl)) {
     return { status: 'error', code: 'denied' };
   }
+  if (state.get() && directory === '') dialogDirectories?.clearExportDirectory();
   return { status: 'ok', directory: state.set(directory) };
 }
 

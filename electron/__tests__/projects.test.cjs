@@ -18,7 +18,8 @@ async function setup(t, managed = false) {
   const window = { isDestroyed: () => false, webContents: Object.assign(new EventEmitter(), { mainFrame, send: (...args) => sent.push(args) }) };
   const event = { sender: window.webContents, senderFrame: mainFrame };
   const dialog = { showSaveDialog: async () => ({ canceled: true }), showOpenDialog: async () => ({ canceled: true }) };
-  const host = createProjectsHost({ app, ipcMain: { handle: (name, handler) => handlers.set(name, handler) }, dialog, shell: { showItemInFolder() {} }, getWindow: () => window, getTrustedUrl: () => mainFrame.url, env: managed ? { LUMINA_MANAGED_USER_DATA: path.join(root, 'shared'), LUMINA_MANAGED_RUNTIME_KEY: 'test-runtime' } : {} });
+  const dialogDirectories = require('../dialog-directory-store.cjs').createDialogDirectoryStore(root);
+  const host = createProjectsHost({ app, dialogDirectories, ipcMain: { handle: (name, handler) => handlers.set(name, handler) }, dialog, shell: { showItemInFolder() {} }, getWindow: () => window, getTrustedUrl: () => mainFrame.url, env: managed ? { LUMINA_MANAGED_USER_DATA: path.join(root, 'shared'), LUMINA_MANAGED_RUNTIME_KEY: 'test-runtime' } : {} });
   return { root, host, handlers, sent, event, dialog, call: (name, ...args) => handlers.get(name)(event, ...args) };
 }
 
@@ -199,4 +200,22 @@ test('opening establishes the save baseline from the opened bytes', async t => {
   assert.deepEqual(new Uint8Array(await fs.readFile(target)), changed);
   await fs.unlink(target);
   await assert.rejects(s.call('projects-save', { bytes, fileEntryId: entry.fileEntryId }), /missing or unreadable/);
+});
+
+test('Save As, bundle export and open share the last chosen project directory', async t => {
+  const s = await setup(t);
+  const dir = path.join(s.root, 'art');
+  await fs.mkdir(dir);
+  s.dialog.showSaveDialog = async () => ({ filePath: path.join(dir, 'a.lum') });
+  await s.call('projects-save', { bytes, metadata: { name: 'A' } });
+  s.dialog.showSaveDialog = async (_, options) => {
+    assert.equal(options.defaultPath, path.join(dir, 'art.lumina.zip'));
+    return { filePath: path.join(s.root, 'art.lumina.zip') };
+  };
+  await s.call('projects-save', { bytes, bundle: true, suggestedName: 'art.lumina.zip' });
+  s.dialog.showOpenDialog = async (_, options) => {
+    assert.equal(options.defaultPath, s.root);
+    return { canceled: true };
+  };
+  assert.equal((await s.call('projects-open')).state, 'cancelled');
 });

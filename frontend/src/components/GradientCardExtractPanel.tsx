@@ -1,3 +1,4 @@
+import { nativeFileInput } from "../integrations/electron";
 import CloseButton from "./ui/CloseButton";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
@@ -932,6 +933,7 @@ export default function GradientCardExtractPanel() {
       <input
         ref={datasetInputRef}
         type="file"
+        onClick={nativeFileInput("calibration_material")}
         accept=".zip,application/zip"
         className="hidden"
         onChange={(event) => {
@@ -943,6 +945,7 @@ export default function GradientCardExtractPanel() {
       <input
         ref={whiteImageInputRef}
         type="file"
+        onClick={nativeFileInput("import_image")}
         accept={ACCEPT_EXTRACTOR_FORMATS}
         className="hidden"
         disabled={isExtracting}
@@ -955,6 +958,7 @@ export default function GradientCardExtractPanel() {
       <input
         ref={blackImageInputRef}
         type="file"
+        onClick={nativeFileInput("import_image")}
         accept={ACCEPT_EXTRACTOR_FORMATS}
         className="hidden"
         disabled={isExtracting}

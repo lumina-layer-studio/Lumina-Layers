@@ -1,3 +1,4 @@
+import { nativeFileInput } from "../integrations/electron";
 import { IssueFeedback } from "./IssueFeedback";
 import CloseButton from "./ui/CloseButton";
 import DisclosureSummary from "./ui/DisclosureSummary";
@@ -987,6 +988,7 @@ export function BugReportModal({
                 <input
                   id="bug-report-screenshot"
                   type="file"
+                  onClick={nativeFileInput("import_image")}
                   accept="image/png,image/jpeg,image/webp,image/gif"
                   onChange={handleScreenshotChange}
                   className={workstationInputClass}

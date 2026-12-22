@@ -1,3 +1,4 @@
+import { nativeFileInput } from "../integrations/electron";
 import MeasurementAction from "./materialWorkbench/MeasurementAction";
 import BackingVersions from "./materialWorkbench/BackingVersions";
 import { LibraryIdentity, LibraryFields, LibraryCardIdentity } from "./ui/LibraryDetails";
@@ -566,6 +567,7 @@ export default function MaterialLibraryPanel() {
       <input
         ref={importInputRef}
         type="file"
+        onClick={nativeFileInput("calibration_material")}
         accept=".zip,application/zip"
         multiple
         className="hidden"

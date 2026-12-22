@@ -93,6 +93,7 @@ jobs:
               assert hashlib.file_digest(source, "sha256").hexdigest() == published["digests"]["sha256"]
           print(f"Verified published wheel: {wheel.name}")
           PY
+          python -m pip install "numpy>=2,<3"
           python .ci-lumina-kernels-010/tools/verify_wheel.py wheelhouse/*.whl --contents-only
       - name: Install and exercise the published runtime
         shell: bash

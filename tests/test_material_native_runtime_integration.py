@@ -150,6 +150,7 @@ def test_material_search_can_export_with_a_separate_numba_openmp_runtime(
     tmp_path: Path, clean_openmp_environment: dict[str, str],
 ) -> None:
     """Model a source environment whose Numba and 3MF wheels own separate libomp copies."""
+    pytest.importorskip("numba")
     numba_dist = distribution("numba")
     writer_dist = distribution("neroued-3mf")
     omp_module = next(
@@ -203,7 +204,7 @@ def test_material_search_can_export_with_a_separate_numba_openmp_runtime(
         recipes = np.array([[0] * 10, [1] * 10], dtype=np.int32)
         catalog = build_dynamic_candidate_catalog(colors, recipes, np.array([5, 10], dtype=np.int16), 10)
         result = search_dynamic_catalog_exact(colors, catalog, 5, 10)
-        assert result.engine == 'numba'
+        assert result.engine in ('native', 'numba')
         np.testing.assert_array_equal(result.cumulative_best_candidate_indices[:, -1], [0, 1])
 
         _write_large_native_3mf(Path(sys.argv[2]))

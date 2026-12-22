@@ -31,8 +31,8 @@ from core.material_dynamic_solver import (
 )
 
 
-DYNAMIC_MATCH_ALGORITHM_VERSION = "dynamic-exact-ciede2000-v1"
-_SCHEMA_VERSION = 1
+DYNAMIC_MATCH_ALGORITHM_VERSION = "dynamic-exact-ciede2000-v2"
+_SCHEMA_VERSION = 2
 _MAX_TARGET_ROWS = 65_536
 _MAX_CACHE_BYTES = 128 * 1024 * 1024
 _LOCK_SLOT_COUNT = 32
@@ -199,9 +199,7 @@ def _load_artifact(
             if (
                 metadata["schema_version"] != _SCHEMA_VERSION
                 or _json_bytes(metadata["signature"]) != _json_bytes(asdict(signature))
-                or metadata["engine"] != (
-                    "numba" if signature.search_engine_policy == "numba-then-numpy" else "numpy"
-                )
+                or metadata["engine"] != signature.search_engine_policy.removesuffix("-then-numpy")
             ):
                 return None
             if (
@@ -332,9 +330,9 @@ def load_or_search_dynamic_matches(
             new_targets = unique_targets[missing]
             fresh = searcher(new_targets)
             _validate_search(fresh, new_targets, catalog, signature)
-            if search_engine_policy == "numba-then-numpy" and fresh.engine != "numba":
+            if fresh.engine != search_engine_policy.removesuffix("-then-numpy"):
                 # A transient fallback must not become persistent NumPy rows
-                # under a Numba signature. If there were hits, solve this whole
+                # under a compiled signature. If there were hits, solve this whole
                 # request again so one returned batch never mixes engines.
                 if np.all(missing):
                     return _take_search(fresh, inverse)

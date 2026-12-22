@@ -52,7 +52,7 @@ def test_backend_comparison_marks_unavailable_numba(
         actual_layer_counts=np.asarray([5, 5], dtype=np.int16),
         max_layer_count=5,
     )
-    monkeypatch.setattr(dynamic_solver, "_NUMBA_AVAILABLE", False)
+    monkeypatch.setattr(dynamic_solver.kernels, "ENGINE", "numpy")
 
     comparison = profile._compare_search_backends(
         np.asarray([[10, 20, 30]], dtype=np.uint8),
@@ -89,7 +89,7 @@ def test_backend_comparison_reports_selection_identity_separately(
     )
     numba_result = replace(numpy_result, engine="numba")
 
-    monkeypatch.setattr(dynamic_solver, "_NUMBA_AVAILABLE", True)
+    monkeypatch.setattr(dynamic_solver.kernels, "ENGINE", "numba")
     monkeypatch.setattr(
         dynamic_solver,
         "search_dynamic_catalog_exact",

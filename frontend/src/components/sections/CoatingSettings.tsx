@@ -25,15 +25,12 @@ export default function CoatingSettings() {
       <Checkbox
         label={t("coating_enable")}
         checked={coatingEnabled}
-        disabled={modelSurfaceEnabled}
         onChange={setEnableCoating}
         tooltip={t("coating_enable_hint")}
         wikiPath={WIKI_DOCS.transparentCoating}
       />
-      {modelSurfaceEnabled && (
-        <p className="-mt-3 text-xs leading-5 text-slate-500 dark:text-slate-400">
-          {t("coating_disabled_model_surface")}
-        </p>
+      {coatingEnabled && modelSurfaceEnabled && (
+        <p className="text-sm text-[var(--text-secondary)]">{t("coating_model_surface_embed_hint")}</p>
       )}
       {coatingEnabled && faceUp && <p className="text-sm text-[var(--text-secondary)]">{t("coating_face_up_hint")}</p>}
       {coatingEnabled && (

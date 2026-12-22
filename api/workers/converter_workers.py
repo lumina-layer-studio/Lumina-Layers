@@ -1526,7 +1526,6 @@ def worker_generate_model_surface_overlay(
     converter_params["structure_mode"] = "Single-sided"
     converter_params["enable_relief"] = False
     converter_params["enable_cloisonne"] = False
-    converter_params["enable_coating"] = False
     if int(converter_params.get("backing_infill_density_percent", 100)) < 100:
         raise ValueError(
             "Sparse backing infill is not supported for model surface generation."
@@ -1605,6 +1604,10 @@ def worker_generate_model_surface_overlay(
             enable_wipe_tower_auto_placement=bool(
                 converter_params.get("enable_wipe_tower_auto_placement", True)
             ),
+            coating_height_mm=plan.coating_height_mm,
+            face_orientation="down",
+            base_height_mm=plan.base_height_mm,
+            color_height_mm=plan.color_height_mm,
         )
         export_ready = True
     except (CoreError, MemoryError, ValueError, TypeError, KeyError, OSError, RuntimeError) as exc:

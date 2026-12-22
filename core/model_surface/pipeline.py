@@ -7,11 +7,14 @@ import trimesh
 
 from config import PrinterConfig
 from core.converter import build_image_model_context
+from core.export_materials import resolve_coating_material
 from core.layered_coordinate_domain import (
     LayeredCoordinateDomain,
     certify_layered_pattern_scene,
     read_layered_coordinate_domain,
 )
+from core.model_surface.footprint import polygon_components
+from core.print_layers import resolve_coating_height_mm
 from core.vector_layer_geometry import (
     resolve_vector_writer_grid_mm,
 )
@@ -101,6 +104,12 @@ def build_surface_overlay_scene(
         ctx,
         _take_vector_scene_ownership=True,
     )
+    if converter_params.get("enable_coating"):
+        pattern_scene = _add_surface_coating_pattern(
+            pattern_scene,
+            ctx,
+            converter_params,
+        )
     material_types = dict(ctx.get("material_types") or {})
     material_types["surface_base"] = "PLA Basic"
     # This context is private to the model-surface request. Pattern building
@@ -336,6 +345,85 @@ def _build_vector_pattern_scene(
         scene=pattern_scene,
         printable_footprint=printable_footprint,
     )
+
+
+def _add_surface_coating_pattern(
+    pattern: PreparedSurfacePattern,
+    ctx: dict,
+    converter_params: dict,
+) -> PreparedSurfacePattern:
+    """Place a flush coating film on the outward side of the local pattern.
+
+    在局部图案朝外一侧铺上齐平透明镀层，使嵌入后镀层贴热床。
+    """
+
+    coating_height_mm = resolve_coating_height_mm(
+        converter_params.get("coating_height_mm", ctx.get("coating_height_mm"))
+    )
+    coating_material = ctx.get("resolved_coating_material")
+    if coating_material is None:
+        coating_material = resolve_coating_material(
+            converter_params.get("coating_material"),
+            slot_names=tuple(ctx.get("slot_names") or ()),
+            preview_colors=ctx.get("preview_colors") or {},
+            material_types=ctx.get("material_types") or {},
+        )
+        ctx["resolved_coating_material"] = coating_material
+        ctx["material_types"] = {
+            **(ctx.get("material_types") or {}),
+            coating_material.name: coating_material.material_type,
+        }
+
+    scene = pattern.scene
+    color_top_z = float(np.asarray(scene.bounds, dtype=np.float64)[1, 2])
+    coating_mesh = _extrude_coating_footprint(
+        pattern.printable_footprint,
+        coating_height_mm,
+    )
+    coating_mesh.apply_translation((0.0, 0.0, color_top_z))
+    coating_mesh.visual.face_colors = [*coating_material.rgb, 255]
+    coating_mesh.metadata["name"] = coating_material.name
+    coating_mesh.metadata["bambu_material_name"] = coating_material.name
+    scene.add_geometry(
+        coating_mesh,
+        node_name=coating_material.name,
+        geom_name=coating_material.name,
+    )
+
+    domain = read_layered_coordinate_domain(scene, require_certified=True)
+    if domain is None:
+        raise ModelSurfaceError("Overlay pattern coordinate-domain metadata is invalid.")
+    canvas_width_mm = (
+        domain.canvas_max_units[0] - domain.canvas_min_units[0]
+    ) * domain.xy_grid_mm
+    canvas_height_mm = (
+        domain.canvas_max_units[1] - domain.canvas_min_units[1]
+    ) * domain.xy_grid_mm
+    coated_domain = LayeredCoordinateDomain.from_canvas_and_layers(
+        width_mm=canvas_width_mm,
+        height_mm=canvas_height_mm,
+        xy_grid_mm=domain.xy_grid_mm,
+        layer_heights_mm=(*domain.layer_heights_mm, coating_height_mm),
+    )
+    _certify_surface_pattern_scene(scene, coated_domain)
+    return PreparedSurfacePattern(scene, pattern.printable_footprint)
+
+
+def _extrude_coating_footprint(
+    footprint: BaseGeometry,
+    coating_height_mm: float,
+) -> trimesh.Trimesh:
+    components = polygon_components(footprint)
+    if not components:
+        raise ModelSurfaceError("Overlay pattern printable footprint is empty.")
+    meshes = [
+        trimesh.creation.extrude_polygon(component, coating_height_mm)
+        for component in components
+    ]
+    mesh = meshes[0] if len(meshes) == 1 else trimesh.util.concatenate(meshes)
+    if mesh is None or len(mesh.faces) == 0:
+        raise ModelSurfaceError("Transparent coating mesh is empty.")
+    return mesh
 
 
 def _certify_surface_pattern_scene(

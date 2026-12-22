@@ -487,7 +487,6 @@ def _prepare_model_surface_converter_params(
     converter_params["fridge_magnets"] = []
     converter_params["enable_relief"] = False
     converter_params["enable_cloisonne"] = False
-    converter_params["enable_coating"] = False
     converter_params["enable_outline"] = False
     converter_params["enable_inner_outline"] = False
     converter_params["outline_through_backing"] = False

@@ -82,3 +82,35 @@ def test_face_up_independent_plates_and_disabled_modifier_keep_optical_height(ov
                                     spacer_thick=1.28, layer_height_mm=.08, **override))
     assert plan.initial_layer_height_mm == plan.layer_height_mm
     assert not plan.backing.layer_modifier
+
+
+def test_model_surface_coating_keeps_first_layer_on_the_film():
+    plan = resolve_export_plan(dict(
+        surface_overlay_enabled=True,
+        enable_coating=True,
+        coating_height_mm=0.08,
+        display_layer_heights_mm=(0.08, 0.08, 0.08, 0.08),
+        structure_mode="Single-sided",
+        color_mode="4-Color",
+        spacer_thick=1.2,
+        color_layers=5,
+    ))
+    assert plan.surface is True
+    assert plan.coating_height_mm == pytest.approx(0.08)
+    assert plan.layer_height_mm == pytest.approx(0.08)
+    assert plan.initial_layer_height_mm == pytest.approx(0.08)
+    settings = plan.layer_settings()
+    assert settings["layer_height"] == "0.08"
+    assert settings["initial_layer_height"] == "0.08"
+
+    mismatched = resolve_export_plan(dict(
+        surface_overlay_enabled=True,
+        enable_coating=True,
+        coating_height_mm=0.12,
+        display_layer_heights_mm=(0.08, 0.08, 0.08, 0.12),
+        structure_mode="Single-sided",
+        color_mode="4-Color",
+    ))
+    assert mismatched.layer_height_mm == pytest.approx(0.08)
+    assert mismatched.initial_layer_height_mm == pytest.approx(0.12)
+    assert mismatched.layer_settings()["initial_layer_height"] == "0.12"

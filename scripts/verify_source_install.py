@@ -155,11 +155,22 @@ def verify_install(report_dir: Path) -> dict[str, object]:
         cwd=ROOT, check=True, timeout=120,
     )
     versions: dict[str, str] = {}
-    for name in ("fatcat-metadata", "neroued-3mf", "lumina-svg-core", "neroued-vectorizer"):
+    for name in (
+        "fatcat-metadata", "neroued-3mf", "lumina-svg-core",
+        "neroued-vectorizer", "lumina-kernels",
+    ):
         distribution = metadata.distribution(name)
         if distribution.read_text("direct_url.json") is not None:
             raise ValueError(f"{name} was installed from a local/direct source instead of the PyPI index")
         versions[name] = distribution.version
+    if versions["lumina-kernels"] != "0.1.0":
+        raise ValueError(f"lumina-kernels: required ==0.1.0, installed {versions['lumina-kernels']}")
+    for leftover in ("numba", "llvmlite"):
+        try:
+            metadata.distribution(leftover)
+        except metadata.PackageNotFoundError:
+            continue
+        raise ValueError(f"{leftover} must not be installed")
 
     import httpx
     from scripts.log_quality_check import (

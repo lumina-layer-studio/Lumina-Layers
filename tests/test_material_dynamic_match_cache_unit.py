@@ -683,11 +683,11 @@ def test_signature_churn_does_not_accumulate_per_signature_lock_files(
     assert len(locks) <= 33
 
 
-def test_native_and_numba_frontiers_have_separate_cache_files(
+def test_native_and_numpy_frontiers_have_separate_cache_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     native = pytest.importorskip("lumina_kernels")
-    from core import _numba_kernels as reference
+    import kernel_python_reference as reference
 
     monkeypatch.setattr(native, "ENGINE", COMPILED_ENGINE)
     targets = np.asarray([[205, 70, 55], [75, 85, 180]], dtype=np.uint8)

@@ -1,4 +1,4 @@
-"""Pre-wheel reference kernels. Imported only when lumina-kernels is absent or under test."""
+"""Pure Python/NumPy reference kernels for tests after the native cutover."""
 
 from __future__ import annotations
 
@@ -10,22 +10,18 @@ from typing import Any
 import numpy as np
 from scipy import sparse
 
-try:
-    from numba import njit
-
-    _NUMBA_AVAILABLE = True
-except ImportError:  # pragma: no cover - exercised through import isolation
-    _NUMBA_AVAILABLE = False
-
-    def njit(*args: Any, **_kwargs: Any) -> Any:
-        """Return a no-op decorator when Numba is not installed."""
-
-        if args and callable(args[0]):
-            return args[0]
-        return lambda function: function
+_NUMBA_AVAILABLE = True
 
 
-ENGINE = "numba" if _NUMBA_AVAILABLE else "numpy"
+def njit(*args: Any, **_kwargs: Any) -> Any:
+    """Keep the original compiled-kernel call sites as plain Python functions."""
+
+    if args and callable(args[0]):
+        return args[0]
+    return lambda function: function
+
+
+ENGINE = "numpy"
 
 
 @dataclass(frozen=True)

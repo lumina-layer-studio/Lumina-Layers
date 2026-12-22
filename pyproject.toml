@@ -26,7 +26,7 @@ dependencies = [
     "uvicorn",
     "httpx[socks]",
     "cryptography>=44.0.0,<46.0.0",
-    "numba",
+    "lumina-kernels==0.1.0",
     "msgpack",
     "psutil>=5.9.8",
     "uv==0.13.7",
@@ -55,7 +55,7 @@ package = false
 # Keep runtime-only installs the default. Opt into dev and postgres explicitly.
 default-groups = []
 # Match the wheel-only constraints in requirements.txt.
-no-build-package = ["fatcat-metadata", "neroued-3mf", "lumina-svg-core", "neroued-vectorizer"]
+no-build-package = ["fatcat-metadata", "neroued-3mf", "lumina-svg-core", "neroued-vectorizer", "lumina-kernels"]
 environments = [
     "sys_platform == 'win32' and platform_machine == 'AMD64'",
     "sys_platform == 'linux' and platform_machine == 'x86_64'",

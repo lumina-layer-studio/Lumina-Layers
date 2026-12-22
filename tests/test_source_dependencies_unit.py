@@ -22,10 +22,10 @@ def runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
 
     requirements = tmp_path / "requirements.txt"
     requirements.write_text(
-        "--only-binary=fatcat-metadata,neroued-3mf,lumina-svg-core,neroued-vectorizer\n"
+        "--only-binary=fatcat-metadata,neroued-3mf,lumina-svg-core,neroued-vectorizer,lumina-kernels\n"
         "fastapi\nuvicorn\nnumpy\nPillow\npillow-heif>=0.18.0\nrawpy>=0.21.0\n"
         f"fatcat-metadata=={FATCAT_VERSION}\nneroued-3mf=={FATCAT_WRITER_VERSION}\n"
-        "lumina-svg-core==0.3.5\nneroued-vectorizer>=0.3.0\n",
+        "lumina-svg-core==0.3.5\nneroued-vectorizer>=0.3.0\nlumina-kernels==0.1.0\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(source_dependencies, "REQUIREMENTS", requirements)
@@ -42,7 +42,7 @@ def runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         "fastapi": "0.115.0", "uvicorn": "0.35.0", "numpy": "2.2.0",
         "Pillow": "11.0.0", "fatcat-metadata": FATCAT_VERSION,
         "neroued-3mf": FATCAT_WRITER_VERSION, "lumina-svg-core": "0.3.5",
-        "neroued-vectorizer": "0.3.0",
+        "neroued-vectorizer": "0.3.0", "lumina-kernels": "0.1.0",
     }
 
     def version(name: str) -> str:
@@ -68,6 +68,7 @@ def runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         "neroued_3mf": SimpleNamespace(),
         "lumina_svg_core": SimpleNamespace(),
         "neroued_vectorizer": SimpleNamespace(),
+        "lumina_kernels": SimpleNamespace(),
     }
     original_import = importlib.import_module
 
@@ -161,6 +162,7 @@ def test_windows_repair_commands_work_in_powershell(runtime, monkeypatch) -> Non
         ("lumina_svg_core", ImportError("incompatible architecture")),
         ("neroued_3mf", OSError("libstdc++.so.6: version GLIBCXX not found")),
         ("neroued_vectorizer", AttributeError("Native module was built for an incompatible NumPy ABI")),
+        ("lumina_kernels", ImportError("dlopen(_kernels.so): native extension failed to load")),
     ],
 )
 def test_installed_but_unloadable_native_modules_are_actionable(runtime, module, failure) -> None:

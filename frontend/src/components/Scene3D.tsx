@@ -1699,7 +1699,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
         <ThemeUpdater />
         <CanvasInteractionBridge />
         <SceneErrorBoundary
-          key={environmentAttempt}
+          key={`environment-${environmentAttempt}`}
           onError={handleEnvironmentError}
           fallback={<><ambientLight intensity={1} /><SceneAssetReady onReadyChange={setEnvironmentReady} /></>}
         ><Suspense fallback={<ambientLight intensity={1} />}>
@@ -1730,7 +1730,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
         />
         {showModelSurfaceSelector && modelSurfacePreviewUrl && modelSurfaceFile ? (
           <SceneErrorBoundary
-            key={surfaceSelectorAttempt}
+            key={`surface-selector-${surfaceSelectorAttempt}`}
             onError={handleSurfaceSelectorError}
             fallback={null}
           >

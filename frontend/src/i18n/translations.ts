@@ -1876,6 +1876,14 @@ export const translations: Record<string, TranslationEntry> = {
     zh: "已过滤小倒角",
     en: "small bevels filtered",
   },
+  model_surface_show_all_selectable_faces: {
+    zh: "显示全部可选面",
+    en: "Show All Selectable Faces",
+  },
+  model_surface_show_all_selectable_faces_hint: {
+    zh: "在平面组选面时，用浅色半透明提示标出全部可选平面。",
+    en: "Show a light translucent hint on every selectable plane while choosing plane groups.",
+  },
   model_surface_selected_panel: {
     zh: "已选贴图平面",
     en: "Texture surface selected",

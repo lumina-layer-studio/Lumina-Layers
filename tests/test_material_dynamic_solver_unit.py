@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 import core.material_dynamic_solver as dynamic_solver
-from core import _numba_kernels as reference
+import kernel_python_reference as reference
 from core.material_cache import MaterialSolverCache
 from core.material_candidate_cache import MaterialCandidateRuntime
 from core.material_dynamic_solver import (
@@ -81,7 +81,7 @@ def blocked_import(name, *args, **kwargs):
     return real_import(name, *args, **kwargs)
 builtins.__import__ = blocked_import
 import core.material_dynamic_solver as solver
-assert solver.kernels.ENGINE in {"native", "numpy"}
+assert solver.kernels.ENGINE == "native"
 """
     completed = subprocess.run(
         [sys.executable, "-c", script],
@@ -602,7 +602,7 @@ counts = rng.integers(5, 11, size=20000, dtype=np.int16)
 catalog = build_dynamic_candidate_catalog(colors, recipes, counts, 10)
 targets = rng.integers(0, 256, size=(32, 3), dtype=np.uint8)
 expected = search_dynamic_catalog_exact(targets, catalog, 5, 10)
-assert expected.engine in ('native', 'numba')
+assert expected.engine == 'native'
 barrier = Barrier(2)
 def search():
     barrier.wait(timeout=10)

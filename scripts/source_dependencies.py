@@ -26,7 +26,7 @@ REQUIREMENTS = Path(__file__).resolve().parents[1] / "requirements.txt"
 OPTIONAL_IMAGE_DECODERS = frozenset({"pillow-heif", "rawpy"})
 NATIVE_MODULES = (
     "fatcat_metadata", "fatcat_metadata_neroued", "neroued_3mf",
-    "lumina_svg_core", "neroued_vectorizer",
+    "lumina_svg_core", "neroued_vectorizer", "lumina_kernels",
 )
 
 

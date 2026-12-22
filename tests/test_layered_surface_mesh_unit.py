@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -14,7 +15,7 @@ import pytest
 import trimesh
 
 import core.layered_meshing as layered_meshing
-from core import _numba_kernels as reference
+import kernel_python_reference as reference
 from core.layered_meshing import build_labeled_surface_mesh
 from core.mesh_export_parts import (
     get_mesh_export_part_ranges,
@@ -1086,7 +1087,10 @@ def test_sparse_edge_split_handles_bounding_volume_larger_than_int64() -> None:
     np.testing.assert_array_equal(counts, [1, 1])
 
 
-@pytest.mark.skipif(not reference._NUMBA_AVAILABLE, reason="measures native edge buffers")
+@pytest.mark.skipif(
+    importlib.util.find_spec("numba") is None,
+    reason="measures compiled Numba edge buffers",
+)
 def test_sparse_edge_split_peak_stays_below_dense_on_detailed_artwork() -> None:
     # A large edge count can make boxed per-endpoint records cost more than
     # the dense table. Exercise that tradeoff at the ticket's optical depth.

@@ -179,3 +179,38 @@ def test_installed_svg_core_is_the_pinned_clean_release() -> None:
     assert lumina_svg_core.__source_revision__ == _svg_core_ci_revision()
     assert lumina_svg_core.__source_dirty__ is False
     assert lumina_svg_core.RESULT_SCHEMA_VERSION == 4
+
+
+def _lumina_kernels_ci_revision() -> str:
+    workflow = (ROOT / ".github" / "workflows" / "native-lumina-kernels.yml").read_text(encoding="utf-8")
+    revisions = set(re.findall(r"^\s*ref: ([0-9a-f]{40})\s*$", workflow, flags=re.MULTILINE))
+    assert len(revisions) == 1, "native-lumina-kernels.yml must check out one kernels release revision"
+    return revisions.pop()
+
+
+def test_lumina_kernels_is_pinned_once_and_ci_tests_the_same_release() -> None:
+    version = _pinned_version("lumina-kernels")
+    revision = _lumina_kernels_ci_revision()
+    workflow = (ROOT / ".github" / "workflows" / "native-lumina-kernels.yml").read_text(encoding="utf-8")
+    requirements = (ROOT / "requirements.txt").read_text(encoding="utf-8")
+
+    assert version == "0.1.0"
+    assert _requirement("lumina-kernels").marker is None
+    assert revision == "98d148a61b340f3076e7680c4931f3a101b09dd7"
+    assert "https://github.com/MOVIBALE/lumina-kernels" in requirements
+    assert "lumina-kernels==0.1.0" in requirements
+    assert "numba" not in requirements
+    assert f'lumina_kernels.ENGINE == "native"' in workflow
+    assert "importlib.util.find_spec(\"numba\") is None" in workflow
+    assert "importlib.util.find_spec(\"llvmlite\") is None" in workflow
+
+
+def test_installed_lumina_kernels_is_the_pinned_native_release() -> None:
+    import importlib.util
+
+    import lumina_kernels
+
+    assert lumina_kernels.ENGINE == "native"
+    assert metadata.version("lumina-kernels") == _pinned_version("lumina-kernels")
+    assert importlib.util.find_spec("numba") is None
+    assert importlib.util.find_spec("llvmlite") is None

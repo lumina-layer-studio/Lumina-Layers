@@ -1,4 +1,4 @@
---only-binary=fatcat-metadata,neroued-3mf,lumina-svg-core,neroued-vectorizer
+--only-binary=fatcat-metadata,neroued-3mf,lumina-svg-core,neroued-vectorizer,lumina-kernels
 
 pillow-heif>=0.18.0
 rawpy>=0.21.0
@@ -26,7 +26,9 @@ fastapi
 uvicorn
 httpx[socks]
 cryptography>=44.0.0,<46.0.0
-numba
+# Public kernels: https://github.com/MOVIBALE/lumina-kernels
+# Required kernels source: 98d148a61b340f3076e7680c4931f3a101b09dd7.
+lumina-kernels==0.1.0
 msgpack
 # Runtime resource-aware task parallelism
 psutil>=5.9.8

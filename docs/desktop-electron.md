@@ -45,7 +45,7 @@ python -m pip install -r requirements.txt
 ```
 
 两个依赖均从 PyPI 获取匹配平台的 wheel，无需在应用机器上安装 C++ 编译器。
-`requirements.txt` 对四个原生核心包要求二进制 wheel；平台或 Python 不匹配时会
+`requirements.txt` 对五个原生核心包要求二进制 wheel；平台或 Python 不匹配时会
 在安装阶段失败。安装不依赖 GitHub 登录或有时限的 Actions artifact。
 已有实验环境含旧版 `lumina-3mf-metadata-cpp` 或本地同版本构建时，建议重新创建
 虚拟环境，避免共享包文件或旧依赖混入；这不是首次安装步骤。
@@ -93,6 +93,10 @@ SVG 运行时固定使用独立项目发布的 `lumina-svg-core==0.3.5`（AGPLv3
 安装包要求 macOS 12+，3.14 要求 macOS 14+。完整应用的位图矢量化依赖
 `neroued-vectorizer>=0.3.0` 在 Mac 上需要 Apple Silicon 和 macOS 15+。已有开发环境也按下面的统一依赖安装命令更新。
 
+分层网格与动态层数精确求色固定使用独立项目发布的 `lumina-kernels==0.1.0`
+（AGPL-3.0-only，源码仓库 [`MOVIBALE/lumina-kernels`](https://github.com/MOVIBALE/lumina-kernels)）。
+`requirements.txt` 从公开 PyPI 安装匹配当前 Python 与平台的 wheel。
+
 ## 3. 环境准备
 
 先安装 Python 3.12～3.14、[Node.js 24.x LTS](https://nodejs.org/en/download)
@@ -115,7 +119,7 @@ pnpm --dir electron install --frozen-lockfile
 
 上述命令直接安装上一节指定的两个正式依赖。
 
-动态层数求色使用释放 GIL 的 Numba 内核，由 Lumina 按 CPU 容量和当前任务负载分配线程。
+动态层数求色使用释放 GIL 的原生内核，由 Lumina 按 CPU 容量和当前任务负载分配线程。
 可用 `LUMINA_MATERIAL_PARALLELISM` 设置线程上限；`1` 表示串行，未设置时自动分配。
 该设置只影响执行并发，候选搜索、色差计算和配方结果保持一致。
 

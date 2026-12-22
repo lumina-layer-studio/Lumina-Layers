@@ -103,6 +103,18 @@ class FileRegistry:
             }
         return file_id
 
+    def bind_library_preview(self, file_id: str, path: str) -> None:
+        """Own a worker-created GLB for exactly the lifetime of its download, without a URL."""
+        key = self._path_key(path)
+        with self._path_lock(key):
+            digest = compute_file_sha256(path, expected_key=key)
+            with self._lock:
+                entry = self._registry[file_id]
+                if not entry["content_sha256"] or "library_preview" in entry:
+                    raise ValueError("Missing or already bound download")
+                entry["library_preview"] = (path, key, digest)
+                self._path_references[key] = self._path_references.get(key, 0) + 1
+
     def register_bytes(
         self,
         session_id: str,
@@ -665,17 +677,20 @@ class FileRegistry:
                     os.close(bound_fd)
                 except OSError:
                     pass
-            pending_to_unlink: set[str] | None = None
-            with self._path_lock(key):
-                with self._lock:
-                    count = self._path_references.get(key, 0)
-                    if count <= 1:
-                        self._path_references.pop(key, None)
-                        pending_to_unlink = self._pending_unlinks.pop(key, None)
-                    else:
-                        self._path_references[key] = count - 1
-                if pending_to_unlink:
-                    self._unlink_registered_names(pending_to_unlink, key)
+            self._release_reference(key)
+
+    def _release_reference(self, key: str, owned_path: str | None = None) -> None:
+        with self._path_lock(key):
+            with self._lock:
+                if owned_path is not None:
+                    self._pending_unlinks.setdefault(key, set()).add(owned_path)
+                self._path_references[key] -= 1
+                if self._path_references[key]:
+                    return
+                del self._path_references[key]
+                pending = self._pending_unlinks.pop(key, None)
+            if pending:
+                self._unlink_registered_names(pending, key)
 
     def _cleanup_entries(
         self, file_ids: list[str], expire_failed_session_bound: bool = False, expired_only: bool = False,
@@ -707,6 +722,8 @@ class FileRegistry:
                         removed += 1
                     elif expire_failed_session_bound and current["lifecycle"] == "session_bound":
                         current["expires_at"] = time.time()
+            if cleaned and (preview := current.get("library_preview")):
+                self._release_reference(preview[1], preview[0])
         return removed
 
     def _should_delete_path(self, path: str) -> bool:

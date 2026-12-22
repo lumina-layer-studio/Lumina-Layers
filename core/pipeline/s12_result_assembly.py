@@ -120,5 +120,9 @@ def run(ctx: dict) -> dict:
 
     result_tuple = (out_path, glb_path, preview_img, msg, color_recipe_path)
     ctx['result_tuple'] = result_tuple
+    if ctx.get("managed_download") is not None:
+        from core.pipeline.library_preview import capture_plate, save_preview
+
+        save_preview(ctx["managed_download"], capture_plate(ctx, ctx.get("scene")))
 
     return ctx

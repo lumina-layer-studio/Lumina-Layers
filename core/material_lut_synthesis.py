@@ -18,7 +18,7 @@ import logging
 import math
 import re
 import stat
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Mapping, Sequence
 
@@ -306,6 +306,190 @@ _SYNC_INDEX_UNSET = object()
 _SYNC_INDEX_INVALID = object()
 
 
+@dataclass(frozen=True)
+class _SyncIndexRecord:
+    """One revisions/installed record with precomputed directory and hash keys."""
+
+    ordinal: int
+    source: str
+    material_id: Any
+    revision_key: Any
+    entry: dict[str, Any]
+    entry_dir: str | None
+    entry_hash: str | None
+
+
+@dataclass
+class MaterialSyncIndexSnapshot:
+    """One-shot parse of ``materials/_sync/index.json`` plus denial/identity lookups.
+
+    Batch loaders build this once and reuse it so each material does not re-read,
+    re-parse, or rescan the full sync index.
+    """
+
+    state: str
+    index: dict[str, Any]
+    revision_records: tuple[_SyncIndexRecord, ...] = ()
+    installed_records: tuple[_SyncIndexRecord, ...] = ()
+    records_by_dir: dict[str, tuple[_SyncIndexRecord, ...]] = field(default_factory=dict)
+    records_by_material_id: dict[str, tuple[_SyncIndexRecord, ...]] = field(default_factory=dict)
+    unique_dirs: tuple[str, ...] = ()
+    fs_id_cache: dict[str, tuple[int, int] | None] = field(default_factory=dict)
+
+    def dir_fs_id(self, root: Path, entry_dir: str) -> tuple[int, int] | None:
+        """Return cached ``(st_dev, st_ino)`` for ``root / entry_dir``."""
+        from core.single_stage import material_files
+
+        if entry_dir not in self.fs_id_cache:
+            try:
+                resolved = material_files.resolve_saved_material_dir(root, entry_dir)
+                self.fs_id_cache[entry_dir] = _dir_fs_identity(resolved)
+            except (FileNotFoundError, OSError, ValueError):
+                self.fs_id_cache[entry_dir] = None
+        return self.fs_id_cache[entry_dir]
+
+
+def _build_material_sync_index_snapshot(
+    index: dict[str, Any],
+    state: str,
+) -> MaterialSyncIndexSnapshot:
+    """Build directory/material-id lookup tables from a parsed sync index."""
+    revision_records: list[_SyncIndexRecord] = []
+    installed_records: list[_SyncIndexRecord] = []
+    records_by_dir_lists: dict[str, list[_SyncIndexRecord]] = {}
+    records_by_mid_lists: dict[str, list[_SyncIndexRecord]] = {}
+    unique_dirs: list[str] = []
+    seen_dirs: set[str] = set()
+    ordinal = 0
+
+    def _add_record(
+        *,
+        source: str,
+        material_id: Any,
+        revision_key: Any,
+        raw_entry: dict[str, Any],
+        bucket: list[_SyncIndexRecord],
+    ) -> None:
+        nonlocal ordinal
+        entry_dir, entry_hash = _sync_entry_dir_and_hash(raw_entry)
+        record = _SyncIndexRecord(
+            ordinal=ordinal,
+            source=source,
+            material_id=material_id,
+            revision_key=revision_key,
+            entry=raw_entry,
+            entry_dir=entry_dir,
+            entry_hash=entry_hash,
+        )
+        ordinal += 1
+        bucket.append(record)
+        if entry_dir is not None:
+            records_by_dir_lists.setdefault(entry_dir, []).append(record)
+            if entry_dir not in seen_dirs:
+                seen_dirs.add(entry_dir)
+                unique_dirs.append(entry_dir)
+        if isinstance(material_id, str) and material_id:
+            records_by_mid_lists.setdefault(material_id, []).append(record)
+
+    revisions_map = index.get("revisions")
+    if isinstance(revisions_map, dict):
+        for candidate_id, rev_entries in revisions_map.items():
+            if not isinstance(rev_entries, dict):
+                continue
+            for rev_key, raw_entry in rev_entries.items():
+                if not isinstance(raw_entry, dict):
+                    continue
+                _add_record(
+                    source="revision",
+                    material_id=candidate_id,
+                    revision_key=rev_key,
+                    raw_entry=raw_entry,
+                    bucket=revision_records,
+                )
+
+    installed = index.get("installed")
+    if isinstance(installed, dict):
+        for candidate_id, raw_entry in installed.items():
+            if not isinstance(raw_entry, dict):
+                continue
+            _add_record(
+                source="installed",
+                material_id=candidate_id,
+                revision_key=raw_entry.get("revision_id"),
+                raw_entry=raw_entry,
+                bucket=installed_records,
+            )
+
+    return MaterialSyncIndexSnapshot(
+        state=state,
+        index=index,
+        revision_records=tuple(revision_records),
+        installed_records=tuple(installed_records),
+        records_by_dir={key: tuple(value) for key, value in records_by_dir_lists.items()},
+        records_by_material_id={key: tuple(value) for key, value in records_by_mid_lists.items()},
+        unique_dirs=tuple(unique_dirs),
+    )
+
+
+def load_material_sync_index_snapshot(
+    root: Path,
+    *,
+    raw_bytes: Any = _SYNC_INDEX_UNSET,
+) -> MaterialSyncIndexSnapshot:
+    """Read and parse ``_sync/index.json`` once, preserving missing/invalid/ready states."""
+    from core.single_stage import material_sync
+
+    if raw_bytes is _SYNC_INDEX_INVALID:
+        return _build_material_sync_index_snapshot(material_sync._empty_material_sync_index(), "invalid")
+    if raw_bytes is _SYNC_INDEX_UNSET:
+        index, state = material_sync._load_material_sync_index_with_state(root)
+        return _build_material_sync_index_snapshot(index, state)
+    index, state = material_sync._parse_material_sync_index_bytes(
+        raw_bytes if isinstance(raw_bytes, bytes) else None
+    )
+    return _build_material_sync_index_snapshot(index, state)
+
+
+def _matching_sync_dirs(
+    snapshot: MaterialSyncIndexSnapshot,
+    *,
+    root: Path | None,
+    normalized_dir: str | None,
+    target_fs_id: tuple[int, int] | None,
+) -> set[str]:
+    """Return sync ``local_directory`` values that match by name or physical identity."""
+    matching: set[str] = set()
+    if normalized_dir is not None:
+        matching.add(normalized_dir)
+    if root is None or target_fs_id is None:
+        return matching
+    for entry_dir in snapshot.unique_dirs:
+        if entry_dir == normalized_dir or snapshot.dir_fs_id(root, entry_dir) == target_fs_id:
+            matching.add(entry_dir)
+    return matching
+
+
+def _records_for_matching_dirs(
+    snapshot: MaterialSyncIndexSnapshot,
+    matching_dirs: set[str],
+    *,
+    source: str | None = None,
+) -> list[_SyncIndexRecord]:
+    """Return matching-directory records in original revisions-then-installed order."""
+    collected: list[_SyncIndexRecord] = []
+    seen: set[int] = set()
+    for entry_dir in matching_dirs:
+        for record in snapshot.records_by_dir.get(entry_dir, ()):
+            if source is not None and record.source != source:
+                continue
+            if record.ordinal in seen:
+                continue
+            seen.add(record.ordinal)
+            collected.append(record)
+    collected.sort(key=lambda record: record.ordinal)
+    return collected
+
+
 def _dir_fs_identity(path: Path | None) -> tuple[int, int] | None:
     """Return physical directory identity ``(st_dev, st_ino)`` for samefile matching."""
     if path is None:
@@ -339,6 +523,8 @@ def _make_dir_matcher(
     root: Path | None,
     normalized_dir: str | None,
     target_fs_id: tuple[int, int] | None,
+    fs_cache: dict[str, tuple[int, int] | None] | None = None,
+    snapshot: MaterialSyncIndexSnapshot | None = None,
 ) -> Callable[[str | None], bool]:
     """Match a sync record's ``local_directory`` by exact name or physical samefile identity.
 
@@ -350,7 +536,7 @@ def _make_dir_matcher(
     """
     from core.single_stage import material_files
 
-    fs_cache: dict[str, tuple[int, int] | None] = {}
+    cache = fs_cache if fs_cache is not None else {}
 
     def _matches(entry_dir: str | None) -> bool:
         if entry_dir is None:
@@ -359,13 +545,15 @@ def _make_dir_matcher(
             return True
         if root is None or target_fs_id is None:
             return False
-        if entry_dir not in fs_cache:
+        if snapshot is not None:
+            return snapshot.dir_fs_id(root, entry_dir) == target_fs_id
+        if entry_dir not in cache:
             try:
                 resolved = material_files.resolve_saved_material_dir(root, entry_dir)
-                fs_cache[entry_dir] = _dir_fs_identity(resolved)
+                cache[entry_dir] = _dir_fs_identity(resolved)
             except (FileNotFoundError, OSError, ValueError):
-                fs_cache[entry_dir] = None
-        return fs_cache[entry_dir] == target_fs_id
+                cache[entry_dir] = None
+        return cache[entry_dir] == target_fs_id
 
     return _matches
 
@@ -415,6 +603,7 @@ def _collect_sync_denial_entries(
     material_id: str | None,
     revision_id: str | None,
     extra_material_ids: Sequence[str] = (),
+    snapshot: MaterialSyncIndexSnapshot | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """Collect all related sync records across revisions and installed without mutual exclusion.
 
@@ -443,6 +632,7 @@ def _collect_sync_denial_entries(
         root=root,
         normalized_dir=normalized_dir,
         target_fs_id=target_fs_id,
+        snapshot=snapshot,
     )
 
     sig_matched: list[dict[str, Any]] = []
@@ -471,15 +661,25 @@ def _collect_sync_denial_entries(
                 associated_mids.add(cand_mid)
 
     if normalized_dir is not None or target_fs_id is not None:
-        if isinstance(revisions_map, dict):
-            for cand_mid, mat_revs in revisions_map.items():
-                if not isinstance(mat_revs, dict):
-                    continue
-                for raw_entry in mat_revs.values():
+        if snapshot is not None:
+            matching_dirs = _matching_sync_dirs(
+                snapshot,
+                root=root,
+                normalized_dir=normalized_dir,
+                target_fs_id=target_fs_id,
+            )
+            for record in _records_for_matching_dirs(snapshot, matching_dirs):
+                _inspect_dir_entry(record.material_id, record.entry)
+        else:
+            if isinstance(revisions_map, dict):
+                for cand_mid, mat_revs in revisions_map.items():
+                    if not isinstance(mat_revs, dict):
+                        continue
+                    for raw_entry in mat_revs.values():
+                        _inspect_dir_entry(cand_mid, raw_entry)
+            if isinstance(installed, dict):
+                for cand_mid, raw_entry in installed.items():
                     _inspect_dir_entry(cand_mid, raw_entry)
-        if isinstance(installed, dict):
-            for cand_mid, raw_entry in installed.items():
-                _inspect_dir_entry(cand_mid, raw_entry)
 
     id_matched: list[dict[str, Any]] = []
     for mid in associated_mids:
@@ -534,6 +734,7 @@ def _resolve_material_export_identity(
     stage_a_path: Path | None = None,
     include_profile_snapshot: bool = True,
     sync_index_bytes: Any = _SYNC_INDEX_UNSET,
+    sync_index_snapshot: MaterialSyncIndexSnapshot | None = None,
 ) -> MaterialExportIdentity:
     """Capture real revision identity and shareable Stage A snapshot at load time.
 
@@ -600,16 +801,16 @@ def _resolve_material_export_identity(
         normalized_dir = None
     target_fs_id = _dir_fs_identity(material_dir)
 
-    sync_index: dict[str, Any] = {}
-    sync_index_state = "missing"
-    if sync_index_bytes is _SYNC_INDEX_INVALID:
-        sync_index_state = "invalid"
-    elif sync_index_bytes is _SYNC_INDEX_UNSET:
-        sync_index, sync_index_state = material_sync._load_material_sync_index_with_state(root)
-    else:
-        sync_index, sync_index_state = material_sync._parse_material_sync_index_bytes(
-            sync_index_bytes if isinstance(sync_index_bytes, bytes) else None
-        )
+    snapshot = sync_index_snapshot
+    if snapshot is None:
+        if sync_index_bytes is _SYNC_INDEX_INVALID:
+            snapshot = load_material_sync_index_snapshot(root, raw_bytes=_SYNC_INDEX_INVALID)
+        elif sync_index_bytes is _SYNC_INDEX_UNSET:
+            snapshot = load_material_sync_index_snapshot(root)
+        else:
+            snapshot = load_material_sync_index_snapshot(root, raw_bytes=sync_index_bytes)
+    sync_index = snapshot.index
+    sync_index_state = snapshot.state
     sync_index_invalid = sync_index_state == "invalid"
 
     # 1. Independent monotonic denial aggregation across ALL related sync records
@@ -633,6 +834,7 @@ def _resolve_material_export_identity(
             material_id=local_mid,
             revision_id=local_rev,
             extra_material_ids=policy_material_ids,
+            snapshot=snapshot,
         )
         sync_explicit_deny = any(
             material_sync.has_explicit_profile_export_denial(entry)
@@ -650,6 +852,7 @@ def _resolve_material_export_identity(
             root=root,
             normalized_dir=normalized_dir,
             target_fs_id=target_fs_id,
+            snapshot=snapshot,
         )
 
         def _record_sync_candidate(
@@ -703,33 +906,28 @@ def _resolve_material_export_identity(
                         merged_deny,
                     )
 
+        matching_dirs = _matching_sync_dirs(
+            snapshot,
+            root=root,
+            normalized_dir=normalized_dir,
+            target_fs_id=target_fs_id,
+        )
         # First scan full revision history so historical revisions (e.g. h1 alongside h2) resolve.
-        revisions_map = sync_index.get("revisions")
-        if isinstance(revisions_map, dict):
-            for candidate_id, rev_entries in revisions_map.items():
-                if not isinstance(rev_entries, dict):
-                    continue
-                for rev_key, raw_entry in rev_entries.items():
-                    if not isinstance(raw_entry, dict):
-                        continue
-                    raw_rev = raw_entry.get("revision_id")
-                    if raw_rev is None:
-                        raw_rev = rev_key
-                    _record_sync_candidate(candidate_id, raw_rev, raw_entry, authoritative=False)
+        for record in _records_for_matching_dirs(snapshot, matching_dirs, source="revision"):
+            raw_rev = record.entry.get("revision_id")
+            if raw_rev is None:
+                raw_rev = record.revision_key
+            _record_sync_candidate(record.material_id, raw_rev, record.entry, authoritative=False)
 
         # Overlay live installed entries as authoritative for the currently installed revision,
         # while preserving any explicit denial from historical revision records.
-        installed = sync_index.get("installed")
-        if isinstance(installed, dict):
-            for candidate_id, raw_entry in installed.items():
-                if not isinstance(raw_entry, dict):
-                    continue
-                _record_sync_candidate(
-                    candidate_id,
-                    raw_entry.get("revision_id"),
-                    raw_entry,
-                    authoritative=True,
-                )
+        for record in _records_for_matching_dirs(snapshot, matching_dirs, source="installed"):
+            _record_sync_candidate(
+                record.material_id,
+                record.entry.get("revision_id"),
+                record.entry,
+                authoritative=True,
+            )
 
         if len(candidates_by_key) == 1:
             (cand_mid, cand_rev), (cand_pkg_sha, cand_public, cand_deny) = next(
@@ -798,6 +996,7 @@ def _resolve_material_export_identity(
             content_hash=content_hash,
             material_id=material_id,
             revision_id=revision_id,
+            snapshot=snapshot,
         )
         if any(material_sync.has_explicit_profile_export_denial(entry) for entry in adopted_related):
             sync_explicit_deny = True
@@ -883,6 +1082,7 @@ def load_material_params(
     materials_dir: str | None = None,
     include_profile_snapshot: bool = True,
     sync_index_bytes: Any = _SYNC_INDEX_UNSET,
+    sync_index_snapshot: MaterialSyncIndexSnapshot | None = None,
 ) -> MaterialParams:
     """Load a saved material archive and extract Beer-Lambert parameters.
     加载保存的耗材档案并提取 Beer-Lambert 参数。
@@ -975,6 +1175,7 @@ def load_material_params(
         stage_a_path=stage_a_path,
         include_profile_snapshot=include_profile_snapshot,
         sync_index_bytes=sync_index_bytes,
+        sync_index_snapshot=sync_index_snapshot,
     )
 
     return MaterialParams(
@@ -1016,6 +1217,7 @@ def load_multiple_materials(
     materials_dir: str | None = None,
     include_profile_snapshot: bool = True,
     sync_index_bytes: Any = _SYNC_INDEX_UNSET,
+    sync_index_snapshot: MaterialSyncIndexSnapshot | None = None,
 ) -> list[MaterialParams]:
     """Load multiple material archives by directory name.
     批量加载耗材档案。
@@ -1030,6 +1232,12 @@ def load_multiple_materials(
     """
     if not directory_names:
         raise ValueError("At least one material must be selected")
+    snapshot = sync_index_snapshot
+    if snapshot is None:
+        snapshot = load_material_sync_index_snapshot(
+            Path(materials_dir or MATERIALS_DIR),
+            raw_bytes=sync_index_bytes,
+        )
     materials = []
     for dir_name in directory_names:
         materials.append(
@@ -1038,6 +1246,7 @@ def load_multiple_materials(
                 materials_dir=materials_dir,
                 include_profile_snapshot=include_profile_snapshot,
                 sync_index_bytes=sync_index_bytes,
+                sync_index_snapshot=snapshot,
             )
         )
     return materials

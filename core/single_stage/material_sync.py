@@ -799,8 +799,13 @@ def get_material_sync_status(*, materials_dir: str | None = None) -> dict[str, A
     return material_files._json_clone(status_payload)
 
 
-def _material_sync_metadata_by_directory(target_root: Path) -> dict[str, dict[str, Any]]:
-    index = _load_material_sync_index(target_root)
+def _material_sync_metadata_by_directory(
+    target_root: Path,
+    *,
+    index: dict[str, Any] | None = None,
+) -> dict[str, dict[str, Any]]:
+    if index is None:
+        index = _load_material_sync_index(target_root)
     installed = index.get("installed")
     if not isinstance(installed, dict):
         return {}

@@ -770,6 +770,7 @@ export default function GradientCardExtractPanel() {
     shareAfterSavePendingRef.current = !isVerificationMode && shareAfterSave;
     void submitSave(saveMode);
   };
+  const handleTopSave = () => handleSave("top");
   const handleContributionAutoOpenHandled = useCallback(() => {
     setContributionAutoOpen(false);
   }, []);
@@ -1091,7 +1092,7 @@ export default function GradientCardExtractPanel() {
                   <Button
                     label={saveButtonLabel}
                     variant="primary"
-                    onClick={() => handleSave("top")}
+                    onClick={handleTopSave}
                     disabled={!sessionId || !materialName.trim() || isSaving}
                     loading={isSaving}
                     className="w-full"

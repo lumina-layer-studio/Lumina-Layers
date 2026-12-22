@@ -1,6 +1,6 @@
 import { nativeFileInput } from "../integrations/electron";
 import CloseButton from "./ui/CloseButton";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useI18n } from "../i18n/context";
 import { tRuntime } from "../i18n/runtime";
@@ -635,6 +635,9 @@ export default function GradientCardExtractPanel() {
   const [saveFeedbackAnchor, setSaveFeedbackAnchor] = useState<"top" | "result">("top");
   const [brandOptions, setBrandOptions] = useState<string[]>([]);
   const [brandOptionsLoading, setBrandOptionsLoading] = useState(false);
+  const [shareAfterSave, setShareAfterSave] = useState(false);
+  const [contributionAutoOpen, setContributionAutoOpen] = useState(false);
+  const shareAfterSavePendingRef = useRef(false);
   const {
     datasetFile,
     whiteImageFile,
@@ -765,8 +768,20 @@ export default function GradientCardExtractPanel() {
   const hasDetailInfo = !!stageAParamsUrl || !!materialSummary || !!fitSummary || !!savedMaterialSummary;
   const handleSave = (anchor: "top" | "result", saveMode?: "merge" | "override") => {
     setSaveFeedbackAnchor(anchor);
+    shareAfterSavePendingRef.current = !isVerificationMode && shareAfterSave;
     void submitSave(saveMode);
   };
+  const handleTopSave = () => handleSave("top");
+  const handleContributionAutoOpenHandled = useCallback(() => {
+    setContributionAutoOpen(false);
+  }, []);
+  const contributionPrintImages = useMemo(
+    () => ({
+      white_card: whiteImageFile,
+      black_card: blackImageFile,
+    }),
+    [whiteImageFile, blackImageFile],
+  );
   const renderSaveFeedback = (anchor: "top" | "result") =>
     anchor === saveFeedbackAnchor ? (
       <AnimatePresence mode="popLayout">
@@ -817,6 +832,36 @@ export default function GradientCardExtractPanel() {
       />
     </div>
   );
+
+  useEffect(() => {
+    setShareAfterSave(false);
+    setContributionAutoOpen(false);
+    shareAfterSavePendingRef.current = false;
+  }, [datasetFile, sessionId, isVerificationMode]);
+
+  useEffect(() => {
+    if (!shareAfterSavePendingRef.current || isSaving) {
+      return;
+    }
+    if (saveError) {
+      shareAfterSavePendingRef.current = false;
+      return;
+    }
+    if (!saveSuccess || !savedMaterialSummary?.directory_name) {
+      return;
+    }
+    shareAfterSavePendingRef.current = false;
+    if (savedContribution?.state === "queued") {
+      return;
+    }
+    setContributionAutoOpen(true);
+  }, [
+    isSaving,
+    saveError,
+    saveSuccess,
+    savedMaterialSummary,
+    savedContribution,
+  ]);
 
   useEffect(() => {
     if (isVerificationMode) {
@@ -1037,20 +1082,39 @@ export default function GradientCardExtractPanel() {
               {isVerificationMode ? (
                 renderVerificationActions("gradient-card-verification-top-actions", "top")
               ) : (
-                <Button
-                  label={saveButtonLabel}
-                  variant="primary"
-                  onClick={() => handleSave("top")}
-                  disabled={!sessionId || !materialName.trim() || isSaving}
-                  loading={isSaving}
-                  className="w-full"
-                />
+                <>
+                  <div data-testid="gradient-card-share-after-save">
+                    <Checkbox
+                      label={t("mat_gradient_share_after_save")}
+                      tooltip={t("mat_gradient_share_after_save_hint")}
+                      appearance="checkbox"
+                      checked={shareAfterSave}
+                      onChange={setShareAfterSave}
+                      disabled={isSaving}
+                    />
+                  </div>
+                  <Button
+                    label={saveButtonLabel}
+                    variant="primary"
+                    onClick={handleTopSave}
+                    disabled={!sessionId || !materialName.trim() || isSaving}
+                    loading={isSaving}
+                    className="w-full"
+                  />
+                </>
               )}
               {renderSaveFeedback("top")}
               <CalibrationResourceReturn family="materials" resource={savedMaterialSummary?.directory_name} />
               {savedMaterialSummary?.directory_name && (savedContribution?.state === "queued" ?
                 <p role="status" className="text-xs text-[var(--surface-text-muted)]">{t("contribution_queue_confirmed")}</p> :
-                <ResourceContribution kind="materials" resourceKey={savedMaterialSummary.directory_name} queueId={savedContribution?.id} />)}
+                <ResourceContribution
+                  kind="materials"
+                  resourceKey={savedMaterialSummary.directory_name}
+                  queueId={savedContribution?.id}
+                  autoOpen={contributionAutoOpen}
+                  onAutoOpenHandled={handleContributionAutoOpenHandled}
+                  initialPrintImages={contributionPrintImages}
+                />)}
             </div>
           </section>
 </div>

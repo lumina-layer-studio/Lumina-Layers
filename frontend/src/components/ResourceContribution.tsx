@@ -172,14 +172,29 @@ export default function ResourceContribution({
   resourceKey,
   initialDisplay,
   queueId,
+  autoOpen = false,
+  onAutoOpenHandled,
+  initialPrintImages,
 }: {
   kind: ResourceKind;
   resourceKey?: string;
   initialDisplay?: Record<string, unknown>;
   queueId?: string;
+  autoOpen?: boolean;
+  onAutoOpenHandled?: () => void;
+  initialPrintImages?: Partial<Record<PrintImageRole, File | null>>;
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
+  const onAutoOpenHandledRef = useRef(onAutoOpenHandled);
+  onAutoOpenHandledRef.current = onAutoOpenHandled;
+  useEffect(() => {
+    if (!autoOpen) {
+      return;
+    }
+    setOpen(true);
+    onAutoOpenHandledRef.current?.();
+  }, [autoOpen]);
   return (
     <>
       <Button
@@ -193,6 +208,7 @@ export default function ResourceContribution({
           resourceKey={resourceKey}
           initialDisplay={initialDisplay}
           queueId={queueId}
+          initialPrintImages={initialPrintImages}
           onClose={() => setOpen(false)}
         />
       )}
@@ -786,6 +802,7 @@ function ContributionFormDialog({
   onClose,
   queueId,
   revision,
+  initialPrintImages,
 }: {
   kind: ResourceKind;
   resourceKey: string;
@@ -793,6 +810,7 @@ function ContributionFormDialog({
   onClose: () => void;
   queueId?: string;
   revision?: OwnedRevision;
+  initialPrintImages?: Partial<Record<PrintImageRole, File | null>>;
 }) {
   const { t, lang } = useI18n();
   const descriptionId = useId();
@@ -967,6 +985,37 @@ function ContributionFormDialog({
     setPrintImages([]);
     setPreparingSlot(null);
   }, [connection?.subject]);
+
+  useEffect(() => {
+    if (kind !== "materials" || !initialPrintImages) {
+      return undefined;
+    }
+    let cancelled = false;
+    const epoch = accountEpochRef.current;
+    void (async () => {
+      for (const role of ["white_card", "black_card"] as const) {
+        const file = initialPrintImages[role];
+        if (!file) {
+          continue;
+        }
+        try {
+          const data = await prepareFeedbackImage(file);
+          if (!cancelled && mountedRef.current && epoch === accountEpochRef.current) {
+            setPrintImages((previous) =>
+              previous.some((item) => item.role === role)
+                ? previous
+                : [...previous, { key: nextPrintPhotoKey(), role, data }],
+            );
+          }
+        } catch {
+          // Prefill is optional; the user can still attach or replace photos.
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [kind, initialPrintImages, connection?.subject]);
 
   useEffect(() => {
     setOwnSource(null);
@@ -1702,6 +1751,7 @@ export function ContributionDialog({
   onClose,
   queueId,
   revision,
+  initialPrintImages,
 }: {
   kind: ResourceKind;
   resourceKey?: string;
@@ -1709,6 +1759,7 @@ export function ContributionDialog({
   onClose: () => void;
   queueId?: string;
   revision?: OwnedRevision;
+  initialPrintImages?: Partial<Record<PrintImageRole, File | null>>;
 }) {
   if (!resourceKey) {
     return <ContributionHistoryDialog onClose={onClose} />;
@@ -1721,6 +1772,7 @@ export function ContributionDialog({
       onClose={onClose}
       queueId={queueId}
       revision={revision}
+      initialPrintImages={initialPrintImages}
     />
   );
 }

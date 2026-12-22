@@ -15,6 +15,9 @@ from core.material_color_solver import MaterialParams
 from core.material_cache import default_cache_directory
 
 
+COMPILED_ENGINE = solver.kernels.ENGINE
+
+
 def _match_files(root: Path) -> list[Path]:
     return sorted((default_cache_directory(root) / "dynamic-matches").glob("matches-*.npz"))
 
@@ -56,7 +59,7 @@ def _solve(targets: np.ndarray, cache_root: Path, **overrides):
 @pytest.fixture(autouse=True)
 def _use_exact_numpy(monkeypatch: pytest.MonkeyPatch) -> None:
     # Exercise the production exact fallback without paying a JIT startup per child.
-    monkeypatch.setattr(solver, "_NUMBA_AVAILABLE", False)
+    monkeypatch.setattr(solver.kernels, "ENGINE", "numpy")
 
 
 def test_preview_then_generate_reuses_every_exact_layer_option_in_input_order(
@@ -98,7 +101,7 @@ def test_local_color_edit_searches_only_new_unique_rgb(
 
 
 def _read_saved_in_new_process(cache_root: str, targets: np.ndarray, connection) -> None:
-    solver._NUMBA_AVAILABLE = False
+    solver.kernels.ENGINE = "numpy"
 
     def forbidden_search(*_args, **_kwargs):
         raise AssertionError("the new process recomputed a saved target")
@@ -136,13 +139,13 @@ def test_independent_worker_restores_matches_without_search(tmp_path: Path) -> N
         receiving.close()
 
 
-@pytest.mark.parametrize("numba_available", [False, True])
+@pytest.mark.parametrize("compiled", [False, True])
 def test_cached_raw_frontiers_are_bitwise_equal_to_direct_exact_search(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, numba_available: bool,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, compiled: bool,
 ) -> None:
     import core.material_dynamic_match_cache as cache
 
-    monkeypatch.setattr(solver, "_NUMBA_AVAILABLE", numba_available)
+    monkeypatch.setattr(solver.kernels, "ENGINE", COMPILED_ENGINE if compiled else "numpy")
     targets = np.asarray([[205, 70, 55], [75, 85, 180], [170, 140, 160]], dtype=np.uint8)
     materials = _materials()
     config = solver.DynamicMaterialSolveConfig(5, 7, 0.5)
@@ -151,11 +154,11 @@ def test_cached_raw_frontiers_are_bitwise_equal_to_direct_exact_search(
         material_candidate_budget=2048, catalog_cache_root=tmp_path,
     ).catalog
     direct = solver.search_dynamic_catalog_exact(targets, catalog, 5, 7)
-    assert direct.engine == ("numba" if numba_available else "numpy")
+    assert direct.engine == (COMPILED_ENGINE if compiled else "numpy")
     arguments = dict(
         targets=targets, catalog=catalog, materials=materials, backing_material_index=0,
         layer_height_mm=0.08, substrate="white", config=config, candidate_budget=2048,
-        search_engine_policy="numba-then-numpy" if numba_available else "numpy",
+        search_engine_policy=f"{COMPILED_ENGINE}-then-numpy" if compiled else "numpy",
         cache_root=tmp_path,
     )
     cold = cache.load_or_search_dynamic_matches(
@@ -396,24 +399,24 @@ def test_corrupt_artifact_is_rebuilt_without_changing_exact_results(
     assert searched == []
 
 
-def test_transient_numpy_fallback_does_not_fill_a_numba_signature(
+def test_transient_numpy_fallback_does_not_fill_a_compiled_signature(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(solver, "_NUMBA_AVAILABLE", True)
+    monkeypatch.setattr(solver.kernels, "ENGINE", COMPILED_ENGINE)
     targets = np.asarray([[205, 70, 55], [75, 85, 180]], dtype=np.uint8)
 
-    def fail_numba(*_args, **_kwargs):
-        raise RuntimeError("injected transient JIT failure")
+    def fail_compiled(*_args, **_kwargs):
+        raise RuntimeError("injected transient kernel failure")
 
     with monkeypatch.context() as patch:
-        patch.setattr(solver, "_search_exact_numba", fail_numba)
+        patch.setattr(solver, "_search_exact_compiled", fail_compiled)
         fallback = _solve(targets, tmp_path)
     assert fallback.engine == "numpy"
-    assert _match_files(tmp_path) == [], "NumPy fallback must not be saved under a Numba signature"
+    assert _match_files(tmp_path) == [], "NumPy fallback must not be saved under a compiled signature"
     recovered = _solve(targets, tmp_path)
-    assert recovered.engine == "numba"
+    assert recovered.engine == COMPILED_ENGINE
     monkeypatch.setattr(solver, "search_dynamic_catalog_exact", lambda *_a, **_k: pytest.fail(
-        "the recovered Numba result should be reusable",
+        "the recovered compiled result should be reusable",
     ))
     assert _solve(targets, tmp_path) == recovered
 
@@ -423,28 +426,28 @@ def test_partial_hit_then_engine_fallback_never_mixes_float64_frontiers(
 ) -> None:
     targets = np.asarray([[205, 70, 55], [75, 85, 180]], dtype=np.uint8)
     expected_numpy = _solve(targets, tmp_path / "numpy-reference")
-    monkeypatch.setattr(solver, "_NUMBA_AVAILABLE", True)
-    original_numba = solver._search_exact_numba
+    monkeypatch.setattr(solver.kernels, "ENGINE", COMPILED_ENGINE)
+    original_compiled = solver._search_exact_compiled
 
-    def one_ulp_numba_variation(*args, **kwargs):
+    def one_ulp_compiled_variation(*args, **kwargs):
         # Float64 scalar/vector math need not be bit-identical on every host.
         # A bounded, valid one-ULP perturbation makes mixed-engine rows visible.
-        indices, values, fixed = original_numba(*args, **kwargs)
+        indices, values, fixed = original_compiled(*args, **kwargs)
         return indices, np.nextafter(values, np.inf), np.nextafter(fixed, np.inf)
 
     with monkeypatch.context() as patch:
-        patch.setattr(solver, "_search_exact_numba", one_ulp_numba_variation)
+        patch.setattr(solver, "_search_exact_compiled", one_ulp_compiled_variation)
         _solve(targets[:1], tmp_path)
     path = _match_files(tmp_path)[0]
     original_bytes = path.read_bytes()
 
-    def fail_numba(*_args, **_kwargs):
-        raise RuntimeError("injected transient JIT failure")
+    def fail_compiled(*_args, **_kwargs):
+        raise RuntimeError("injected transient kernel failure")
 
-    monkeypatch.setattr(solver, "_search_exact_numba", fail_numba)
+    monkeypatch.setattr(solver, "_search_exact_compiled", fail_compiled)
     result = _solve(targets, tmp_path)
     assert result == expected_numpy
-    assert path.read_bytes() == original_bytes, "fallback must not alter existing Numba rows"
+    assert path.read_bytes() == original_bytes, "fallback must not alter existing compiled rows"
 
 
 def test_atomic_write_failure_keeps_previous_valid_artifact(
@@ -561,7 +564,7 @@ def _concurrent_solve(
 ) -> None:
     import core.material_dynamic_match_cache as cache
 
-    solver._NUMBA_AVAILABLE = False
+    solver.kernels.ENGINE = "numpy"
     original_enter = cache._DynamicCatalogKeyLock.__enter__
     original_search = solver.search_dynamic_catalog_exact
     searched = []
@@ -678,3 +681,20 @@ def test_signature_churn_does_not_accumulate_per_signature_lock_files(
         _solve(np.asarray([[170, 140, 160]], dtype=np.uint8), tmp_path)
     locks = list((default_cache_directory(tmp_path) / "dynamic-matches").glob("*.lock"))
     assert len(locks) <= 33
+
+
+def test_native_and_numba_frontiers_have_separate_cache_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    native = pytest.importorskip("lumina_kernels")
+    from core import _numba_kernels as reference
+
+    monkeypatch.setattr(native, "ENGINE", COMPILED_ENGINE)
+    targets = np.asarray([[205, 70, 55], [75, 85, 180]], dtype=np.uint8)
+    with monkeypatch.context() as patch:
+        patch.setattr(solver, "kernels", reference)
+        assert _solve(targets, tmp_path).engine == reference.ENGINE
+    assert _solve(targets, tmp_path).engine == "native"
+    assert len(_match_files(tmp_path)) == 2
+    monkeypatch.setattr(solver, "search_dynamic_catalog_exact", lambda *_a, **_k: pytest.fail("cache miss"))
+    assert _solve(targets, tmp_path).engine == "native"

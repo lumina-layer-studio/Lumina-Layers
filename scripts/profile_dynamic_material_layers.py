@@ -574,7 +574,8 @@ def _compare_search_backends(
             numpy_result.fixed_max_delta_e00
         ),
     }
-    if not dynamic_solver._NUMBA_AVAILABLE:
+    engine = dynamic_solver.kernels.ENGINE
+    if engine == "numpy":
         return {
             "status": "numba_unavailable",
             "numpy": numpy_payload,
@@ -590,15 +591,15 @@ def _compare_search_backends(
         max_layers,
         prefer_numba=True,
     )
-    if preferred_result.engine != "numba":
+    if preferred_result.engine != engine:
         return {
-            "status": "numba_execution_fell_back_to_numpy",
+            "status": f"{engine}_execution_fell_back_to_numpy",
             "numpy": numpy_payload,
-            "numba": None,
+            engine: None,
             "exact_identity": None,
             "numeric_identity_at_1e-12": None,
         }
-    numba_payload = {
+    compiled_payload = {
         "engine": preferred_result.engine,
         "indices_sha256": _array_digest(
             preferred_result.cumulative_best_candidate_indices
@@ -637,7 +638,7 @@ def _compare_search_backends(
     return {
         "status": "compared",
         "numpy": numpy_payload,
-        "numba": numba_payload,
+        engine: compiled_payload,
         # The candidate indices define the visible recipe/result identity.
         # CIEDE2000 is evaluated by different numeric kernels, so keep the
         # bitwise distance check separate from the meaningful solver contract.
@@ -827,11 +828,11 @@ def _git_revision() -> str | None:
 
 
 def _machine_info() -> dict[str, Any]:
-    try:
-        import numba
+    from importlib.metadata import PackageNotFoundError, version
 
-        numba_version: str | None = str(numba.__version__)
-    except ImportError:
+    try:
+        numba_version = version("numba")
+    except PackageNotFoundError:
         numba_version = None
     return {
         "platform": platform.platform(),
@@ -841,7 +842,8 @@ def _machine_info() -> dict[str, Any]:
         "python_version": platform.python_version(),
         "python_implementation": platform.python_implementation(),
         "numpy_version": np.__version__,
-        "numba_available": bool(dynamic_solver._NUMBA_AVAILABLE),
+        "numba_available": numba_version is not None,
+        "search_engine": dynamic_solver.kernels.ENGINE,
         "numba_version": numba_version,
         "git_revision": _git_revision(),
     }
@@ -966,7 +968,8 @@ def _build_report(args: argparse.Namespace) -> dict[str, Any]:
                     "runs": warm_runs,
                     "summary": _summarize_runs(warm_runs),
                 },
-                "numpy_numba_identity": backend_identity,
+                ("numpy_native_identity" if dynamic_solver.kernels.ENGINE == "native"
+                 else "numpy_numba_identity"): backend_identity,
                 "puzzle_preview_analysis_reuse": {
                     "reuse": puzzle_reuse,
                     "legacy_re_solve_reference": {

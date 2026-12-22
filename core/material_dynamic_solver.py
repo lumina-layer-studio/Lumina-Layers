@@ -13,21 +13,8 @@ from typing import TYPE_CHECKING, Any, Callable, Sequence
 
 import numpy as np
 
-try:
-    from numba import njit
-
-    _NUMBA_AVAILABLE = True
-except ImportError:  # pragma: no cover - exercised through import isolation
-    _NUMBA_AVAILABLE = False
-
-    def njit(*args, **_kwargs):
-        """Return a no-op decorator when Numba is not installed."""
-
-        if args and callable(args[0]):
-            return args[0]
-        return lambda function: function
-
 from api.worker_diagnostics import report_worker_stage
+from core._kernel_backend import kernels
 from core.colorchecker.color_metrics import delta_e_2000
 from core.material_cache import MaterialSolverCache, _pack_srgb, canonical_palette_order
 from core.material_candidate_cache import (
@@ -371,8 +358,7 @@ class ExactDynamicSearchResult:
             candidate index. 与每个最佳候选索引对应的精确 CIEDE2000 值。
         fixed_max_delta_e00: Exact fixed-maximum baseline for every target.
             每个目标颜色对应的精确固定最大层数基线。
-        engine: Engine that produced the result, either ``"numba"`` or
-            ``"numpy"``. 生成结果的引擎，为 ``"numba"`` 或 ``"numpy"``。
+        engine: Exact search backend (native, numba or numpy). 精确搜索引擎。
     """
 
     cumulative_best_candidate_indices: np.ndarray
@@ -405,8 +391,8 @@ class ExactDynamicSearchResult:
             raise ValueError("cumulative Delta-E00 values must match candidate indices")
         if fixed.shape != (indices.shape[0],):
             raise ValueError("fixed_max_delta_e00 must have shape (T,)")
-        if self.engine not in {"numba", "numpy"}:
-            raise ValueError("engine must be 'numba' or 'numpy'")
+        if self.engine not in {"native", "numba", "numpy"}:
+            raise ValueError("engine must be 'native', 'numba' or 'numpy'")
         for name, array in (
             ("cumulative_best_candidate_indices", indices),
             ("cumulative_best_delta_e00", values),
@@ -449,124 +435,8 @@ class ExactDynamicSearchResult:
         return self.engine
 
 
-def _delta_e00_scalar_components(
-    lightness1: float,
-    a1: float,
-    b1: float,
-    lightness2: float,
-    a2: float,
-    b2: float,
-) -> float:
-    chroma1 = math.sqrt(a1 * a1 + b1 * b1)
-    chroma2 = math.sqrt(a2 * a2 + b2 * b2)
-    mean_chroma = (chroma1 + chroma2) / 2.0
-    mean_chroma_seventh = mean_chroma**7
-    compensation = 0.5 * (
-        1.0
-        - math.sqrt(
-            mean_chroma_seventh / (mean_chroma_seventh + 25.0**7)
-        )
-    )
-
-    adjusted_a1 = a1 * (1.0 + compensation)
-    adjusted_a2 = a2 * (1.0 + compensation)
-    adjusted_chroma1 = math.sqrt(adjusted_a1**2 + b1**2)
-    adjusted_chroma2 = math.sqrt(adjusted_a2**2 + b2**2)
-    hue1 = math.degrees(math.atan2(b1, adjusted_a1)) % 360.0
-    hue2 = math.degrees(math.atan2(b2, adjusted_a2)) % 360.0
-
-    delta_lightness = lightness2 - lightness1
-    delta_chroma = adjusted_chroma2 - adjusted_chroma1
-    if adjusted_chroma1 * adjusted_chroma2 == 0.0:
-        delta_hue_degrees = 0.0
-    elif abs(hue2 - hue1) <= 180.0:
-        delta_hue_degrees = hue2 - hue1
-    elif hue2 - hue1 > 180.0:
-        delta_hue_degrees = hue2 - hue1 - 360.0
-    else:
-        delta_hue_degrees = hue2 - hue1 + 360.0
-    delta_hue = (
-        2.0
-        * math.sqrt(adjusted_chroma1 * adjusted_chroma2)
-        * math.sin(math.radians(delta_hue_degrees / 2.0))
-    )
-
-    mean_lightness = (lightness1 + lightness2) / 2.0
-    mean_adjusted_chroma = (adjusted_chroma1 + adjusted_chroma2) / 2.0
-    if adjusted_chroma1 * adjusted_chroma2 == 0.0:
-        mean_hue = hue1 + hue2
-    elif abs(hue1 - hue2) <= 180.0:
-        mean_hue = (hue1 + hue2) / 2.0
-    elif hue1 + hue2 < 360.0:
-        mean_hue = (hue1 + hue2 + 360.0) / 2.0
-    else:
-        mean_hue = (hue1 + hue2 - 360.0) / 2.0
-
-    hue_rotation = (
-        1.0
-        - 0.17 * math.cos(math.radians(mean_hue - 30.0))
-        + 0.24 * math.cos(math.radians(2.0 * mean_hue))
-        + 0.32 * math.cos(math.radians(3.0 * mean_hue + 6.0))
-        - 0.20 * math.cos(math.radians(4.0 * mean_hue - 63.0))
-    )
-    lightness_scale = 1.0 + (
-        0.015 * (mean_lightness - 50.0) ** 2
-        / math.sqrt(20.0 + (mean_lightness - 50.0) ** 2)
-    )
-    chroma_scale = 1.0 + 0.045 * mean_adjusted_chroma
-    hue_scale = 1.0 + 0.015 * mean_adjusted_chroma * hue_rotation
-
-    mean_adjusted_chroma_seventh = mean_adjusted_chroma**7
-    rotation_chroma = 2.0 * math.sqrt(
-        mean_adjusted_chroma_seventh
-        / (mean_adjusted_chroma_seventh + 25.0**7)
-    )
-    rotation_angle = 30.0 * math.exp(-((mean_hue - 275.0) / 25.0) ** 2)
-    rotation_term = -math.sin(math.radians(2.0 * rotation_angle)) * rotation_chroma
-
-    lightness_term = delta_lightness / lightness_scale
-    chroma_term = delta_chroma / chroma_scale
-    hue_term = delta_hue / hue_scale
-    return math.sqrt(
-        lightness_term**2
-        + chroma_term**2
-        + hue_term**2
-        + rotation_term * chroma_term * hue_term
-    )
-
-
-_delta_e00_numba_components = njit(cache=True, fastmath=False)(
-    _delta_e00_scalar_components
-)
-
-
-def _delta_e00_scalar(lab1: np.ndarray, lab2: np.ndarray) -> float:
-    first = np.asarray(lab1, dtype=np.float64)
-    second = np.asarray(lab2, dtype=np.float64)
-    return _delta_e00_scalar_components(
-        float(first[0]),
-        float(first[1]),
-        float(first[2]),
-        float(second[0]),
-        float(second[1]),
-        float(second[2]),
-    )
-
-
 def _delta_e00_numpy(lab1: np.ndarray, lab2: np.ndarray) -> np.ndarray:
     return np.asarray(delta_e_2000(lab1, lab2), dtype=np.float64)
-
-
-@njit(cache=True, fastmath=False)
-def _delta_e00_numba_scalar(lab1: np.ndarray, lab2: np.ndarray) -> float:
-    return _delta_e00_numba_components(
-        lab1[0],
-        lab1[1],
-        lab1[2],
-        lab2[0],
-        lab2[1],
-        lab2[2],
-    )
 
 
 def _search_exact_numpy(
@@ -634,59 +504,7 @@ def _search_exact_numpy(
     return best_indices, best_values, fixed_max_values
 
 
-@njit(nogil=True, fastmath=False, cache=True)
-def _search_exact_numba_kernel(
-    target_lab: np.ndarray,
-    candidate_lab: np.ndarray,
-    minimum_actual_layer_counts: np.ndarray,
-    max_layer_reachable: np.ndarray,
-    min_layer_count: int,
-    max_layer_count: int,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    target_count = target_lab.shape[0]
-    candidate_count = candidate_lab.shape[0]
-    cap_count = max_layer_count - min_layer_count + 1
-    best_indices = np.full((target_count, cap_count), -1, dtype=np.int64)
-    best_values = np.full((target_count, cap_count), np.inf, dtype=np.float64)
-    fixed_max_values = np.full(target_count, np.inf, dtype=np.float64)
-
-    for target_index in range(target_count):
-        target_lightness = target_lab[target_index, 0]
-        target_a = target_lab[target_index, 1]
-        target_b = target_lab[target_index, 2]
-        for candidate_index in range(candidate_count):
-            candidate_value = _delta_e00_numba_components(
-                target_lightness,
-                target_a,
-                target_b,
-                candidate_lab[candidate_index, 0],
-                candidate_lab[candidate_index, 1],
-                candidate_lab[candidate_index, 2],
-            )
-            first_cap = minimum_actual_layer_counts[candidate_index]
-            if first_cap < min_layer_count:
-                first_cap = min_layer_count
-            first_cap_offset = first_cap - min_layer_count
-            for cap_index in range(first_cap_offset, cap_count):
-                current_value = best_values[target_index, cap_index]
-                current_index = best_indices[target_index, cap_index]
-                if candidate_value < current_value or (
-                    candidate_value == current_value
-                    and (current_index < 0 or candidate_index < current_index)
-                ):
-                    best_values[target_index, cap_index] = candidate_value
-                    best_indices[target_index, cap_index] = candidate_index
-
-            if (
-                max_layer_reachable[candidate_index]
-                and candidate_value < fixed_max_values[target_index]
-            ):
-                fixed_max_values[target_index] = candidate_value
-
-    return best_indices, best_values, fixed_max_values
-
-
-def _search_exact_numba_block(
+def _search_exact_compiled_block(
     target_lab: np.ndarray,
     candidate_lab: np.ndarray,
     minimum_actual_layer_counts: np.ndarray,
@@ -695,13 +513,13 @@ def _search_exact_numba_block(
     max_layer_count: int,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     with task_parallelism_worker_scope():
-        return _search_exact_numba_kernel(
+        return kernels.search_exact(
             target_lab, candidate_lab, minimum_actual_layer_counts,
             max_layer_reachable, min_layer_count, max_layer_count,
         )
 
 
-def _search_exact_numba(
+def _search_exact_compiled(
     target_lab: np.ndarray,
     candidate_lab: np.ndarray,
     minimum_actual_layer_counts: np.ndarray,
@@ -709,11 +527,9 @@ def _search_exact_numba(
     min_layer_count: int,
     max_layer_count: int,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Parallelize independent target rows without Numba's process-wide runtime.
+    """Schedule GIL-free target blocks under the existing worker budget.
 
-    OpenMP can conflict with the native 3MF writer, while Numba's workqueue
-    aborts on concurrent requests. GIL-free blocks use Lumina's bounded thread
-    scheduling and keep candidate order and exact per-target reductions intact.
+    Candidate order and per-target reductions stay local to each block.
     """
     plan = resolve_task_parallelism_plan(
         "material",
@@ -730,11 +546,11 @@ def _search_exact_numba(
         min_layer_count, max_layer_count,
     )
     if plan.workers == 1:
-        return _search_exact_numba_block(target_lab, *shared_args)
+        return _search_exact_compiled_block(target_lab, *shared_args)
 
     blocks = np.array_split(target_lab, plan.workers)
     with ThreadPoolExecutor(max_workers=plan.workers) as executor:
-        futures = [executor.submit(_search_exact_numba_block, block, *shared_args) for block in blocks]
+        futures = [executor.submit(_search_exact_compiled_block, block, *shared_args) for block in blocks]
         results = [future.result() for future in futures]
     return (
         np.concatenate([result[0] for result in results]),
@@ -921,14 +737,13 @@ def search_dynamic_catalog_exact(
         catalog: Losslessly deduplicated dynamic candidate catalog.
             无损去重后的动态候选目录。
         min_layer_count: First allowed layer cap in the inclusive range
-            ``5..10``. 最小允许层数上限，取值范围为 ``5..10``（含边界）。
-        max_layer_count: Last allowed layer cap in the inclusive range ``5..10``;
+            ``5..30``. 最小允许层数上限，取值范围为 ``5..30``（含边界）。
+        max_layer_count: Last allowed layer cap in the inclusive range ``5..30``;
             it must not be less than ``min_layer_count`` or exceed the catalog
-            recipe width. 最大允许层数上限，取值范围为 ``5..10``（含边界），
+            recipe width. 最大允许层数上限，取值范围为 ``5..30``（含边界），
             不得小于 ``min_layer_count`` 或超过目录配方宽度。
-        prefer_numba: Try the exact parallel Numba engine before the exact
-            chunked NumPy engine. 是否优先尝试精确并行 Numba 引擎，再回退到
-            精确分块 NumPy 引擎。
+        prefer_numba: Legacy flag for preferring the compiled engine.
+            False selects exact NumPy. 为兼容旧调用保留，关闭时使用 NumPy。
 
     Returns:
         ExactDynamicSearchResult: Exact cumulative frontiers, fixed-maximum
@@ -974,7 +789,7 @@ def search_dynamic_catalog_exact(
     if targets.shape[0] == 0:
         target_lab = np.empty((0, 3), dtype=np.float64)
     else:
-        target_lab = np.asarray(rgb_to_lab(targets), dtype=np.float64)
+        target_lab = np.ascontiguousarray(rgb_to_lab(targets), dtype=np.float64)
 
     kernel_arguments = (
         target_lab,
@@ -984,18 +799,18 @@ def search_dynamic_catalog_exact(
         normalized_min,
         normalized_max,
     )
-    numba_error: Exception | None = None
-    if prefer_numba and _NUMBA_AVAILABLE:
+    compiled_error: Exception | None = None
+    if prefer_numba and kernels.ENGINE != "numpy":
         try:
-            indices, values, fixed = _search_exact_numba(*kernel_arguments)
+            indices, values, fixed = _search_exact_compiled(*kernel_arguments)
             return ExactDynamicSearchResult(
                 cumulative_best_candidate_indices=indices,
                 cumulative_best_delta_e00=values,
                 fixed_max_delta_e00=fixed,
-                engine="numba",
+                engine=kernels.ENGINE,
             )
         except Exception as exc:
-            numba_error = exc
+            compiled_error = exc
 
     try:
         indices, values, fixed = _search_exact_numpy(*kernel_arguments)
@@ -1006,8 +821,8 @@ def search_dynamic_catalog_exact(
             engine="numpy",
         )
     except Exception as exc:
-        if numba_error is not None:
-            message = "exact dynamic search failed in both numba and numpy engines"
+        if compiled_error is not None:
+            message = f"exact dynamic search failed in both {kernels.ENGINE} and numpy engines"
         else:
             message = "exact dynamic search failed in the numpy engine"
         raise DynamicMaterialSolverError(message) from exc
@@ -1668,7 +1483,7 @@ def solve_dynamic_material_colors(
             searcher=lambda missing: search_dynamic_catalog_exact(
                 missing, catalog, config.min_layer_count, config.max_layer_count,
             ),
-            search_engine_policy="numba-then-numpy" if _NUMBA_AVAILABLE else "numpy",
+            search_engine_policy=(f"{kernels.ENGINE}-then-numpy" if kernels.ENGINE != "numpy" else "numpy"),
             cache_root=catalog_cache_root,
         )
     matches = _build_dynamic_color_matches(

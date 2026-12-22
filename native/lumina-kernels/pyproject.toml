@@ -1,0 +1,20 @@
+[build-system]
+requires = ["scikit-build-core==1.0.3", "nanobind==3.1.0", "cmake==4.3.4", "ninja==1.13.2"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "lumina-kernels"
+version = "0.1.0"
+description = "Indexed layered surfaces and exact CIEDE2000 material search for Lumina-Layers"
+readme = "README.md"
+requires-python = ">=3.12,<3.15"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE", "LICENSE.nanobind", "LICENSE.robin-map"]
+dependencies = ["numpy>=2,<3"]
+
+[project.urls]
+Repository = "https://github.com/lumina-layer-studio/Lumina-Layers"
+
+[tool.scikit-build]
+cmake.build-type = "Release"
+wheel.packages = ["python/lumina_kernels"]

@@ -39,11 +39,10 @@ concurrency:
 jobs:
   source-install:
     name: PyPI source install (${{ matrix.runner }})
-    if: matrix.runner != 'macos-15' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, windows-2022, macos-15-intel, macos-15]
+        runner: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-24.04","windows-2022","macos-15-intel","macos-15"]' || '["ubuntu-24.04","windows-2022","macos-15-intel"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     env:

@@ -53,20 +53,11 @@ permissions:
 jobs:
   wheels:
     name: ${{ matrix.id }}
-    if: matrix.runner != 'macos-15' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - id: linux-x86_64
-            runner: ubuntu-24.04
-          - id: windows-amd64
-            runner: windows-2022
-          - id: macos-arm64
-            runner: macos-15
-          - id: macos-x86_64
-            runner: macos-15-intel
+        include: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '[{"id":"linux-x86_64","runner":"ubuntu-24.04"},{"id":"windows-amd64","runner":"windows-2022"},{"id":"macos-arm64","runner":"macos-15"},{"id":"macos-x86_64","runner":"macos-15-intel"}]' || '[{"id":"linux-x86_64","runner":"ubuntu-24.04"},{"id":"windows-amd64","runner":"windows-2022"},{"id":"macos-x86_64","runner":"macos-15-intel"}]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Check out SVG 0.3.5 release tests

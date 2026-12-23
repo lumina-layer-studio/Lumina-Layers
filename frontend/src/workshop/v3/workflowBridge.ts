@@ -1,3 +1,4 @@
+import { tRuntime } from "../../i18n/runtime";
 import { useProjectSessionStore } from "../../stores/projectSessionStore";
 import { workshopV3Registry } from "./registry";
 import type {
@@ -77,7 +78,7 @@ export function evaluateWorkshopFormExportGuard(
       formId: activeForm.formId,
       providerId: activeForm.providerId,
       providerVersion: activeForm.providerVersion,
-      message: `Creative form "${activeForm.formId}" requires provider "${activeForm.providerId}@${activeForm.providerVersion}" (schema v${activeForm.schemaVersion}). Re-enable the plugin or duplicate as a flat project before exporting.`,
+      message: tRuntime("workshop.form.missing"),
     };
   }
   return { allowed: true, missingPlugin: false };

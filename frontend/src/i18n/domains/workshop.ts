@@ -1,6 +1,14 @@
 import type { TranslationEntry } from "../translations";
 
 export const workshopTranslations: Record<string, TranslationEntry> = {
+  "workshop.form.title": {
+    zh: "创作形态",
+    en: "Creative Form",
+  },
+  "workshop.form.missing": {
+    zh: "此项目需要的形态插件不可用。请安装或启用匹配的版本，或创建基础平面副本后再导出。",
+    en: "The form plugin for this project is unavailable. Install or enable the matching version, or create a flat copy before exporting.",
+  },
   "workshop.title": {
     zh: "创意工坊",
     en: "Creative Workshop",

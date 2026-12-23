@@ -11,14 +11,9 @@ import { WebSerialLeaseController, classifyWebSerialError } from "../serial/webS
 import { matchHardwareCandidatesLocally } from "../v3/HardwareConnectBar";
 import { workshopV3Registry } from "../v3/registry";
 import { WorkshopV3Runtime } from "../v3/loader";
-import {
-  BUILTIN_FRAME_FORM_ID,
-  BUILTIN_FRAME_MANIFEST,
-  BUILTIN_FRAME_PLUGIN_ID,
-  BUILTIN_FRAME_PROVIDER_ID,
-  frameReferencePluginExports,
-  buildPictureFramePlan,
-} from "../v3/builtin/frameReferencePlugin";
+import { activateTestForm, testForm } from "./testFormPlugin";
+import type { V3PluginHostApi } from "../v3/hostApi";
+import { workshopV3Runtime } from "../v3/loader";
 import {
   buildWorkflowSnapshotFromConverter,
   evaluateWorkshopFormExportGuard,
@@ -26,7 +21,6 @@ import {
 } from "../v3/workflowBridge";
 import { captureConverterDocument, generatedSceneInputsChanged } from "../../stores/converter/document";
 import { DEFAULT_STATE } from "../../stores/converter/store";
-import type { WorkshopFormSelection } from "../v3/workflowTypes";
 
 describe("Workshop v3 serial hello protocol & Web Serial adapter (P1-04)", () => {
   it("parses valid fragmented hello_ack, rejects split-chunk conflicting acks, and preserves trailing bytes", () => {
@@ -322,7 +316,7 @@ describe("Workshop v3 runtime concurrency, revoke-first teardown, no auto option
       return new Response("{}", { status: 200 });
     }) as unknown as typeof fetch;
 
-    let capturedHost: Parameters<typeof frameReferencePluginExports.activate>[0] | null = null;
+    let capturedHost: V3PluginHostApi | null = null;
     await runtime.activate(
       {
         manifestVersion: 3,
@@ -383,33 +377,8 @@ describe("Workshop v3 runtime concurrency, revoke-first teardown, no auto option
 
 describe("Workshop v3 creative form guard & strict provider/version/schema matching (P1-10)", () => {
   it("validates exact formId + providerId + providerVersion + schemaVersion and blocks missing/mismatched providers", async () => {
-    const runtime = new WorkshopV3Runtime();
-    runtime.registerBuiltinModule(BUILTIN_FRAME_PLUGIN_ID, frameReferencePluginExports);
-    runtime.configureWorkflowBridge(
-      () =>
-        buildWorkflowSnapshotFromConverter(
-          {
-            imageFile: null,
-            target_width_mm: 40,
-            target_height_mm: 24,
-            face_orientation: "up",
-            layer_height_mm: 0.08,
-            workshopForm: null,
-          },
-          1,
-        ),
-      () => () => {},
-    );
-    await runtime.activate(BUILTIN_FRAME_MANIFEST);
-
-    const validForm: WorkshopFormSelection = {
-      formId: BUILTIN_FRAME_FORM_ID,
-      providerId: BUILTIN_FRAME_PROVIDER_ID,
-      providerVersion: "1.0.0",
-      schemaVersion: 1,
-      params: { borderWidthMm: 8, backplateThicknessMm: 1.6, hangingHoleDiameterMm: 4, frameSlotIndex: 1 },
-      managedAssetRefs: [],
-    };
+    await activateTestForm();
+    const validForm = testForm;
     expect(evaluateWorkshopFormExportGuard(validForm).allowed).toBe(true);
 
     // Mismatched providerId MUST be blocked
@@ -442,22 +411,18 @@ describe("Workshop v3 creative form guard & strict provider/version/schema match
     const plan = await generateActiveFormPlan(snapshot, new AbortController().signal);
     expect(plan).not.toBeNull();
     expect(plan!.sourceRevision).toBe(7);
-    for (const [borderWidthMm, expected] of [[2, undefined], [3, 1], [6, 4]] as const) {
-      const frame = buildPictureFramePlan(snapshot, { borderWidthMm });
-      expect(frame.parts.find(part => part.kind === "cylindrical_hole")?.holeDiameterMm).toBe(expected);
-    }
-    expect(plan!.boundingBoxMm).toEqual({ width: 56, height: 40, depth: 2.8 });
+    expect(plan!.boundingBoxMm).toEqual({ width: 40, height: 24, depth: 2 });
 
     const stateBefore = { ...DEFAULT_STATE, workshopForm: validForm };
     const stateAfter = {
       ...DEFAULT_STATE,
-      workshopForm: { ...validForm, params: { ...validForm.params, borderWidthMm: 12 } },
+      workshopForm: { ...validForm, params: { ...validForm.params, depth: 3 } },
     };
-    expect(captureConverterDocument(stateBefore).workshopForm?.params.borderWidthMm).toBe(8);
+    expect(captureConverterDocument(stateBefore).workshopForm?.params.depth).toBe(2);
     expect(generatedSceneInputsChanged(stateBefore, stateAfter)).toBe(true);
 
     // Disabling plugin immediately blocks export
-    await runtime.dispose(BUILTIN_FRAME_PLUGIN_ID);
+    await workshopV3Runtime.dispose("lab.forms");
     expect(evaluateWorkshopFormExportGuard(validForm).allowed).toBe(false);
   });
 });

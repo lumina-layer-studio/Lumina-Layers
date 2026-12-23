@@ -1945,9 +1945,7 @@ export default function BasicSettings() {
         )}
       </Block>
 
-      <Block>
-        <ConverterWorkshopFormSection />
-      </Block>
+      <ConverterWorkshopFormSection />
 
       <ImportConfirmDialog
         open={importDialogOpen}

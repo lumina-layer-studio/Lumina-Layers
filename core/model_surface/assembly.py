@@ -1972,6 +1972,8 @@ def _exact_min_back_wall_depth_mm(
     # Branch-and-bound: highest back-facing triangles first (smallest possible depth).
     order = cand_indices[np.argsort(-tri_max_w[cand_indices])]
     prepared_polygon = prep(polygon)
+    # Chords between staggered float32 STL rim vertices can drift up to 0.6 µm.
+    rim_tolerance_mm = 6e-4
     inner_polygon = None
     prepared_inner = None
     has_inner = False
@@ -1992,7 +1994,9 @@ def _exact_min_back_wall_depth_mm(
         t_min_w = float(tri_min_w[idx])
         nw_val = float(tri_nw[idx])
 
-        if nw_val < -1e-7 and abs(denom) > 2e-10:
+        # A long wall can have a real taper even at a near-vertical angle.
+        near_vertical = abs(nw_val) <= 1e-3 and abs(nw_val) * (t_max_w - t_min_w) <= rim_tolerance_mm
+        if nw_val < -1e-7 and not near_vertical and abs(denom) > 2e-10:
             inv_denom = 1.0 / denom
             if t_max_w > max_w_surf + 1e-6:
                 clipped = _clip_triangle_to_max_w(
@@ -2075,7 +2079,7 @@ def _exact_min_back_wall_depth_mm(
             p_a, p_b = best_pair
             seg = sg.LineString([(p_a[0], p_a[1]), (p_b[0], p_b[1])])
             if inner_polygon is None:
-                inner_polygon = polygon.buffer(-1e-4)
+                inner_polygon = polygon.buffer(-rim_tolerance_mm)
                 has_inner = (not inner_polygon.is_empty) and inner_polygon.area > 0.0
                 prepared_inner = prep(inner_polygon) if has_inner else None
             if has_inner and prepared_inner is not None:

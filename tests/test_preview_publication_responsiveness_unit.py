@@ -137,13 +137,17 @@ def test_health_responds_before_preview_publication_is_released(
 
         monkeypatch.setattr(preview, "hydrate_preview_cache", blocked_hydrate)
     else:
-        register_bytes = registry.register_bytes
+        register_path = registry.register_path
 
         def blocked_register(*args: Any, **kwargs: Any) -> str:
-            block_until_released()
-            return register_bytes(*args, **kwargs)
+            filename = kwargs.get("filename")
+            if filename is None and len(args) >= 3:
+                filename = args[2]
+            if filename == "preview.png":
+                block_until_released()
+            return register_path(*args, **kwargs)
 
-        monkeypatch.setattr(registry, "register_bytes", blocked_register)
+        monkeypatch.setattr(registry, "register_path", blocked_register)
 
     upload = io.BytesIO(Path(result["preview_png_path"]).read_bytes())
     with TestClient(test_app) as client, ThreadPoolExecutor(max_workers=2) as callers:
@@ -258,7 +262,7 @@ def test_cancellation_drains_publication_before_rolling_back(
     created: list[str] = []
     request_state: dict[str, Any] = {}
     create = store.create
-    register_bytes = registry.register_bytes
+    register_path = registry.register_path
 
     def record_session(*args: Any, **kwargs: Any) -> str:
         session_id = create(*args, **kwargs)
@@ -294,12 +298,16 @@ def test_cancellation_drains_publication_before_rolling_back(
         monkeypatch.setattr(preview, "hydrate_preview_cache", blocked_hydrate)
     else:
         def blocked_register(session_id: str, *args: Any, **kwargs: Any) -> str:
-            block_until_released()
-            if publication_fails:
-                raise OSError("PNG publication failed after cancellation")
-            return register_bytes(session_id, *args, **kwargs)
+            filename = kwargs.get("filename")
+            if filename is None and len(args) >= 2:
+                filename = args[1]
+            if filename == "preview.png":
+                block_until_released()
+                if publication_fails:
+                    raise OSError("PNG publication failed after cancellation")
+            return register_path(session_id, *args, **kwargs)
 
-        monkeypatch.setattr(registry, "register_bytes", blocked_register)
+        monkeypatch.setattr(registry, "register_path", blocked_register)
     upload_bytes = Path(result["preview_png_path"]).read_bytes()
 
     async def request_preview() -> bool:

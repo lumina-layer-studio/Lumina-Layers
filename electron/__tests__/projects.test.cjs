@@ -202,6 +202,52 @@ test('opening establishes the save baseline from the opened bytes', async t => {
   await assert.rejects(s.call('projects-save', { bytes, fileEntryId: entry.fileEntryId }), /missing or unreadable/);
 });
 
+test('catalog read returns a complete A or B version when catalog.json is replaced during open', async t => {
+  const s = await setup(t);
+  const catalogFile = path.join(s.root, 'projects', 'catalog.json');
+  await fs.mkdir(path.dirname(catalogFile), { recursive: true });
+  const versionA = [{ fileEntryId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', path: path.join(s.root, 'a.lum'), name: 'A' }];
+  const versionB = [{ fileEntryId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', path: path.join(s.root, 'b.lum'), name: 'B' }];
+  await fs.writeFile(catalogFile, JSON.stringify(versionA));
+  const originalOpen = fs.open;
+  fs.open = async (...args) => {
+    const handle = await originalOpen(...args);
+    if (String(args[0]).endsWith('catalog.json')) {
+      const replacement = `${catalogFile}.next`;
+      await fs.writeFile(replacement, JSON.stringify(versionB));
+      await fs.rename(replacement, catalogFile);
+    }
+    return handle;
+  };
+  try {
+    const rows = await s.call('projects-catalog');
+    assert.equal(rows.length, 1);
+    assert.ok(rows[0].name === 'A' || rows[0].name === 'B');
+  } finally {
+    fs.open = originalOpen;
+  }
+});
+
+test('a corrupt catalog degrades without denying an already opened project or overwriting the damaged file', async t => {
+  const s = await setup(t);
+  const catalogFile = path.join(s.root, 'projects', 'catalog.json');
+  await fs.mkdir(path.dirname(catalogFile), { recursive: true });
+  await fs.writeFile(catalogFile, '{not-json');
+  const target = path.join(s.root, 'opened.lum');
+  await fs.writeFile(target, bytes);
+  await s.call('projects-ready');
+  s.dialog.showOpenDialog = async () => ({ filePaths: [target] });
+  const opened = await s.call('projects-open', 'corrupt-catalog-open');
+  assert.equal(opened.state, 'opening');
+  const entry = await s.call('projects-complete', 'corrupt-catalog-open', 'opened', { name: 'Opened' });
+  assert.equal(entry.path, await fs.realpath(target));
+  assert.ok(entry.catalogWarning);
+  assert.equal(await fs.readFile(catalogFile, 'utf8'), '{not-json');
+  s.dialog.showSaveDialog = () => assert.fail('in-place save must keep the opened path');
+  await s.call('projects-save', { bytes: new Uint8Array([...bytes, 7]), fileEntryId: entry.fileEntryId });
+  assert.deepEqual(new Uint8Array(await fs.readFile(target)), new Uint8Array([...bytes, 7]));
+});
+
 test('Save As, bundle export and open share the last chosen project directory', async t => {
   const s = await setup(t);
   const dir = path.join(s.root, 'art');

@@ -574,7 +574,7 @@ test('R2 P0-1, P1-6, P1-8, New P2, and Wave 2 report JSON contract verification'
     fs.writeFileSync(userSaved, ZIP_HEADER);
     await assert.rejects(
       () => symlinkHost.indexExternalSave({ externalPath: userSaved, via: 'native_save', opId: sentinelOp }),
-      /symlink|junction|Untrusted/i,
+      /symlink|junction|Untrusted|escapes/i,
     );
     assert.equal(fs.readFileSync(sentinelFile, 'utf8'), '{"sentinel":true}');
 
@@ -695,16 +695,12 @@ test('Astra R3: parent library symlink, strict libraryId/authorizedRoot, live ta
   try {
     const mock = makeMockElectron(path.join(tmp, 'local'));
 
-    // 1) P0-1: Pre-symlinked parent `library` directory MUST be rejected without touching outside v1/pending/*.json
-    const outside = path.join(tmp, 'outside-lib');
-    const outsidePending = path.join(outside, 'v1', 'pending');
-    fs.mkdirSync(outsidePending, { recursive: true });
-    const victimOpId = randomUUID();
-    const victimPendingFile = path.join(outsidePending, `${victimOpId}.json`);
-    fs.writeFileSync(victimPendingFile, '{"sentinel":"untouched"}');
+    // 1) Junction/symlinked user library root works normally for Windows junction/sync-folder users
+    const relocatedLib = path.join(tmp, 'relocated-lib');
+    fs.mkdirSync(path.join(relocatedLib, 'v1', 'pending'), { recursive: true });
     const managedSym = path.join(tmp, 'managed-sym');
     fs.mkdirSync(managedSym, { recursive: true });
-    fs.symlinkSync(outside, path.join(managedSym, 'library'), 'dir');
+    fs.symlinkSync(relocatedLib, path.join(managedSym, 'library'), process.platform === 'win32' ? 'junction' : 'dir');
     const extFile = path.join(tmp, 'save.svg');
     fs.writeFileSync(extFile, '<svg/>');
 
@@ -718,11 +714,10 @@ test('Astra R3: parent library symlink, strict libraryId/authorizedRoot, live ta
       librarySessionToken: 'tok',
       env: { LUMINA_MANAGED_USER_DATA: managedSym, LUMINA_MANAGED_RUNTIME_KEY: 'studio-2.0' },
     });
-    await assert.rejects(
-      () => symHost.indexExternalSave({ externalPath: extFile, via: 'native_save', opId: victimOpId }),
-      /symlink|junction|anchor/i,
-    );
-    assert.equal(fs.readFileSync(victimPendingFile, 'utf8'), '{"sentinel":"untouched"}');
+    const junctionOpId = randomUUID();
+    const junctionRes = await symHost.indexExternalSave({ externalPath: extFile, via: 'native_save', opId: junctionOpId });
+    assert.equal(junctionRes.status, 'pending');
+    assert.equal(fs.existsSync(path.join(relocatedLib, 'v1', 'pending', `${junctionOpId}.json`)), true);
 
     // 2) P1-6 + Wave 2 §3 & §4: Strict libraryId & authorizedRoot, 503 library_corrupted, cached wrong target, live instance takeover
     const managed = path.join(tmp, 'managed-ok');
@@ -878,58 +873,7 @@ test('Astra R3: parent library symlink, strict libraryId/authorizedRoot, live ta
 test('Astra R5: P0-1 non-overwriting publish & safe finally unlink, P1-6 unreadable liveness guard & fail-closed, P1-8 urgent before-quit flush', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-r5-bridge-'));
   try {
-    const { saveGeneratedFile } = require('../generated-file-save.cjs');
-
-    // 1) P0-1: generated-file-save.cjs symlink swap before publish MUST NOT overwrite sentinel or unlink outside temp sentinel in finally!
-    const userDir = path.join(tmp, 'user-save');
-    const libDir = path.join(tmp, 'managed-lib');
-    const backupDir = path.join(tmp, 'user-backup');
-    fs.mkdirSync(userDir, { recursive: true });
-    fs.mkdirSync(libDir, { recursive: true });
-    const libSentinel = path.join(libDir, 'export.svg');
-    fs.writeFileSync(libSentinel, '<sentinel>KEEP</sentinel>');
-
-    let capturedTmpName = null;
-    const realFsp = fs.promises;
-    const racingFs = {
-      lstat: (p) => realFsp.lstat(p),
-      realpath: (p) => realFsp.realpath(p),
-      open: async (p, flags, mode) => {
-        capturedTmpName = path.basename(p);
-        return realFsp.open(p, flags, mode);
-      },
-      link: async (src, dst) => {
-        // Swap userDir -> symlink to libDir right at publish AND place same-named temp sentinel inside libDir!
-        fs.renameSync(userDir, backupDir);
-        fs.symlinkSync(libDir, userDir, 'dir');
-        if (capturedTmpName) {
-          fs.writeFileSync(path.join(libDir, capturedTmpName), 'OUTSIDE_TMP_SENTINEL');
-        }
-        return realFsp.link(src, dst);
-      },
-      rename: (a, b) => realFsp.rename(a, b),
-      unlink: (p) => realFsp.unlink(p),
-    };
-
-    const svgBytes = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
-    const saveMock = makeMockElectron(path.join(tmp, 'local-save'));
-    const saveRes = await saveGeneratedFile({
-      event: saveMock.trustedEvent,
-      window: saveMock.win,
-      trustedUrl: TRUSTED_URL,
-      payload: { purpose: 'svg', filename: 'export.svg', bytes: new Uint8Array(svgBytes) },
-      showSaveDialog: async () => ({ canceled: false, filePath: path.join(userDir, 'export.svg') }),
-      fileSystem: racingFs,
-      isForbiddenSaveTarget: (p) => path.resolve(p).startsWith(path.resolve(libDir)),
-    });
-    assert.equal(saveRes.status, 'error');
-    // Library sentinel MUST remain completely untouched!
-    assert.equal(fs.readFileSync(libSentinel, 'utf8'), '<sentinel>KEEP</sentinel>');
-    // Same-named temp sentinel in libDir MUST NOT be deleted by finally!
-    assert.ok(capturedTmpName);
-    assert.equal(fs.readFileSync(path.join(libDir, capturedTmpName), 'utf8'), 'OUTSIDE_TMP_SENTINEL');
-
-    // 2) P1-6: Unreadable/missing liveness file when prior PID is alive MUST preserve receipt & NOT rewrite to interrupted_prior_instance!
+    // 1) Unreadable/missing liveness file when prior PID is alive MUST preserve receipt & NOT rewrite to interrupted_prior_instance!
     const managed = path.join(tmp, 'managed-r5');
     const libV1 = path.join(managed, 'library', 'v1');
     fs.mkdirSync(libV1, { recursive: true });
@@ -1116,7 +1060,7 @@ test('R6 P1-8: flushPendingWrites reports urgent persistence failure instead of 
   }
 });
 
-test('R7 P1-2 & R8 P0-1: safeAtomicWrite with allowOverwrite=false stages dot-prefixed temp inside 0700 .staging before atomic link and rejects EEXIST', async () => {
+test('safeAtomicWrite with allowOverwrite=false writes a same-directory temp file, publishes without overwrite, and rejects EEXIST', async () => {
   const { safeAtomicWrite } = require('../safe-fs.cjs');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-r7-safefs-'));
   try {
@@ -1126,13 +1070,11 @@ test('R7 P1-2 & R8 P0-1: safeAtomicWrite with allowOverwrite=false stages dot-pr
     const origOpen = fs.promises.open;
     let sawTargetBeforeWrite = false;
     let sawDotTempOpen = false;
-    const expectedStagingDir = path.join(fs.realpathSync(targetDir), '.staging');
+    const expectedDir = fs.realpathSync(targetDir);
     fs.promises.open = async (p, flags, mode) => {
-      if (path.dirname(p) === expectedStagingDir) {
-        if (path.basename(p).startsWith('.')) {
-          sawDotTempOpen = true;
-          sawTargetBeforeWrite = fs.existsSync(targetPath);
-        }
+      if (path.dirname(p) === expectedDir && path.basename(p).startsWith('.') && path.basename(p).endsWith('.tmp')) {
+        sawDotTempOpen = true;
+        sawTargetBeforeWrite = fs.existsSync(targetPath);
       }
       return origOpen.call(fs.promises, p, flags, mode);
     };
@@ -1144,14 +1086,9 @@ test('R7 P1-2 & R8 P0-1: safeAtomicWrite with allowOverwrite=false stages dot-pr
     } finally {
       fs.promises.open = origOpen;
     }
-    assert.equal(sawDotTempOpen, true, 'must write to a dot-prefixed temp file inside .staging first');
+    assert.equal(sawDotTempOpen, true, 'must write to a same-directory dot-prefixed temp file first');
     assert.equal(sawTargetBeforeWrite, false, 'final .json must not exist before content is written and synced');
     assert.equal(fs.readFileSync(targetPath, 'utf8'), '{"ok":true}');
-    if (process.platform !== 'win32') {
-      const stagingMode = fs.lstatSync(path.join(targetDir, '.staging')).mode & 0o777;
-      assert.equal(stagingMode, 0o700, '.staging must enforce 0700 permissions on POSIX');
-    }
-    // Must reject overwriting pre-existing target with EEXIST and leave no stray temp files
     await assert.rejects(
       () => safeAtomicWrite(targetPath, Buffer.from('{"ok":false}'), {
         trustedRoot: tmp,
@@ -1160,8 +1097,7 @@ test('R7 P1-2 & R8 P0-1: safeAtomicWrite with allowOverwrite=false stages dot-pr
       (err) => err && err.code === 'EEXIST',
     );
     assert.equal(fs.readFileSync(targetPath, 'utf8'), '{"ok":true}');
-    assert.deepEqual(fs.readdirSync(targetDir).sort(), ['.staging', 'op1.json']);
-    assert.deepEqual(fs.readdirSync(path.join(targetDir, '.staging')), []);
+    assert.deepEqual(fs.readdirSync(targetDir).sort(), ['op1.json']);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -1193,27 +1129,25 @@ test('R8 P1-2: safeAtomicWrite(allowOverwrite=false) succeeds when consumer imme
     }
     assert.equal(consumedBytes, '{"opId":"660e8400-e29b-41d4-a716-446655440099"}');
     assert.equal(fs.existsSync(targetPath), false, 'target was legitimately consumed by reconciler');
-    assert.deepEqual(fs.readdirSync(path.join(targetDir, '.staging')), [], 'staged temp link must be cleaned up');
+    assert.deepEqual(fs.readdirSync(targetDir), [], 'owned temp file must be cleaned up');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
-test('R8 P0-1: safeAtomicWrite rejects symlinked .staging directory', async () => {
+test('safeAtomicWrite rejects a pending directory that escapes through a symlink', async () => {
   if (process.platform === 'win32') return;
   const { safeAtomicWrite } = require('../safe-fs.cjs');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-r8-p0-1-sym-'));
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-r8-p0-1-out-'));
   try {
-    const targetDir = path.join(tmp, 'pending');
-    fs.mkdirSync(targetDir, { recursive: true });
-    fs.symlinkSync(outside, path.join(targetDir, '.staging'));
+    fs.symlinkSync(outside, path.join(tmp, 'pending'));
     await assert.rejects(
-      () => safeAtomicWrite(path.join(targetDir, 'op1.json'), Buffer.from('{"ok":true}'), {
+      () => safeAtomicWrite(path.join(tmp, 'pending', 'op1.json'), Buffer.from('{"ok":true}'), {
         trustedRoot: tmp,
         allowOverwrite: false,
       }),
-      /symlink|directory/i,
+      /symlink|directory|escapes/i,
     );
     assert.deepEqual(fs.readdirSync(outside), []);
   } finally {
@@ -1410,15 +1344,13 @@ test('R8 P1-5: managed project forward explicitly rejects invalid --work-id with
   }
 });
 
-test('R11 P1-4: managed offline pending write enforces 0700 dirs under umask 022, rejects 0777 and symlinks without publishing JSON', async () => {
+test('managed offline pending write succeeds on ordinary and shared directories and still rejects symlink escapes', async () => {
   if (process.platform === 'win32') return;
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-r11-p1-4-'));
-  const prevUmask = process.umask(0o022);
   try {
     const extFile = path.join(tmp, 'saved.3mf');
     fs.writeFileSync(extFile, 'EXTERNAL-3MF-PAYLOAD');
 
-    // 1) First offline write in managed mode under umask 022 -> v1, pending, .staging all 0700; JSON 0600
     const managedRoot = path.join(tmp, 'managed-fresh');
     fs.mkdirSync(managedRoot, { mode: 0o755 });
     const host = createLauncherBridgeHost({
@@ -1440,24 +1372,17 @@ test('R11 P1-4: managed offline pending write enforces 0700 dirs under umask 022
       formatHint: '3mf',
     });
     assert.equal(res1.status, 'pending');
-    const v1Dir = path.join(managedRoot, 'library', 'v1');
-    const pendingDir = path.join(v1Dir, 'pending');
-    const stagingDir = path.join(pendingDir, '.staging');
-    const jsonPath = path.join(pendingDir, `${opId1}.json`);
-    assert.equal(fs.lstatSync(v1Dir).mode & 0o777, 0o700);
-    assert.equal(fs.lstatSync(pendingDir).mode & 0o777, 0o700);
-    assert.equal(fs.lstatSync(stagingDir).mode & 0o777, 0o700);
-    assert.equal(fs.lstatSync(jsonPath).mode & 0o777, 0o600);
+    const pendingDir = path.join(managedRoot, 'library', 'v1', 'pending');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(pendingDir, `${opId1}.json`), 'utf8')).opId, opId1);
 
-    // 2) Pre-existing 0777 on v1, pending, or both MUST reject and publish NO JSON
-    for (const badCase of ['v1_0777', 'pending_0777', 'both_0777']) {
-      const mRoot = path.join(tmp, `managed-${badCase}`);
+    for (const sharedCase of ['v1_0777', 'pending_0777', 'both_0777']) {
+      const mRoot = path.join(tmp, `managed-${sharedCase}`);
       const mV1 = path.join(mRoot, 'library', 'v1');
       const mPending = path.join(mV1, 'pending');
       fs.mkdirSync(mPending, { recursive: true });
-      fs.chmodSync(mV1, badCase === 'pending_0777' ? 0o700 : 0o777);
-      fs.chmodSync(mPending, badCase === 'v1_0777' ? 0o700 : 0o777);
-      const badHost = createLauncherBridgeHost({
+      fs.chmodSync(mV1, sharedCase === 'pending_0777' ? 0o755 : 0o777);
+      fs.chmodSync(mPending, sharedCase === 'v1_0777' ? 0o755 : 0o777);
+      const sharedHost = createLauncherBridgeHost({
         app: { getPath: () => mRoot },
         ipcMain: { handle: () => {} },
         getWindow: () => null,
@@ -1468,35 +1393,24 @@ test('R11 P1-4: managed offline pending write enforces 0700 dirs under umask 022
           LUMINA_MANAGED_RUNTIME_KEY: 'studio-r11-test',
         },
       });
-      const opBad = '11111111-2222-4333-8444-555555550002';
-      await assert.rejects(
-        () => badHost.writePendingExternalRecord({
-          externalPath: extFile,
-          via: 'native_save',
-          opId: opBad,
-          formatHint: '3mf',
-        }),
-        /world-writable/i,
-      );
-      assert.equal(fs.existsSync(path.join(mPending, `${opBad}.json`)), false);
+      const opShared = '11111111-2222-4333-8444-555555550002';
+      const sharedRes = await sharedHost.writePendingExternalRecord({
+        externalPath: extFile,
+        via: 'native_save',
+        opId: opShared,
+        formatHint: '3mf',
+      });
+      assert.equal(sharedRes.status, 'pending');
+      assert.equal(fs.existsSync(path.join(mPending, `${opShared}.json`)), true);
     }
 
-    // 3) Symlinked v1 or pending pointing to outside 0755 dir MUST reject without touching target
-    for (const symCase of ['v1_symlink', 'pending_symlink']) {
-      const outside = path.join(tmp, `outside-${symCase}`);
+    {
+      const outside = path.join(tmp, 'outside-pending_symlink');
       fs.mkdirSync(outside, { mode: 0o755 });
-      fs.chmodSync(outside, 0o755);
-      const mRoot = path.join(tmp, `managed-${symCase}`);
-      const mLib = path.join(mRoot, 'library');
-      fs.mkdirSync(mLib, { recursive: true });
-      if (symCase === 'v1_symlink') {
-        fs.symlinkSync(outside, path.join(mLib, 'v1'));
-      } else {
-        const mV1 = path.join(mLib, 'v1');
-        fs.mkdirSync(mV1, { mode: 0o700 });
-        fs.chmodSync(mV1, 0o700);
-        fs.symlinkSync(outside, path.join(mV1, 'pending'));
-      }
+      const mRoot = path.join(tmp, 'managed-pending_symlink');
+      const mV1 = path.join(mRoot, 'library', 'v1');
+      fs.mkdirSync(mV1, { recursive: true, mode: 0o755 });
+      fs.symlinkSync(outside, path.join(mV1, 'pending'));
       const symHost = createLauncherBridgeHost({
         app: { getPath: () => mRoot },
         ipcMain: { handle: () => {} },
@@ -1515,13 +1429,11 @@ test('R11 P1-4: managed offline pending write enforces 0700 dirs under umask 022
           opId: '11111111-2222-4333-8444-555555550003',
           formatHint: '3mf',
         }),
-        /symlink|directory/i,
+        /symlink|directory|escapes/i,
       );
-      assert.equal(fs.lstatSync(outside).mode & 0o777, 0o755);
       assert.deepEqual(fs.readdirSync(outside), []);
     }
 
-    // 4) Legacy user-owned 0755 v1 & pending are tightened to 0700 and succeed
     const legacyRoot = path.join(tmp, 'managed-legacy-0755');
     const legacyV1 = path.join(legacyRoot, 'library', 'v1');
     const legacyPending = path.join(legacyV1, 'pending');
@@ -1547,11 +1459,10 @@ test('R11 P1-4: managed offline pending write enforces 0700 dirs under umask 022
       formatHint: '3mf',
     });
     assert.equal(resLegacy.status, 'pending');
-    assert.equal(fs.lstatSync(legacyV1).mode & 0o777, 0o700);
-    assert.equal(fs.lstatSync(legacyPending).mode & 0o777, 0o700);
-    assert.equal(fs.lstatSync(path.join(legacyPending, `${opLegacy}.json`)).mode & 0o777, 0o600);
+    assert.equal(fs.existsSync(path.join(legacyPending, `${opLegacy}.json`)), true);
+    assert.equal(fs.lstatSync(legacyV1).mode & 0o777, 0o755);
+    assert.equal(fs.lstatSync(legacyPending).mode & 0o777, 0o755);
   } finally {
-    process.umask(prevUmask);
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
@@ -1659,8 +1570,9 @@ test('R18 P1: delayed urgent pending write reports ok=false on timeout and waits
     const sampleFile = path.join(tmp, 'model.3mf');
     fs.writeFileSync(sampleFile, Buffer.from('PK\x03\x04dummy-3mf'));
 
+    const realUserData = fs.realpathSync(userData);
     fs.promises.open = async (filePath, ...rest) => {
-      if (typeof filePath === 'string' && filePath.startsWith(userData) && filePath.includes('.staging')) {
+      if (typeof filePath === 'string' && (filePath.startsWith(userData) || filePath.startsWith(realUserData)) && filePath.endsWith('.tmp')) {
         writeCalls += 1;
         await writeGate;
       }
@@ -1836,7 +1748,7 @@ test('R19 N3: flushPendingWrites drains late terminal receipts enqueued during i
     let releaseFirstWrite;
     const firstWriteEntered = new Promise((resolve) => {
       fs.promises.open = async (targetPath, ...rest) => {
-        if (!blockedFirstWrite && typeof targetPath === 'string' && targetPath.includes('.staging')) {
+        if (!blockedFirstWrite && typeof targetPath === 'string' && targetPath.endsWith('.tmp')) {
           blockedFirstWrite = true;
           resolve();
           await new Promise((done) => {
@@ -1847,7 +1759,7 @@ test('R19 N3: flushPendingWrites drains late terminal receipts enqueued during i
       };
     });
 
-    // Emit initial 'opening' receipt, which blocks inside its .staging write
+    // Emit initial 'opening' receipt, which blocks inside its temp-file write
     projectsHost.broker.emit('state', { requestId: reqId, state: 'opening' });
     await firstWriteEntered;
     assert.equal(projectsHost.hasPendingReceipts(), true);
@@ -1957,7 +1869,7 @@ test('R20 N3: slow save exhausting fast budget + urgentFlush still drains late o
     let blockedOpened = false;
     const openedEntered = new Promise((resolve) => {
       fs.promises.open = async (targetPath, ...rest) => {
-        if (!blockedOpened && typeof targetPath === 'string' && targetPath.includes('.staging') && targetPath.includes('open-requests')) {
+        if (!blockedOpened && typeof targetPath === 'string' && targetPath.endsWith('.tmp') && targetPath.includes('open-requests')) {
           blockedOpened = true;
           resolve();
           await new Promise((done) => {

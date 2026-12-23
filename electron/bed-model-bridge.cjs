@@ -5,15 +5,6 @@ const BED_MODEL_PATH = "/api/system/machine-registry/bed-model";
 const DEVICE_PROFILE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/;
 const MAX_NATIVE_BED_MODEL_BYTES = 32 * 1024 * 1024;
 
-function isAllowedBedModelIpcSender(details) {
-  return (
-    details?.isMainFrame === true &&
-    typeof details.senderFrameUrl === "string" &&
-    typeof details.trustedMainFrameUrl === "string" &&
-    details.senderFrameUrl === details.trustedMainFrameUrl
-  );
-}
-
 function resolveNativeBedModelBackendUrl(deviceProfileId, backendOrigin = BACKEND_ORIGIN) {
   if (
     typeof deviceProfileId !== "string" ||
@@ -109,6 +100,5 @@ async function fetchNativeBedModel({
 module.exports = {
   MAX_NATIVE_BED_MODEL_BYTES,
   fetchNativeBedModel,
-  isAllowedBedModelIpcSender,
   resolveNativeBedModelBackendUrl,
 };

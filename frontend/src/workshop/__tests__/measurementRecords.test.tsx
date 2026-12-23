@@ -182,7 +182,7 @@ it("mounts a registered materials tab from the app and only unmounts the view on
   expect(screen.queryByRole("tab", { name: "测色仪" })).toBeNull();
 });
 
-it("activates only a verified installed meter on demand and reuses it for the next job", async () => {
+it("activates an enabled installed meter on demand and reuses it for the next job", async () => {
   mockReads();
   const info = { version: meter.version, sha256: "package", manifestSha256: "manifest",
     requiredCapabilities: meter.requiredCapabilities, state: "active" };
@@ -190,7 +190,7 @@ it("activates only a verified installed meter on demand and reuses it for the ne
     verified: true,
     installed: {
       [meter.id]: { module_id: meter.id, source: meter.source, version: meter.version, entry: meter.entry,
-        enabled: true, intact: true, package_sha256: "broken", manifest_sha256: "manifest" },
+        enabled: false },
     },
     index: { modules: [{ moduleId: meter.id, versions: [info] }] },
   };
@@ -206,7 +206,7 @@ it("activates only a verified installed meter on demand and reuses it for the ne
   fireEvent.click(create);
   expect(await screen.findByText(/创意工坊安装或启用测色插件/)).toBeVisible();
   expect(start).not.toHaveBeenCalled();
-  catalog.installed[meter.id].package_sha256 = info.sha256;
+  catalog.installed[meter.id].enabled = true;
   fireEvent.click(create);
   await waitFor(() => expect(onJobOffer).toHaveBeenCalledWith({ kind: "backing_pair_create", job_id: expect.any(String) }));
   expect(runtime.getActiveInstance(meter.id)?.manifest.entry).toBe(meter.entry);

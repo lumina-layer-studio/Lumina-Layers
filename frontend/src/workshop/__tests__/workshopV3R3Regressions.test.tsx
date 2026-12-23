@@ -67,9 +67,7 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
                 requiredCapabilities: ["serial"],
                 platforms: ["web"],
                 hardwareMatch: { device_models: ["lab.m1"] },
-                reviewScope: ["native-frontend", "hardware-match"],
                 state: "active",
-                revocation: null,
               },
               {
                 version: "1.0.0",
@@ -80,9 +78,7 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
                 requiredCapabilities: ["serial"],
                 platforms: ["web"],
                 hardwareMatch: { device_models: ["lab.m1"] },
-                reviewScope: ["native-frontend", "hardware-match"],
                 state: "active",
-                revocation: null,
               },
             ],
           },
@@ -101,9 +97,7 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
                 requiredCapabilities: ["serial"],
                 platforms: ["web"],
                 hardwareMatch: { device_models: ["lab.m1"] },
-                reviewScope: ["native-frontend", "hardware-match"],
                 state: "active",
-                revocation: null,
               },
             ],
           },
@@ -115,9 +109,6 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
           version: "2.0.0",
           source: "registry",
           enabled: true,
-          intact: false,
-          package_sha256: "x".repeat(64),
-          manifest_sha256: "y".repeat(64),
         },
       },
     };
@@ -298,7 +289,7 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
   // -------------------------------------------------------------------------
   // P0-01 + P1-05: Real WorkshopPanel live revocation abort + install-and-connect lifecycle
   // -------------------------------------------------------------------------
-  it("P0-01: WorkshopPanel aborts handoff and disposes pre-activated instance when live catalog shows revocation", async () => {
+  it("P0-01: WorkshopPanel aborts handoff and disposes pre-activated instance when plugin is disabled before handoff", async () => {
     let onSerialLeaseCalls = 0;
     let disposeCalls = 0;
     let handoffCalls = 0;
@@ -341,11 +332,10 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
       },
     });
 
-    // First GET /v3/catalog returns active (during identify); second GET /v3/catalog (live re-verify before handoff) shows revoked!
     let fetchCount = 0;
     globalThis.fetch = vi.fn(async () => {
       fetchCount += 1;
-      const revokedNow = fetchCount >= 2;
+      const disabledNow = fetchCount >= 2;
       const body: V3CatalogResponseDto = {
         verified: true,
         last_verified_at: "2026-12-19T00:00:00Z",
@@ -353,7 +343,7 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
         host_lumina_version: "2.0.1",
         index: {
           schemaVersion: 3,
-          sequence: revokedNow ? 11 : 10,
+          sequence: disabledNow ? 11 : 10,
           modules: [
             {
               moduleId: "lab.revoked",
@@ -370,33 +360,18 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
                   requiredCapabilities: ["serial"],
                   platforms: ["web"],
                   hardwareMatch: { device_models: ["lab.box-v1"] },
-                  reviewScope: ["native-frontend", "hardware-match"],
-                  state: revokedNow ? "blocked" : "active",
-                  revocation: revokedNow ? { reasonCode: "malware", severity: "critical" } : null,
+                  state: "active",
                 },
               ],
             },
           ],
         },
-        effective_revocations: revokedNow
-          ? {
-              "lab.revoked@1.0.0": {
-                moduleId: "lab.revoked",
-                version: "1.0.0",
-                reasonCode: "malware",
-                severity: "critical",
-              },
-            }
-          : {},
         installed: {
           "lab.revoked": {
             module_id: "lab.revoked",
             version: "1.0.0",
             source: "registry",
-            enabled: true,
-            intact: true,
-            package_sha256: "a".repeat(64),
-            manifest_sha256: "b".repeat(64),
+            enabled: !disabledNow,
           },
         },
       };
@@ -492,9 +467,7 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
                   requiredCapabilities: ["serial", "ui"],
                   platforms: ["web"],
                   hardwareMatch: { device_models: ["lab.new-v1"] },
-                  reviewScope: ["native-frontend", "hardware-match"],
                   state: "active",
-                  revocation: null,
                 },
               ],
             },
@@ -507,9 +480,6 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
                 version: "1.0.0",
                 source: "registry",
                 enabled: true,
-                intact: true,
-                package_sha256: "a".repeat(64),
-                manifest_sha256: "b".repeat(64),
               },
             }
           : {},

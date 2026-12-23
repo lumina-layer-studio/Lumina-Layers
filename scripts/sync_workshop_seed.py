@@ -23,16 +23,13 @@ from core.workshop import (
     WorkshopSeedLock,
     download_registry_package,
     inspect_workshop_package,
-    load_registry_keys,
 )
 from core.workshop.constants import WORKSHOP_API_VERSION
 from core.workshop.models import RegistryVersion
 from core.workshop.registry_client import (
     MAX_REGISTRY_BYTES,
-    MAX_SIGNATURE_METADATA_BYTES,
     parse_registry_index,
     select_install_candidate,
-    verify_registry_signature,
 )
 
 
@@ -102,8 +99,6 @@ def _atomic_copy(source: Path, output: Path) -> None:
 def _select_official_version(
     *,
     registry_path: Path,
-    signature_path: Path,
-    keys_path: Path,
     module_id: str,
     version: str,
 ) -> tuple[object, RegistryVersion]:
@@ -112,13 +107,6 @@ def _select_official_version(
         MAX_REGISTRY_BYTES,
         label="Registry index",
     )
-    signature_bytes = _read_bounded(
-        signature_path,
-        MAX_SIGNATURE_METADATA_BYTES,
-        label="Registry signature",
-    )
-    keys = load_registry_keys(keys_path)
-    verify_registry_signature(index_bytes, signature_bytes, keys)
     index = parse_registry_index(index_bytes)
     module = next(
         (
@@ -161,40 +149,17 @@ def sync_workshop_seed(
     module_id: str,
     version: str,
     registry_path: Path,
-    signature_path: Path,
-    keys_path: Path,
     lock_output: Path,
     package_output: Path,
+    signature_path: Path | None = None,
+    keys_path: Path | None = None,
     package_downloader: SeedPackageDownloader | None = None,
 ) -> WorkshopSeedSyncResult:
-    """Download and pin one active official seed from signed Registry bytes.
+    """Download and pin one active official seed from Registry JSON."""
 
-    从已签名 Registry 字节下载并锁定一个启用中的官方预装模块。
-
-    Args:
-        module_id: Exact official module ID. 精确的官方模块 ID。
-        version: Explicit full SemVer. 明确的完整 SemVer。
-        registry_path: Verified-index candidate. 待验证的索引文件。
-        signature_path: Detached Registry signature. Registry 分离签名。
-        keys_path: App-owned trusted key set. 应用持有的可信密钥集合。
-        lock_output: Committed seed-lock destination. 锁文件目标。
-        package_output: Explicit build-cache package destination.
-            明确的构建缓存安装包目标。
-        package_downloader: Optional test downloader.
-            可选的测试下载器。
-
-    Returns:
-        Verified lock and output paths. 已验证的锁与输出路径。
-
-    Raises:
-        ValueError: If any identity, state, byte, or manifest check fails.
-            任一身份、状态、字节或清单校验失败时抛出。
-    """
-
+    del signature_path, keys_path
     module, candidate = _select_official_version(
         registry_path=registry_path,
-        signature_path=signature_path,
-        keys_path=keys_path,
         module_id=module_id,
         version=version,
     )

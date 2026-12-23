@@ -209,10 +209,6 @@ export const workshopTranslations: Record<string, TranslationEntry> = {
     zh: "审查权限并打开候选版本",
     en: "Review permissions and open candidate",
   },
-  "workshop.manager.blocked": {
-    zh: "已被 Registry 阻止",
-    en: "Blocked by the Registry",
-  },
   "workshop.manager.desktopOnly": {
     zh: "仅桌面版可打开",
     en: "Desktop app required",
@@ -564,10 +560,6 @@ export const workshopTranslations: Record<string, TranslationEntry> = {
   "workshop.backend.variantsAvailable": {
     zh: "可选加速（{names}）开启后才下载；不开启时用 CPU 运行。",
     en: "Optional acceleration ({names}) downloads only if you turn it on; otherwise the backend runs on the CPU.",
-  },
-  "workshop.backend.blocked": {
-    zh: "此版本已被创意工坊目录阻止，后端无法启动。你的数据会保留。",
-    en: "The Workshop catalog has blocked this version, so its backend can't start. Your data is kept.",
   },
   "workshop.backend.platformUnsupported": {
     zh: "这个模块的后端不支持当前系统。",

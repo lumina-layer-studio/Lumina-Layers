@@ -62,9 +62,7 @@ export function BackendSetupDialog({
     if (phase === "preparing") heading.current?.focus();
   }, [phase]);
   const needsAcknowledgement = status.requires_unreviewed_confirmation;
-  const blocked = status.blocked;
-  const unavailable =
-    !status.platform_supported || !status.tool_available || blocked;
+  const unavailable = !status.platform_supported || !status.tool_available;
   const dependencies = status.dependencies;
   const files = [...status.models, ...(status.artifacts ?? [])];
   const newFiles = files.filter((file) => !file.shared);
@@ -206,11 +204,7 @@ export function BackendSetupDialog({
               ) : null}
             </ul>
 
-            {blocked ? (
-              <StatusBanner tone="error" className="mt-4">
-                {t("workshop.backend.blocked")}
-              </StatusBanner>
-            ) : !status.platform_supported ? (
+            {!status.platform_supported ? (
               <StatusBanner tone="error" className="mt-4">
                 {t("workshop.backend.platformUnsupported")}
               </StatusBanner>

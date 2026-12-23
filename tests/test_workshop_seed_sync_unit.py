@@ -206,46 +206,35 @@ def _copying_downloader(
     return download
 
 
-def test_snapshot_sync_writes_exact_bytes_only_after_signature_verifies(
+def test_snapshot_sync_writes_exact_bytes(
     tmp_path: Path,
 ) -> None:
-    index, signature, keys, _package = _signed_registry(tmp_path)
+    index, _signature, _keys, _package = _signed_registry(tmp_path)
     index_output = tmp_path / "bundled" / "registry-v1.json"
-    signature_output = tmp_path / "bundled" / "registry-v1.sig"
 
     sync_registry_snapshot(
         index_source=index,
-        signature_source=signature,
-        keys_path=keys,
         index_output=index_output,
-        signature_output=signature_output,
     )
 
     assert index_output.read_bytes() == index.read_bytes()
-    assert signature_output.read_bytes() == signature.read_bytes()
 
 
-def test_bad_snapshot_signature_preserves_existing_outputs(
+def test_bad_snapshot_json_preserves_existing_outputs(
     tmp_path: Path,
 ) -> None:
-    index, signature, keys, _package = _signed_registry(tmp_path)
+    index, _signature, _keys, _package = _signed_registry(tmp_path)
     index_output = tmp_path / "bundled-index.json"
-    signature_output = tmp_path / "bundled.sig"
     index_output.write_bytes(b"keep-index")
-    signature_output.write_bytes(b"keep-signature")
-    index.write_bytes(index.read_bytes() + b" ")
+    index.write_bytes(b"{not-valid-json")
 
     with pytest.raises(WorkshopRegistryError):
         sync_registry_snapshot(
             index_source=index,
-            signature_source=signature,
-            keys_path=keys,
             index_output=index_output,
-            signature_output=signature_output,
         )
 
     assert index_output.read_bytes() == b"keep-index"
-    assert signature_output.read_bytes() == b"keep-signature"
 
 
 def test_seed_lock_and_package_come_from_verified_registry(

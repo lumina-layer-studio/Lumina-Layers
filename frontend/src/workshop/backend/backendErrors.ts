@@ -13,8 +13,6 @@ export function backendActionErrorKey(error: unknown): string {
       return "workshop.backend.error.authorization";
     case "task-active":
       return "workshop.backend.error.taskActive";
-    case "module-version-blocked":
-      return "workshop.backend.blocked";
     case "backend-tool-unavailable":
       return "workshop.backend.toolUnavailable";
     case "model-not-retained":

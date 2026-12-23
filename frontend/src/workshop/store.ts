@@ -39,7 +39,6 @@ export type WorkshopAuditStatus =
   | "official"
   | "verified"
   | "deprecated"
-  | "blocked"
   | "unreviewed"
   | "unknown";
 

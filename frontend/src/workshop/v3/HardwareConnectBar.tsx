@@ -3,7 +3,6 @@ import { useI18n } from "../../i18n/context";
 import Button from "../../components/ui/Button";
 import { workshopSerialCoordinator } from "../serial/serialBridge";
 import type { HelloProbeOutcome, SerialErrorCode, SerialTransportKind } from "../serial/types";
-import { evaluateWorkshopVersionPolicy } from "./policy";
 import { verifyInstalledModule, type LiveHandoffVerificationResult, type V3CatalogResponseDto } from "./installedModules";
 
 export type { LiveHandoffVerificationResult, V3CatalogResponseDto } from "./installedModules";
@@ -82,8 +81,7 @@ export function compareSemver(a: string, b: string): number {
 }
 
 /**
- * Live server-side re-verification right before handing off a serial lease to a plugin.
- * Verifies exact enabled version, package/manifest SHA-256 digests, integrity, and effective revocations.
+ * Check installed & enabled state right before handing off a serial lease to a plugin.
  */
 export async function verifyV3ModuleBeforeHandoff(
   moduleId: string,
@@ -103,11 +101,6 @@ function versionInRange(hostVersion: string, range: { min: string; maxExclusive?
   if (compareSemver(hostVersion, range.min) < 0) return false;
   if (range.maxExclusive && compareSemver(hostVersion, range.maxExclusive) >= 0) return false;
   return true;
-}
-
-function hasHardwareReviewScope(scope?: string[]): boolean {
-  if (!Array.isArray(scope)) return false;
-  return scope.includes("native-frontend") && scope.includes("hardware-match");
 }
 
 function detectClientPlatform(): "darwin" | "win32" | "linux" | "web" {
@@ -131,11 +124,10 @@ export function matchHardwareCandidatesLocally(
   platform: "darwin" | "win32" | "linux" | "web",
   online: boolean,
 ): HardwareMatchCandidateDto[] {
-  if (!catalog.verified || !catalog.index) return [];
+  if (!catalog.index) return [];
   const hostNativeApi = catalog.host_native_api || "1.0.0";
   const hostLuminaVersion = catalog.host_lumina_version || "2.0.1";
   const installed = catalog.installed ?? {};
-  const effectiveRevocations = catalog.effective_revocations ?? {};
   const candidates: HardwareMatchCandidateDto[] = [];
 
   for (const mod of catalog.index.modules ?? []) {
@@ -143,49 +135,33 @@ export function matchHardwareCandidatesLocally(
     const instIsRegistry = Boolean(inst && inst.source === "registry");
     let matchedInstalled = false;
 
-    if (instIsRegistry && inst && inst.intact) {
+    if (instIsRegistry && inst) {
       const regVer = mod.versions.find((v) => v.version === inst.version);
       if (
         regVer
-        && regVer.sha256 === inst.package_sha256
-        && regVer.manifestSha256 === inst.manifest_sha256
         && regVer.hardwareMatch?.device_models?.includes(deviceModel)
         && (regVer.platforms ?? []).includes(platform)
         && versionInRange(hostNativeApi, regVer.nativeApi)
         && versionInRange(hostLuminaVersion, regVer.luminaVersion)
-        && hasHardwareReviewScope(regVer.reviewScope)
         && (regVer.requiredCapabilities ?? []).every((c) => SUPPORTED_CAPS.has(c))
       ) {
-        const ledgerRev = effectiveRevocations[`${mod.moduleId}@${inst.version}`];
-        const effState = ledgerRev ? "blocked" : regVer.state;
-        const effReason = ledgerRev?.reasonCode ?? regVer.revocation?.reasonCode ?? null;
-        const effSeverity = ledgerRev?.severity ?? regVer.revocation?.severity ?? null;
-        const policy = evaluateWorkshopVersionPolicy({
-          state: effState,
-          revocationReasonCode: effReason,
-          revocationSeverity: effSeverity,
-          operation: "auto_recommend",
-          installedIntact: inst.intact,
+        matchedInstalled = true;
+        candidates.push({
+          module_id: mod.moduleId,
+          publisher: mod.publisher,
+          name: mod.name,
+          summary: mod.summary,
+          version: inst.version,
+          installed: true,
+          installed_version: inst.version,
+          enabled: inst.enabled,
+          update_required: false,
+          same_context_code_warning: true,
+          required_capabilities: regVer.requiredCapabilities ?? [],
+          device_hint_match: pluginIdHint === mod.moduleId,
+          action: inst.enabled ? "connect" : "enable_and_connect",
+          last_verified_at: catalog.last_verified_at,
         });
-        if (policy.allowed) {
-          matchedInstalled = true;
-          candidates.push({
-            module_id: mod.moduleId,
-            publisher: mod.publisher,
-            name: mod.name,
-            summary: mod.summary,
-            version: inst.version,
-            installed: true,
-            installed_version: inst.version,
-            enabled: inst.enabled,
-            update_required: false,
-            same_context_code_warning: true,
-            required_capabilities: regVer.requiredCapabilities ?? [],
-            device_hint_match: pluginIdHint === mod.moduleId,
-            action: inst.enabled ? "connect" : "enable_and_connect",
-            last_verified_at: catalog.last_verified_at,
-          });
-        }
       }
     }
 
@@ -196,18 +172,8 @@ export function matchHardwareCandidatesLocally(
       if (!(ver.platforms ?? []).includes(platform)) return false;
       if (!versionInRange(hostNativeApi, ver.nativeApi)) return false;
       if (!versionInRange(hostLuminaVersion, ver.luminaVersion)) return false;
-      if (!hasHardwareReviewScope(ver.reviewScope)) return false;
       if (!(ver.requiredCapabilities ?? []).every((c) => SUPPORTED_CAPS.has(c))) return false;
-      const ledgerRev = effectiveRevocations[`${mod.moduleId}@${ver.version}`];
-      if (ledgerRev) return false;
-      const policy = evaluateWorkshopVersionPolicy({
-        state: ver.state,
-        revocationReasonCode: ver.revocation?.reasonCode ?? null,
-        revocationSeverity: ver.revocation?.severity ?? null,
-        operation: "auto_recommend",
-        installedIntact: true,
-      });
-      return policy.allowed;
+      return ver.state === undefined || ver.state === "active";
     });
 
     if (eligible.length === 0) continue;
@@ -217,10 +183,8 @@ export function matchHardwareCandidatesLocally(
     let updateRequired = false;
     if (instIsRegistry && inst) {
       const cmp = compareSemver(best.version, inst.version);
-      // Never recommend a downgrade (even when installed copy is damaged/intact=false).
-      if (cmp < 0) continue;
-      if (cmp === 0 && inst.intact) continue;
-      updateRequired = cmp > 0;
+      if (cmp <= 0) continue;
+      updateRequired = true;
     }
 
     const action: HardwareMatchCandidateDto["action"] = !online

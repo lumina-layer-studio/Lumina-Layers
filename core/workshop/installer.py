@@ -3,18 +3,15 @@
 from __future__ import annotations
 
 import errno
-import hashlib
-import json
 import os
 import shutil
 import threading
 import uuid
-import zipfile
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 
-from .errors import WorkshopInstallError, WorkshopPackageError
+from .errors import WorkshopInstallError
 from .install_store import InstalledModuleState, InstallStateStore
 from .models import (
     MODULE_ID_PATTERN,
@@ -51,14 +48,6 @@ def _canonical_versions(values: set[str]) -> tuple[str, ...]:
     return tuple(sorted(values, key=semver_sort_key))
 
 
-def _sha256_file(path: Path) -> str:
-    hasher = hashlib.sha256()
-    with path.open("rb") as handle:
-        while chunk := handle.read(65536):
-            hasher.update(chunk)
-    return hasher.hexdigest()
-
-
 def _replace_state(
     state: InstalledModuleState,
     **updates: object,
@@ -86,16 +75,12 @@ class WorkshopInstaller:
         self.modules_dir = self.data_dir / "modules"
         self.staging_dir = self.data_dir / "staging"
         self.projects_dir = self.data_dir / "projects"
-        self.integrity_dir = self.data_dir / "integrity"
-        self.archives_dir = self.data_dir / "archives"
         self.state_path = self.data_dir / "install-state.json"
         for directory in (
             self.data_dir,
             self.modules_dir,
             self.staging_dir,
             self.projects_dir,
-            self.integrity_dir,
-            self.archives_dir,
         ):
             directory.mkdir(parents=True, exist_ok=True)
         self._store = InstallStateStore(self.state_path)
@@ -153,248 +138,6 @@ class WorkshopInstaller:
         """
 
         return self.module_path(module_id) / self._validate_version(version)
-
-    def _integrity_record_path(self, module_id: str, version: str) -> Path:
-        safe_id = self._validate_module_id(module_id)
-        safe_ver = self._validate_version(version)
-        return self.integrity_dir / f"{safe_id}@{safe_ver}.json"
-
-    def _archive_path(self, module_id: str, version: str) -> Path:
-        safe_id = self._validate_module_id(module_id)
-        safe_ver = self._validate_version(version)
-        return self.archives_dir / f"{safe_id}-{safe_ver}.zip"
-
-    def _save_trusted_archive(
-        self,
-        *,
-        module_id: str,
-        version: str,
-        source_archive: Path,
-    ) -> None:
-        archive_dest = self._archive_path(module_id, version)
-        archive_dest.parent.mkdir(parents=True, exist_ok=True)
-        tmp = archive_dest.with_suffix(f".{uuid.uuid4().hex}.tmp")
-        try:
-            with source_archive.open("rb") as src, tmp.open("wb") as dst:
-                while chunk := src.read(65536):
-                    dst.write(chunk)
-                dst.flush()
-                os.fsync(dst.fileno())
-            os.replace(tmp, archive_dest)
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
-
-    def _cleanup_version_artifacts(self, module_id: str, version: str) -> None:
-        for artifact in (
-            self._integrity_record_path(module_id, version),
-            self._archive_path(module_id, version),
-        ):
-            try:
-                artifact.unlink(missing_ok=True)
-            except OSError:
-                pass
-
-    @staticmethod
-    def _compute_tree_file_digests(root: Path) -> dict[str, str]:
-        digests: dict[str, str] = {}
-        resolved_root = root.resolve()
-        for path in sorted(resolved_root.rglob("*")):
-            if path.is_symlink():
-                raise WorkshopInstallError("symlink detected inside installed module")
-            if path.is_file():
-                rel = path.relative_to(resolved_root).as_posix()
-                hasher = hashlib.sha256()
-                with path.open("rb") as handle:
-                    while chunk := handle.read(65536):
-                        hasher.update(chunk)
-                digests[rel] = hasher.hexdigest()
-        return digests
-
-    def _write_integrity_record(
-        self,
-        *,
-        module_id: str,
-        version: str,
-        inspected: InspectedWorkshopPackage,
-        extracted_root: Path,
-    ) -> None:
-        files = self._compute_tree_file_digests(extracted_root)
-        record = {
-            "moduleId": module_id,
-            "version": version,
-            "manifestVersion": int(getattr(inspected.manifest, "manifest_version", 1)),
-            "packageSha256": inspected.archive_sha256,
-            "manifestSha256": inspected.manifest_sha256,
-            "files": files,
-        }
-        record_path = self._integrity_record_path(module_id, version)
-        record_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = record_path.with_suffix(f".{uuid.uuid4().hex}.tmp")
-        try:
-            payload = json.dumps(record, sort_keys=True, indent=2).encode("utf-8")
-            with tmp.open("wb") as handle:
-                handle.write(payload)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(tmp, record_path)
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
-
-    def get_version_integrity_record(
-        self,
-        module_id: str,
-        version: str,
-    ) -> dict[str, Any] | None:
-        record_path = self._integrity_record_path(module_id, version)
-        if not record_path.is_file():
-            return None
-        try:
-            raw = json.loads(record_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            return None
-        if not isinstance(raw, dict) or not isinstance(raw.get("files"), dict):
-            return None
-        return raw
-
-    def verify_version_integrity(
-        self,
-        module_id: str,
-        version: str,
-        *,
-        expected_manifest_sha256: str | None = None,
-        expected_package_sha256: str | None = None,
-    ) -> bool:
-        """Recompute and verify all installed files against the recorded signed package digests.
-
-        When ``expected_manifest_sha256`` (from a signature-verified catalog) is supplied,
-        the on-disk ``manifest.json`` digest is checked directly against it so a locally
-        tampered integrity record cannot bypass manifest verification. If a matching
-        trusted archive is cached locally, per-file digests are also cross-checked against it.
-        """
-
-        record = self.get_version_integrity_record(module_id, version)
-        if record is None:
-            return False
-        expected_files = record.get("files")
-        if not isinstance(expected_files, dict) or not expected_files:
-            return False
-        root = self.version_path(module_id, version)
-        if not root.is_dir() or root.is_symlink():
-            return False
-        try:
-            actual_files = self._compute_tree_file_digests(root)
-        except (OSError, WorkshopInstallError):
-            return False
-        if actual_files != expected_files:
-            return False
-        if expected_manifest_sha256 is not None:
-            if actual_files.get("manifest.json") != expected_manifest_sha256:
-                return False
-        elif record.get("manifestSha256") and actual_files.get("manifest.json") != record.get("manifestSha256"):
-            return False
-        if expected_package_sha256 is not None:
-            archive_candidates = [
-                self._archive_path(module_id, version),
-                self.data_dir / "cache" / f"{expected_package_sha256}.zip",
-            ]
-            matched_archive = False
-            for archive_path in archive_candidates:
-                if archive_path.is_file() and not archive_path.is_symlink():
-                    try:
-                        if _sha256_file(archive_path) != expected_package_sha256:
-                            continue
-                        archive_digests: dict[str, str] = {}
-                        with zipfile.ZipFile(archive_path, "r") as zf:
-                            for info in zf.infolist():
-                                if info.is_dir():
-                                    continue
-                                rel = info.filename.lstrip("/")
-                                archive_digests[rel] = hashlib.sha256(
-                                    zf.read(info.filename)
-                                ).hexdigest()
-                        if not archive_digests or actual_files != archive_digests:
-                            return False
-                        matched_archive = True
-                    except (OSError, zipfile.BadZipFile):
-                        return False
-                    break
-            if not matched_archive:
-                return False
-        return True
-
-    def reconcile_legacy_integrity_from_archive(
-        self,
-        module_id: str,
-        version: str,
-        archive_path: Path,
-        *,
-        expected_package_sha256: str | None = None,
-        expected_manifest_sha256: str | None = None,
-    ) -> bool:
-        """Rebuild and persist an integrity baseline for a pre-v3 installed directory from a trusted archive.
-
-        NEVER trusts the existing on-disk directory as a baseline: extracts the trusted
-        archive to an isolated staging directory, verifies its package/manifest digests,
-        computes the expected per-file SHA-256 map, and writes the integrity record ONLY
-        if every single file on disk matches the trusted archive 1-to-1.
-        """
-
-        module_id = self._validate_module_id(module_id)
-        version = self._validate_version(version)
-        installed_root = self.version_path(module_id, version)
-        if not installed_root.is_dir() or installed_root.is_symlink():
-            return False
-
-        try:
-            inspected = inspect_workshop_package(Path(archive_path))
-        except (WorkshopPackageError, OSError):
-            return False
-
-        if inspected.manifest.id != module_id or inspected.manifest.version != version:
-            return False
-        if (
-            expected_package_sha256 is not None
-            and inspected.archive_sha256 != expected_package_sha256
-        ):
-            return False
-        if (
-            expected_manifest_sha256 is not None
-            and inspected.manifest_sha256 != expected_manifest_sha256
-        ):
-            return False
-
-        with self._lock_for(module_id):
-            self.staging_dir.mkdir(parents=True, exist_ok=True)
-            transaction_root = (
-                self.staging_dir
-                / f"reconcile-{module_id}-{version}-{uuid.uuid4().hex}"
-            )
-            staging_payload = transaction_root / "payload"
-            transaction_root.mkdir(parents=True, exist_ok=False)
-            try:
-                extract_inspected_package(inspected, staging_payload)
-                expected_files = self._compute_tree_file_digests(staging_payload)
-                actual_files = self._compute_tree_file_digests(installed_root)
-                if actual_files != expected_files:
-                    return False
-                self._write_integrity_record(
-                    module_id=module_id,
-                    version=version,
-                    inspected=inspected,
-                    extracted_root=staging_payload,
-                )
-                self._save_trusted_archive(
-                    module_id=module_id,
-                    version=version,
-                    source_archive=Path(archive_path),
-                )
-                return True
-            except (WorkshopInstallError, WorkshopPackageError, OSError):
-                return False
-            finally:
-                self._remove_tree(transaction_root)
 
     def project_data_path(self, module_id: str) -> Path:
         """Return the host-owned project namespace path for one module.
@@ -567,17 +310,6 @@ class WorkshopInstaller:
             try:
                 extract_inspected_package(inspected, staging_payload)
                 self._after_extract(inspected, staging_payload)
-                self._write_integrity_record(
-                    module_id=module_id,
-                    version=version,
-                    inspected=inspected,
-                    extracted_root=staging_payload,
-                )
-                self._save_trusted_archive(
-                    module_id=module_id,
-                    version=version,
-                    source_archive=Path(archive_path),
-                )
                 target.parent.mkdir(parents=True, exist_ok=True)
                 if (
                     staging_payload.stat().st_dev
@@ -606,7 +338,7 @@ class WorkshopInstaller:
                 )
                 self._store.upsert(candidate_state)
                 state_committed = True
-            except (WorkshopInstallError, WorkshopPackageError):
+            except WorkshopInstallError:
                 raise
             except Exception as exc:
                 raise WorkshopInstallError(
@@ -615,15 +347,12 @@ class WorkshopInstaller:
             finally:
                 if moved and not state_committed:
                     self._remove_tree(target)
-                if not state_committed:
-                    self._cleanup_version_artifacts(module_id, version)
                 self._remove_tree(transaction_root)
 
             for removed_version in removed_versions:
                 self._remove_tree(
                     self.version_path(module_id, removed_version)
                 )
-                self._cleanup_version_artifacts(module_id, removed_version)
             return candidate_state
 
     def _require_state(self, module_id: str) -> InstalledModuleState:
@@ -698,10 +427,6 @@ class WorkshopInstaller:
                 raise WorkshopInstallError(
                     "Workshop module has no rollback version"
                 )
-            if not self.verify_version_integrity(module_id, previous):
-                raise WorkshopInstallError(
-                    "Workshop rollback version failed file integrity verification"
-                )
             retained = {
                 value
                 for value in (previous, state.active_version)
@@ -761,7 +486,6 @@ class WorkshopInstaller:
                 self._remove_tree(
                     self.version_path(module_id, candidate)
                 )
-                self._cleanup_version_artifacts(module_id, candidate)
             return replacement
 
     def prune_retired_versions(
@@ -799,7 +523,6 @@ class WorkshopInstaller:
             self._store.upsert(replacement)
             for version in removable:
                 self._remove_tree(self.version_path(module_id, version))
-                self._cleanup_version_artifacts(module_id, version)
             return replacement
 
     def set_enabled(
@@ -881,8 +604,6 @@ class WorkshopInstaller:
                 raise
 
             self._remove_tree(transaction_root)
-            for removed_version in state.versions:
-                self._cleanup_version_artifacts(module_id, removed_version)
             if delete_projects:
                 self._remove_tree(self.project_data_path(module_id))
             return replacement
@@ -947,10 +668,6 @@ class WorkshopInstaller:
         for child in module_root.iterdir():
             if child.name not in retained:
                 self._remove_tree(child)
-                try:
-                    self._cleanup_version_artifacts(module_id, child.name)
-                except WorkshopInstallError:
-                    pass
 
     @staticmethod
     def _remove_tree(path: Path) -> None:

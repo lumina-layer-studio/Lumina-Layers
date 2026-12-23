@@ -125,7 +125,6 @@ function catalog(verified = true): WorkshopCatalog {
                 reason: "Need project.storage",
               },
             ],
-            revocation: null,
           },
         ],
       },
@@ -1099,69 +1098,6 @@ describe("Workshop installable module manager", () => {
     );
   });
 
-  it("disables opening exact Registry versions blocked by the trusted catalog", async () => {
-    const blockedCatalog = catalog();
-    blockedCatalog.modules[0].official = true;
-    blockedCatalog.modules[0].versions = [
-      {
-        version: "1.0.0",
-        state: "blocked",
-        permissions: [
-          {
-            name: "project.storage",
-            reason: "Need project.storage",
-          },
-        ],
-        revocation: {
-          reason_code: "malware",
-          severity: "critical",
-          message: {
-            zh_cn: "此版本已被阻止。",
-            en_us: "This version has been blocked.",
-          },
-        },
-      },
-      {
-        version: "1.1.0",
-        state: "blocked",
-        permissions: [
-          {
-            name: "project.storage",
-            reason: "Need project.storage",
-          },
-        ],
-        revocation: {
-          reason_code: "malware",
-          severity: "critical",
-          message: {
-            zh_cn: "此版本已被阻止。",
-            en_us: "This version has been blocked.",
-          },
-        },
-      },
-    ];
-    const module = installed({
-      official: true,
-      candidate_version: "1.1.0",
-      versions: ["1.0.0", "1.1.0"],
-      version_details: [version("1.0.0"), version("1.1.0")],
-    });
-    const api = fakeApi([module]);
-    vi.mocked(api.fetchCatalog).mockResolvedValue(blockedCatalog);
-    renderManager(api, fakeStorage(), "desktop-secure");
-
-    const blockedButtons = await screen.findAllByRole("button", {
-      name: "已被 Registry 阻止",
-    });
-    expect(blockedButtons).toHaveLength(2);
-    expect(blockedButtons.every((button) => button.hasAttribute("disabled"))).toBe(
-      true,
-    );
-    expect(
-      screen.queryByLabelText("普通模块上传与校准页"),
-    ).not.toBeInTheDocument();
-  });
-
   it("renders README as sanitized Markdown and never executes raw HTML", async () => {
     const api = fakeApi([installed()]);
     vi.mocked(api.fetchDetails).mockResolvedValue({
@@ -1207,50 +1143,5 @@ describe("Workshop installable module manager", () => {
     expect(persisted).not.toContain("privateMatrix");
     expect(persisted).not.toContain("private-mode");
     expect(persisted).not.toContain("private-error");
-  });
-
-  it("allows opening an intact staged candidate and labels tampered local modules as blocked in desktop mode", async () => {
-    const freshInstallModule = installed({
-      module_id: "fixture.fresh",
-      source: "local",
-      source_repository: "",
-      active_version: null,
-      candidate_version: "0.5.0",
-      versions: ["0.5.0"],
-      runtime_url: null,
-      integrity_verified: true,
-      version_details: [{ ...version("0.5.0"), integrity_verified: true }],
-    });
-    const upgradeModule = installed({
-      module_id: "fixture.upgrade",
-      source: "local",
-      source_repository: "",
-      active_version: "1.0.0",
-      candidate_version: "1.1.0",
-      versions: ["1.0.0", "1.1.0"],
-      integrity_verified: false,
-      version_details: [
-        { ...version("1.0.0"), integrity_verified: false },
-        { ...version("1.1.0"), integrity_verified: true },
-      ],
-    });
-    const api = fakeApi([freshInstallModule, upgradeModule]);
-    renderManager(api, fakeStorage(), "desktop-secure");
-
-    const blockedActiveButton = await screen.findByRole("button", {
-      name: "已被 Registry 阻止",
-    });
-    expect(blockedActiveButton).toBeDisabled();
-
-    const reviewCandidateButtons = screen.getAllByRole("button", {
-      name: "审查权限并打开候选版本",
-    });
-    expect(reviewCandidateButtons).toHaveLength(2);
-    expect(
-      reviewCandidateButtons.every((button) => !button.hasAttribute("disabled")),
-    ).toBe(true);
-    expect(
-      screen.queryByRole("button", { name: "仅桌面版可打开" }),
-    ).not.toBeInTheDocument();
   });
 });

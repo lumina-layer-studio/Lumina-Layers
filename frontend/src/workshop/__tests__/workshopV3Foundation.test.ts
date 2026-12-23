@@ -9,7 +9,6 @@ import {
 } from "../serial/helloProtocol";
 import { WebSerialLeaseController, classifyWebSerialError } from "../serial/webSerialAdapter";
 import { matchHardwareCandidatesLocally } from "../v3/HardwareConnectBar";
-import { evaluateWorkshopVersionPolicy } from "../v3/policy";
 import { workshopV3Registry } from "../v3/registry";
 import { WorkshopV3Runtime } from "../v3/loader";
 import {
@@ -179,7 +178,7 @@ describe("Workshop v3 serial hello protocol & Web Serial adapter (P1-04)", () =>
 });
 
 describe("Workshop v3 client-side local hardware matcher (P1-07)", () => {
-  it("matches verified catalog locally on device, enforces reviewScope & luminaVersion, and blocks downgrades/discontinued", () => {
+  it("matches catalog locally on device and checks luminaVersion compatibility", () => {
     const candidates = matchHardwareCandidatesLocally(
       {
         verified: true,
@@ -205,7 +204,6 @@ describe("Workshop v3 client-side local hardware matcher (P1-07)", () => {
                   requiredCapabilities: ["serial"],
                   platforms: ["web", "darwin"],
                   hardwareMatch: { device_models: ["lab.box-v1"] },
-                  reviewScope: ["native-frontend", "hardware-match"],
                   state: "active",
                 },
               ],
@@ -225,27 +223,6 @@ describe("Workshop v3 client-side local hardware matcher (P1-07)", () => {
                   requiredCapabilities: ["serial"],
                   platforms: ["web"],
                   hardwareMatch: { device_models: ["lab.box-v1"] },
-                  reviewScope: ["native-frontend", "hardware-match"],
-                  state: "active",
-                },
-              ],
-            },
-            {
-              moduleId: "b.no-hw-review",
-              publisher: "Unreviewed",
-              name: { "zh-CN": "U", "en-US": "U" },
-              summary: { "zh-CN": "U", "en-US": "U" },
-              versions: [
-                {
-                  version: "1.0.0",
-                  sha256: "a".repeat(64),
-                  manifestSha256: "b".repeat(64),
-                  nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" },
-                  luminaVersion: { min: "2.0.0" },
-                  requiredCapabilities: ["serial"],
-                  platforms: ["web"],
-                  hardwareMatch: { device_models: ["lab.box-v1"] },
-                  reviewScope: ["native-frontend"],
                   state: "active",
                 },
               ],
@@ -482,26 +459,5 @@ describe("Workshop v3 creative form guard & strict provider/version/schema match
     // Disabling plugin immediately blocks export
     await runtime.dispose(BUILTIN_FRAME_PLUGIN_ID);
     expect(evaluateWorkshopFormExportGuard(validForm).allowed).toBe(false);
-  });
-
-  it("enforces publisher-discontinued/low policy consistently on frontend", () => {
-    const allowed = evaluateWorkshopVersionPolicy({
-      state: "blocked",
-      revocationReasonCode: "publisher-discontinued",
-      revocationSeverity: "low",
-      operation: "run_existing",
-      installedIntact: true,
-    });
-    expect(allowed.allowed).toBe(true);
-    expect(allowed.discontinuedNotice).toBe(true);
-
-    const tampered = evaluateWorkshopVersionPolicy({
-      state: "blocked",
-      revocationReasonCode: "publisher-discontinued",
-      revocationSeverity: "low",
-      operation: "run_existing",
-      installedIntact: false,
-    });
-    expect(tampered.allowed).toBe(false);
   });
 });

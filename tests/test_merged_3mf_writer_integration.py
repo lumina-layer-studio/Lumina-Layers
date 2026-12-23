@@ -991,6 +991,74 @@ class TestMergedWriterBambuCompatibility:
                 except OSError:
                     pass
 
+    def test_merged_bambu_p3c_disables_mixed_color_sublayer(self, tmp_path: Path) -> None:
+        """Merged Bambu P3C 0.4 exports disable mixed-color sublayer even if enabled in source."""
+        src_path = tmp_path / "p3c-src.3mf"
+        patched_src = tmp_path / "p3c-src-sublayer-on.3mf"
+        out_path = tmp_path / "p3c-merged.3mf"
+
+        scene = trimesh.Scene()
+        box = trimesh.creation.box(extents=[10.0, 8.0, 2.0])
+        box.apply_translation([5.0, 4.0, 1.0])
+        box.metadata["bambu_material_name"] = "Bambu PLA Basic"
+        scene.add_geometry(box, geom_name="Bambu PLA Basic")
+        export_scene_with_bambu_metadata(
+            scene=scene,
+            output_path=str(src_path),
+            slot_names=["Bambu PLA Basic"],
+            preview_colors={"Bambu PLA Basic": (255, 255, 255, 255)},
+            settings={},
+            color_mode="4-Color",
+            printer_id="bambu-p3c",
+            slicer="BambuStudio",
+            nozzle_size="0.4",
+            enable_base_layer_height_modifier=False,
+        )
+        with zipfile.ZipFile(src_path, "r") as src, zipfile.ZipFile(patched_src, "w") as dst:
+            for info in src.infolist():
+                data = src.read(info.filename)
+                if info.filename == "Metadata/project_settings.config":
+                    cfg = json.loads(data.decode("utf-8"))
+                    cfg["enable_mixed_color_sublayer"] = "1"
+                    diffs = cfg.get("different_settings_to_system", [])
+                    if diffs and isinstance(diffs[0], str):
+                        diffs[0] = ";".join(
+                            k for k in diffs[0].split(";") if k and k != "enable_mixed_color_sublayer"
+                        )
+                    data = json.dumps(cfg).encode("utf-8")
+                dst.writestr(info, data)
+
+        items = [
+            MergedItem(
+                source_filename="p3c-a.png",
+                source_3mf_path=patched_src,
+                slots=(MaterialSlot(0, "Bambu PLA Basic", "#FFFFFF", "GFA00"),),
+                tx_mm=10.0,
+                ty_mm=20.0,
+            ),
+            MergedItem(
+                source_filename="p3c-b.png",
+                source_3mf_path=patched_src,
+                slots=(MaterialSlot(0, "Bambu PLA Basic", "#FFFFFF", "GFA00"),),
+                tx_mm=40.0,
+                ty_mm=20.0,
+            ),
+        ]
+        MergedBambu3MFWriter().write(
+            items,
+            out_path,
+            plate_width_mm=256.0,
+            plate_depth_mm=256.0,
+            enable_wipe_tower_auto_placement=False,
+        )
+        with zipfile.ZipFile(out_path, "r") as out_zip:
+            merged_project = json.loads(
+                out_zip.read("Metadata/project_settings.config").decode("utf-8")
+            )
+        process_overrides = set(merged_project["different_settings_to_system"][0].split(";"))
+        assert merged_project["enable_mixed_color_sublayer"] == "0"
+        assert "enable_mixed_color_sublayer" in process_overrides
+
     def test_layer_config_ranges_use_model_indices_after_merge(self) -> None:
         """Merged 3MF layer-height modifiers target Bambu model indexes."""
         src1 = _make_source_3mf(

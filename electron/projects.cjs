@@ -11,6 +11,7 @@ const {
   validateUuid,
 } = require('./project-protocol.cjs');
 const { isTrustedMainFrameSender } = require('./generated-file-directory.cjs');
+const { validateTargetInstance } = require('./launcher-bridge.cjs');
 const {
   safeAtomicWrite,
   safeClaimExclusiveFile,
@@ -102,11 +103,10 @@ function createProjectsHost({
   env = process.env,
 }) {
   const broker = new ProjectOpenBroker();
-  const projectDirIdentities = new Map();
-  const bridgeDirIdentities = new Map();
   const requestWorkIds = new Map();
   let entries = null;
   let catalogLoad = null;
+  let catalogUnreadable = false;
   let catalogQueue = Promise.resolve();
   const pickerRequests = new Set();
   // Only the host records the bytes that were actually opened or written.
@@ -147,17 +147,15 @@ function createProjectsHost({
       try {
         const data = await safeReadJsonSingleFd(projectRoot(), 'catalog.json', {
           trustedRoot: projectRoot(),
-          dirIdentities: projectDirIdentities,
           maxBytes: 16 * 1024 * 1024,
-          env,
         });
         entries = Array.isArray(data) ? data.filter(item => item && typeof item.fileEntryId === 'string' && typeof item.path === 'string') : [];
       } catch (error) {
         if (error && error.code === 'ENOENT') {
           entries = [];
         } else {
-          catalogLoad = null;
-          throw error;
+          entries = [];
+          catalogUnreadable = true;
         }
       }
       return entries;
@@ -167,11 +165,8 @@ function createProjectsHost({
   const persist = async () => {
     const bytes = Buffer.from(JSON.stringify(entries));
     catalogQueue = catalogQueue.catch(() => {}).then(async () => {
-      await safeAtomicWrite(catalogPath(), bytes, {
-        trustedRoot: projectRoot(),
-        dirIdentities: projectDirIdentities,
-        env,
-      });
+      if (catalogUnreadable) throw new Error('Project catalog is unreadable and was left unchanged');
+      await safeAtomicWrite(catalogPath(), bytes, { trustedRoot: projectRoot() });
     });
     await catalogQueue;
   };
@@ -220,7 +215,6 @@ function createProjectsHost({
             const directory = path.join(projectRoot(), 'open-requests');
             await safeAtomicWrite(path.join(directory, `${safeRequestId}.json`), receipt, {
               trustedRoot: projectRoot(),
-              dirIdentities: projectDirIdentities,
             });
           } finally {
             pendingReceiptCount = Math.max(0, pendingReceiptCount - 1);
@@ -273,24 +267,19 @@ function createProjectsHost({
       const currentInstanceId = typeof getInstanceId === 'function' ? getInstanceId() : null;
       const currentSessionNonce = typeof getSessionNonce === 'function' ? getSessionNonce() : null;
       const currentLibraryId = typeof getLibraryId === 'function' ? getLibraryId() : null;
-
-      if (!open.targetRuntimeKey || String(open.targetRuntimeKey).trim() !== currentRuntimeKey) {
-        return { requestId: safeRequestId, state: 'failed', code: 'target_instance_mismatch', error: 'Target runtimeKey mismatch' };
-      }
-      if (!isColdStart) {
-        if (!open.targetInstanceId || !currentInstanceId || String(open.targetInstanceId).trim() !== currentInstanceId) {
-          return { requestId: safeRequestId, state: 'failed', code: 'target_instance_mismatch', error: 'Target instanceId mismatch' };
-        }
-        if (currentSessionNonce && (!open.sessionNonce || String(open.sessionNonce).trim() !== currentSessionNonce)) {
-          return { requestId: safeRequestId, state: 'failed', code: 'target_instance_mismatch', error: 'Target sessionNonce mismatch' };
-        }
-      } else {
-        if (open.targetInstanceId && (!currentInstanceId || String(open.targetInstanceId).trim() !== currentInstanceId)) {
-          return { requestId: safeRequestId, state: 'failed', code: 'target_instance_mismatch', error: 'Target instanceId mismatch' };
-        }
-        if (open.sessionNonce && (!currentSessionNonce || String(open.sessionNonce).trim() !== currentSessionNonce)) {
-          return { requestId: safeRequestId, state: 'failed', code: 'target_instance_mismatch', error: 'Target sessionNonce mismatch' };
-        }
+      const targetCheck = validateTargetInstance({
+        targetRuntimeKey: open.targetRuntimeKey,
+        targetInstanceId: open.targetInstanceId,
+        sessionNonce: open.sessionNonce,
+        currentRuntimeKey,
+        currentInstanceId,
+        currentSessionNonce,
+        requireRuntimeKey: true,
+        requireInstanceId: !isColdStart,
+        requireSessionNonce: !isColdStart && Boolean(currentSessionNonce),
+      });
+      if (!targetCheck.ok) {
+        return { requestId: safeRequestId, state: 'failed', code: targetCheck.code, error: targetCheck.error };
       }
       if (open.libraryId !== undefined && open.libraryId !== null && open.libraryId !== '') {
         if (!UUID_RE.test(String(open.libraryId)) || !currentLibraryId || String(open.libraryId).toLowerCase() !== currentLibraryId.toLowerCase()) {
@@ -326,7 +315,7 @@ function createProjectsHost({
           path.join(bridgeRoot, 'claims'),
           `project-${safeRequestId}.lock`,
           claimBytes,
-          { trustedRoot: bridgeRoot, dirIdentities: bridgeDirIdentities },
+          { trustedRoot: bridgeRoot },
         );
         if (!claimed) {
           return { requestId: safeRequestId, state: 'failed', code: 'already_claimed', error: 'Managed project request already claimed' };
@@ -337,7 +326,7 @@ function createProjectsHost({
             path.join(bridgeRoot, 'nonces'),
             `project-${nonceDigest}.lock`,
             claimBytes,
-            { trustedRoot: bridgeRoot, dirIdentities: bridgeDirIdentities },
+            { trustedRoot: bridgeRoot },
           );
           if (!claimedNonce) {
             return { requestId: safeRequestId, state: 'failed', code: 'replayed_nonce', error: 'Project request nonce already consumed' };
@@ -379,7 +368,7 @@ function createProjectsHost({
           const existingReceipt = safeReadJsonSingleFdSync(
             path.join(projectRoot(), 'open-requests'),
             `${safeLegacyId}.json`,
-            { trustedRoot: projectRoot(), dirIdentities: projectDirIdentities, env },
+            { trustedRoot: projectRoot() },
           );
           if (existingReceipt) {
             return {

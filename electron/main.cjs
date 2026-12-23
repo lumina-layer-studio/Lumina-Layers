@@ -58,7 +58,6 @@ const {
 } = require("./interface-scale.cjs");
 const {
   fetchNativeBedModel,
-  isAllowedBedModelIpcSender,
 } = require("./bed-model-bridge.cjs");
 const {
   createWorkshopSessionToken,
@@ -68,7 +67,6 @@ const {
   isAllowedWorkshopPermission,
   isAllowedWorkshopPopup,
   isAllowedWorkshopRequest,
-  isAllowedWikiIpcSender,
   isAllowedWikiUrl,
   isWorkshopFrameProcessIsolated,
   resolveCommunityPageUrl,
@@ -1062,19 +1060,7 @@ ipcMain.handle("open-gradient-model", async (event, url) => {
 });
 
 ipcMain.handle("open-wiki", async (event, url) => {
-  const senderFrame = event.senderFrame ?? null;
-  if (
-    event.sender !== win?.webContents ||
-    !isAllowedWikiIpcSender({
-      isMainFrame:
-        senderFrame !== null && senderFrame === event.sender.mainFrame,
-      senderWebContentsId: event.sender.id,
-      trustedWebContentsId: win?.webContents?.id ?? null,
-      senderFrameUrl: senderFrame?.url ?? null,
-      trustedMainFrameUrl,
-    }) ||
-    !isAllowedWikiUrl(url)
-  ) {
+  if (!isTrustedMainFrameSender(event, win, trustedMainFrameUrl) || !isAllowedWikiUrl(url)) {
     throw new Error("Wiki external link denied.");
   }
   await shell.openExternal(url);
@@ -1147,15 +1133,7 @@ ipcMain.handle("set-interface-scale", (event, preference) =>
   }));
 
 ipcMain.handle("get-native-bed-model", async (event, deviceProfileId) => {
-  const senderFrame = event.senderFrame ?? null;
-  if (
-    !isAllowedBedModelIpcSender({
-      isMainFrame:
-        senderFrame !== null && senderFrame === event.sender.mainFrame,
-      senderFrameUrl: senderFrame?.url ?? null,
-      trustedMainFrameUrl,
-    })
-  ) {
+  if (!isTrustedMainFrameSender(event, win, trustedMainFrameUrl)) {
     throw new Error("Native bed model access denied for this frame.");
   }
   try {

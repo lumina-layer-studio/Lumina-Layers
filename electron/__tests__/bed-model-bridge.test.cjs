@@ -8,9 +8,9 @@ try {
 
 const {
   fetchNativeBedModel,
-  isAllowedBedModelIpcSender,
   resolveNativeBedModelBackendUrl,
 } = bridge;
+const { isTrustedMainFrameSender } = require("../generated-file-directory.cjs");
 
 const DEV_MAIN_URL = "http://127.0.0.1:4174/";
 const FILE_MAIN_URL =
@@ -53,49 +53,37 @@ function fakeResponse({
 describe("native bed model desktop bridge", () => {
   it("exports the complete guarded bridge contract", () => {
     assert.equal(typeof fetchNativeBedModel, "function");
-    assert.equal(typeof isAllowedBedModelIpcSender, "function");
     assert.equal(typeof resolveNativeBedModelBackendUrl, "function");
   });
 
   it("allows only the exact trusted top-level Lumina frame", () => {
-    assert.equal(typeof isAllowedBedModelIpcSender, "function");
-    if (!isAllowedBedModelIpcSender) return;
-
     for (const trustedMainFrameUrl of [DEV_MAIN_URL, FILE_MAIN_URL]) {
+      const mainFrame = { url: trustedMainFrameUrl };
+      const webContents = { mainFrame };
+      const window = { webContents };
       assert.equal(
-        isAllowedBedModelIpcSender({
-          isMainFrame: true,
-          senderFrameUrl: trustedMainFrameUrl,
-          trustedMainFrameUrl,
-        }),
+        isTrustedMainFrameSender({ sender: webContents, senderFrame: mainFrame }, window, trustedMainFrameUrl),
         true,
       );
+      assert.equal(
+        isTrustedMainFrameSender({ sender: webContents, senderFrame: { url: trustedMainFrameUrl } }, window, trustedMainFrameUrl),
+        false,
+      );
+      assert.equal(
+        isTrustedMainFrameSender({ sender: { mainFrame }, senderFrame: mainFrame }, window, trustedMainFrameUrl),
+        false,
+      );
     }
-    for (const candidate of [
-      {
-        isMainFrame: false,
-        senderFrameUrl: FILE_MAIN_URL,
-        trustedMainFrameUrl: FILE_MAIN_URL,
-      },
-      {
-        isMainFrame: true,
-        senderFrameUrl:
-          "lumina-workshop://fixture.hello/1.0.0/ui/index.html",
-        trustedMainFrameUrl: FILE_MAIN_URL,
-      },
-      {
-        isMainFrame: true,
-        senderFrameUrl: "https://example.com/",
-        trustedMainFrameUrl: DEV_MAIN_URL,
-      },
-      {
-        isMainFrame: true,
-        senderFrameUrl: "file:///tmp/index.html",
-        trustedMainFrameUrl: FILE_MAIN_URL,
-      },
-    ]) {
-      assert.equal(isAllowedBedModelIpcSender(candidate), false);
-    }
+    const mainFrame = { url: DEV_MAIN_URL };
+    const webContents = { mainFrame };
+    assert.equal(
+      isTrustedMainFrameSender(
+        { sender: webContents, senderFrame: mainFrame },
+        { webContents },
+        "http://127.0.0.1:8000/",
+      ),
+      false,
+    );
   });
 
   it("constructs only the fixed loopback endpoint from a validated profile id", () => {

@@ -312,12 +312,7 @@ function createNativeSerialBridge({
     const frame = event.senderFrame;
     const frameUrl = frame?.url;
     watchSender(event.sender);
-
-    try {
-      const listed = await listPorts();
-      if (!listed.ok) {
-        return { status: "error", error: listed.error };
-      }
+    const waitInvalid = () => {
       if (pendingSelection.cancelledByRevocation) {
         return { status: "error", error: "serial_owner_unauthorized" };
       }
@@ -329,6 +324,16 @@ function createNativeSerialBridge({
       ) {
         return { status: "cancelled" };
       }
+      return null;
+    };
+
+    try {
+      const listed = await listPorts();
+      if (!listed.ok) {
+        return { status: "error", error: listed.error };
+      }
+      const listedInvalid = waitInvalid();
+      if (listedInvalid) return listedInvalid;
 
       const pickerItems = listed.ports.map((item) => {
         const endpointKey = normalizeEndpointKey(item.path, platform);
@@ -346,17 +351,8 @@ function createNativeSerialBridge({
       });
 
       const picked = await pickPort(event, pickerItems, controller.signal);
-      if (pendingSelection.cancelledByRevocation) {
-        return { status: "error", error: "serial_owner_unauthorized" };
-      }
-      if (
-        controller.signal.aborted
-        || !isTrustedIpcSender(event)
-        || event.senderFrame !== frame
-        || frame?.url !== frameUrl
-      ) {
-        return { status: "cancelled" };
-      }
+      const pickedInvalid = waitInvalid();
+      if (pickedInvalid) return pickedInvalid;
 
       if (picked && typeof picked === "object") {
         if (picked.status === "no_ports") {
@@ -391,17 +387,11 @@ function createNativeSerialBridge({
       if (!postPickAuth.ok) {
         return { status: "error", error: postPickAuth.error };
       }
-      if (pendingSelection.cancelledByRevocation || !isOwnerStillActiveSync(event, ownerInstanceId)) {
+      if (!isOwnerStillActiveSync(event, ownerInstanceId)) {
         return { status: "error", error: "serial_owner_unauthorized" };
       }
-      if (
-        controller.signal.aborted
-        || !isTrustedIpcSender(event)
-        || event.senderFrame !== frame
-        || frame?.url !== frameUrl
-      ) {
-        return { status: "cancelled" };
-      }
+      const authorizedInvalid = waitInvalid();
+      if (authorizedInvalid) return authorizedInvalid;
 
       const chosen = listed.ports.find((item) => item.path === selectedPath);
       if (!chosen) {

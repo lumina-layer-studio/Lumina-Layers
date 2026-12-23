@@ -8,7 +8,6 @@ const {
   isAllowedWorkshopPermission,
   isAllowedWorkshopPopup,
   isAllowedWorkshopRequest,
-  isAllowedWikiIpcSender,
   isAllowedWikiUrl,
   isWorkshopFrameProcessIsolated,
   resolveCommunityPageUrl,
@@ -418,24 +417,14 @@ describe("Workshop desktop runtime security", () => {
   });
 
   it("requires the real main window and main frame for Wiki IPC", () => {
-    const trusted = {
-      isMainFrame: true,
-      senderWebContentsId: 17,
-      trustedWebContentsId: 17,
-      senderFrameUrl: HOST_URL,
-      trustedMainFrameUrl: HOST_URL,
-    };
-    assert.equal(isAllowedWikiIpcSender(trusted), true);
-    for (const invalid of [
-      { ...trusted, isMainFrame: false },
-      { ...trusted, senderWebContentsId: 18 },
-      { ...trusted, trustedMainFrameUrl: "http://127.0.0.1:8000/" },
-      { ...trusted, senderFrameUrl: MODULE_URL },
-      { ...trusted, senderFrameUrl: null },
-      { ...trusted, senderWebContentsId: null },
-    ]) {
-      assert.equal(isAllowedWikiIpcSender(invalid), false);
-    }
+    const { isTrustedMainFrameSender } = require("../generated-file-directory.cjs");
+    const mainFrame = { url: HOST_URL };
+    const webContents = { mainFrame };
+    const window = { webContents };
+    assert.equal(isTrustedMainFrameSender({ sender: webContents, senderFrame: mainFrame }, window, HOST_URL), true);
+    assert.equal(isTrustedMainFrameSender({ sender: webContents, senderFrame: { url: HOST_URL } }, window, HOST_URL), false);
+    assert.equal(isTrustedMainFrameSender({ sender: { mainFrame }, senderFrame: mainFrame }, window, HOST_URL), false);
+    assert.equal(isTrustedMainFrameSender({ sender: webContents, senderFrame: mainFrame }, window, "http://127.0.0.1:8000/"), false);
   });
 
   it("requires a distinct renderer process for the module frame", () => {

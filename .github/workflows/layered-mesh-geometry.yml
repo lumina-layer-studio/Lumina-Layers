@@ -37,12 +37,38 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    name: Detect macOS source-install scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      macos_install: ${{ github.event_name != 'pull_request' && 'true' || steps.pr_scope.outputs.macos_install }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+      - name: Check whether PR touches install, native, or desktop runtime files
+        id: pr_scope
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          changed=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
+          if printf '%s\n' "$changed" | grep -Eq '^(requirements.*\.txt|pyproject\.toml|frontend/(package\.json|pnpm-lock\.yaml)|scripts/(verify_source_install|build_3mf_native_wheels|source_dependencies)\.py|core/(_kernel_backend\.py|native_.*|runtime_limits\.py|worker_pool.*)|native/|\.github/actions/prepare-3mf-native-wheels/|\.github/workflows/layered-mesh-geometry\.yml|electron/(backend-endpoint|generated-file-save)\.cjs)$'; then
+            echo "macos_install=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "macos_install=false" >> "$GITHUB_OUTPUT"
+          fi
+
   source-install:
     name: PyPI source install (${{ matrix.runner }})
+    needs: [changes]
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, windows-2022, macos-15]
+        runner: ${{ fromJSON(needs.changes.outputs.macos_install == 'true' && '["ubuntu-24.04","windows-2022","macos-15"]' || '["ubuntu-24.04","windows-2022"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     env:

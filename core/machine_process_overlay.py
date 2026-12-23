@@ -60,13 +60,31 @@ def align_native_initial_layer_infill_width(project: dict[str, Any], nozzle_size
         set_process_setting(project, field, initial_line_width, slicer_id)
 
 
+_BAMBU_MIXED_SUBLAYER_DEFAULT_MODELS = frozenset({"Bambu Lab P3C", "Bambu Lab H3C"})
+
+
+def _is_bambu_mixed_sublayer_default_project(project: Mapping[str, Any]) -> bool:
+    if project.get("printer_model") not in _BAMBU_MIXED_SUBLAYER_DEFAULT_MODELS:
+        return False
+    nozzles = project.get("nozzle_diameter")
+    first_nozzle = nozzles[0] if isinstance(nozzles, list) and nozzles else nozzles
+    return format_native_nozzle_size(first_nozzle or project.get("printer_variant")) == "0.4"
+
+
 def disable_bambu_mixed_color_sublayer(project: dict[str, Any], slicer_id: str) -> None:
     """Disable Bambu 3-series mixed-color sublayer on fine-layer Lumina exports."""
+    if slicer_id != "BambuStudio":
+        return
     field = "enable_mixed_color_sublayer"
-    if slicer_id == "BambuStudio" and project.get(field) not in (None, "0", 0, False):
-        from utils.fatcat_metadata import set_process_setting
+    value = project.get(field)
+    if value in (None, "0", 0, False) and not _is_bambu_mixed_sublayer_default_project(project):
+        return
+    from utils.fatcat_metadata import set_process_setting
 
-        set_process_setting(project, field, "0", slicer_id)
+    if value == "0":
+        # Register "0" in different_settings_to_system so Bambu does not revert to "1".
+        project.pop(field, None)
+    set_process_setting(project, field, "0", slicer_id)
 
 
 def merge_lumina_process_settings(

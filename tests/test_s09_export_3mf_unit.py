@@ -48,6 +48,7 @@ def test_s09_passes_full_slot_names_to_exporter(
         build_plate_id: str | None = None,
         preserve_template_filament_slots: bool | None = None,
         material_types: dict[str, str | None] | None = None,
+        selected_materials=None,
         custom_3mf_template_id: str | None = None,
         backing_output: str = "same_project",
         native_filament_profiles: dict[str, str] | None = None,
@@ -80,6 +81,7 @@ def test_s09_passes_full_slot_names_to_exporter(
         captured["build_plate_id"] = build_plate_id
         captured["preserve_template_filament_slots"] = preserve_template_filament_slots
         captured["material_types"] = material_types
+        captured["selected_materials"] = selected_materials
         captured["custom_3mf_template_id"] = custom_3mf_template_id
         captured["backing_output"] = backing_output
         captured["native_filament_profiles"] = native_filament_profiles
@@ -117,6 +119,7 @@ def test_s09_passes_full_slot_names_to_exporter(
     expected_suffix = ".zip" if backing_output == "separate_project" else ".3mf"
     assert result["out_path"] == str(tmp_path / f"native-export{expected_suffix}")
     assert captured["slot_names"] == ["yellow"]
+    assert captured["selected_materials"] is None
     assert captured["project_slot_names"] == [
         "bambugreen",
         "black",

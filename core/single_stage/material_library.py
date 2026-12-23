@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import wraps
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping, ParamSpec, Sequence, TypeVar
+from typing import Any, Callable, Iterator, ParamSpec, Sequence, TypeVar
 
 from api.structured_logging import get_logger
 from core.errors import MaterialSyncBusyError
@@ -790,10 +790,7 @@ class PreparedMaterialArchive:
         self, *, materials_dir: str | None = None,
         selected_display: dict[str, Any] | None = None,
         selected_channel: str | None = None,
-        selected_policy: Mapping[str, Any] | None = None,
         preserve_internal_paths: bool = False,
-        verified_public_catalog: bool = False,
-        verified_package_sha256: str | None = None,
     ) -> MaterialArchiveImportResult:
         from core.material_lut_synthesis import load_material_params, validate_stage_a_solver_parameters
         target_root = Path(materials_dir or material_files.MATERIALS_DIR)
@@ -818,13 +815,6 @@ class PreparedMaterialArchive:
                 )
                 package = package_by_directory.get(relative_directory_name)
                 if package is not None:
-                    incoming_policy = (
-                        dict(selected_policy)
-                        if isinstance(selected_policy, Mapping)
-                        else {}
-                    )
-                    if selected_channel and "channel" not in incoming_policy:
-                        incoming_policy["channel"] = selected_channel
                     installed_dir = material_sync._installed_material_bundle_revision_path(
                         target_root=target_root,
                         package=package,
@@ -835,19 +825,6 @@ class PreparedMaterialArchive:
                             material_files._relative_directory_name(target_root, installed_dir),
                         )
                     ):
-                        merged_for_sync = (
-                            material_sync._merge_profile_export_policy_monotonic(
-                                package,
-                                incoming_policy,
-                            )
-                            if incoming_policy
-                            else package
-                        )
-                        material_sync._sync_installed_revision_policy(
-                            target_root=target_root,
-                            package=merged_for_sync,
-                            material_dir=installed_dir,
-                        )
                         continue
                 material_archive_path = staged_material_dir / "material.json"
                 if not material_archive_path.is_file():
@@ -900,20 +877,11 @@ class PreparedMaterialArchive:
                 material_access.publish_material(publication_dir, destination_dir)
                 created_material_dirs.append(destination_dir)
                 if package is not None:
-                    if selected_material_id and selected_display:
-                        package = {**package, "display": {**filament_display(package.get("display")), **filament_display(selected_display)}}
-                    incoming_policy = (
-                        dict(selected_policy)
-                        if isinstance(selected_policy, Mapping)
-                        else {}
-                    )
-                    if selected_channel and "channel" not in incoming_policy:
-                        incoming_policy["channel"] = selected_channel
-                    if incoming_policy:
-                        package = material_sync._merge_profile_export_policy_monotonic(
-                            package,
-                            incoming_policy,
-                        )
+                    if selected_material_id:
+                        if selected_display:
+                            package = {**package, "display": {**filament_display(package.get("display")), **filament_display(selected_display)}}
+                        if selected_channel:
+                            package = {**package, "channel": selected_channel}
                     installed_packages.append((package, destination_dir))
                 imported_materials.append(
                     _material_summary_from_saved_archive(
@@ -926,8 +894,6 @@ class PreparedMaterialArchive:
                 target_root=target_root,
                 installed_packages=installed_packages,
                 source="catalog" if selected_material_id else "package",
-                verified_public_catalog=bool(verified_public_catalog),
-                verified_package_sha256=verified_package_sha256,
             )
             material_files._invalidate_material_library_cache(target_root)
         except Exception as exc:
@@ -1079,10 +1045,7 @@ def import_saved_stage_a_material_archives(
     selected_revision_id: str | None = None,
     selected_display: dict[str, Any] | None = None,
     selected_channel: str | None = None,
-    selected_policy: Mapping[str, Any] | None = None,
     preserve_internal_paths: bool = False,
-    verified_public_catalog: bool = False,
-    verified_package_sha256: str | None = None,
 ) -> MaterialArchiveImportResult:
     """Import a validated, staged archive into the local library."""
     target_root = Path(materials_dir or material_files.MATERIALS_DIR)
@@ -1093,11 +1056,7 @@ def import_saved_stage_a_material_archives(
     ) as prepared:
         return prepared.install(
             materials_dir=str(target_root), selected_display=selected_display,
-            selected_channel=selected_channel,
-            selected_policy=selected_policy,
-            preserve_internal_paths=preserve_internal_paths,
-            verified_public_catalog=verified_public_catalog,
-            verified_package_sha256=verified_package_sha256,
+            selected_channel=selected_channel, preserve_internal_paths=preserve_internal_paths,
         )
 
 
@@ -1130,10 +1089,7 @@ def list_saved_stage_a_material_archives(
     Returns:
         list[dict[str, Any]]: Material archive summaries sorted by recency. (按时间倒序的耗材档案摘要)
     """
-    from core.material_lut_synthesis import (
-        load_material_params,
-        load_material_sync_index_snapshot,
-    )
+    from core.material_lut_synthesis import load_material_params
 
     target_root = Path(materials_dir or material_files.MATERIALS_DIR)
     if not target_root.exists():
@@ -1144,11 +1100,7 @@ def list_saved_stage_a_material_archives(
 
     items: list[dict[str, Any]] = []
     snapshot = material_files._MaterialLibrarySnapshot()
-    sync_index_snapshot = load_material_sync_index_snapshot(target_root)
-    sync_metadata_by_directory = material_sync._material_sync_metadata_by_directory(
-        target_root,
-        index=sync_index_snapshot.index,
-    )
+    sync_metadata_by_directory = material_sync._material_sync_metadata_by_directory(target_root)
 
     restricted: set[Path] = set()
     directories = material_files.accessible_material_dirs(
@@ -1175,7 +1127,7 @@ def list_saved_stage_a_material_archives(
             load_material_params(
                 directory_name,
                 materials_dir=str(target_root),
-                sync_index_snapshot=sync_index_snapshot,
+                sync_by_directory=sync_metadata_by_directory,
             )
             item = _saved_material_library_item_from_archive(
                 target_root,

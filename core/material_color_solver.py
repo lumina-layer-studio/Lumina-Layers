@@ -36,7 +36,6 @@ from typing import Any
 import cv2
 import numpy as np
 
-from core.lumina_3mf_metadata import MaterialExportIdentity
 from core.pipeline.processing_ops.color_histogram import RGB_LOOKUP_BLOCK_PIXELS, pack_rgb24
 
 _log = logging.getLogger(__name__)
@@ -90,7 +89,9 @@ class MaterialParams:
     estimated_rgb: np.ndarray  # (3,) uint8
     material_type: str | None = None
     backing_only: bool = False
-    export_identity: MaterialExportIdentity | None = None
+    material_id: str | None = None
+    revision_id: str | None = None
+    content_hash: str | None = None
 
 
 # ---------------------------------------------------------------------------

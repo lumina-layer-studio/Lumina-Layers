@@ -176,7 +176,7 @@ def test_keychain_loop_resolves_name_keyed_runtime_material_style() -> None:
 
 
 def test_direct_s08_unresolved_loop_material_warns_once_and_aborts(caplog, monkeypatch) -> None:
-    private_material_name = "Private Custom Material"
+    material_name = "PLA Glacier Blue #32"
     ctx = {
         "scene": trimesh.Scene(),
         "valid_slot_names": [],
@@ -209,7 +209,7 @@ def test_direct_s08_unresolved_loop_material_warns_once_and_aborts(caplog, monke
         },
         "material_source": "material_archive",
         "material_base_channel_idx": 0,
-        "slot_names": ["White", private_material_name],
+        "slot_names": ["White", material_name],
     }
     target_logger = logging.getLogger(s08_auxiliary_meshes._log.name)
     monkeypatch.setattr(target_logger, "propagate", False)
@@ -233,7 +233,7 @@ def test_direct_s08_unresolved_loop_material_warns_once_and_aborts(caplog, monke
     ]
     assert len(records) == 1
     assert records[0].material_id == 1
-    assert private_material_name not in records[0].getMessage()
+    assert records[0].material_name == material_name
     assert "Keychain_Loop" not in ctx["scene"].geometry
 
 

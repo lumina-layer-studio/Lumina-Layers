@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import tempfile
 import zipfile
@@ -14,7 +15,6 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from core.filament_display import filament_display
-from core.lumina_3mf_metadata import is_safe_ref_id
 from . import material_files
 
 DEFAULT_MATERIAL_PACKAGE_MAX_ARCHIVE_BYTES = 100 * 1024 * 1024
@@ -172,7 +172,11 @@ def _validate_material_package_id(value: Any, *, field_name: str) -> str:
     """Validate a raw material_id or revision_id without string/strip coercion."""
     if not isinstance(value, str):
         raise ValueError(f"Material bundle package {field_name} must be a string")
-    if not value or value != value.strip() or not is_safe_ref_id(value):
+    if (
+        not 1 <= len(value) <= 128
+        or ".." in value
+        or re.search(r"[/\\?\s\x00-\x1f\x7f-\x9f\ud800-\udfff]|\b(?:file|mailto|data):", value, re.I)
+    ):
         raise ValueError(f"Material bundle package {field_name} is invalid")
     return value
 

@@ -12,6 +12,7 @@ export interface CloudPreviewItem {
   name: string;
   originalName?: string;
   subtitle: string;
+  contributor?: string;
   productCode?: string;
   metric?: string;
   thumbnail: CalibrationThumbnailProps;
@@ -171,6 +172,7 @@ export default function CloudLibraryPreview({
                           name={item.name}
                           subtitle={item.subtitle}
                           logo={item.logo}
+                          contributor={item.contributor}
                           thumbnail={item.thumbnail}
                           showMeta={false}
                         />

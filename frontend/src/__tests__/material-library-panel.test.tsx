@@ -1061,4 +1061,57 @@ describe("MaterialLibraryPanel", () => {
     expect(screen.getByTestId("material-library-item")).toHaveAttribute("aria-pressed", "true");
   });
 
+  it("renders real contributor once in LibraryCardIdentity without duplicating it in card meta", async () => {
+    vi.mocked(listGradientCardMaterials).mockResolvedValue({
+      status: "ok",
+      message: "Loaded 2 saved materials",
+      materials: [
+        {
+          material_name: "PLA Basic Jade White",
+          brand: "Bambu Lab",
+          material_type: "PLA",
+          directory_name: "Bambu/jade-white",
+          contributor_name: "Cat-By-Cat",
+          sync_material_id: "mat_jade",
+          sync_channel: "community",
+          usage_total: 3,
+          estimated_rgb: [240, 240, 238],
+          layer_height_mm: 0.08,
+          created_at: "2026-04-16T10:00:00Z",
+          updated_at: "2026-04-16T11:00:00Z",
+          material_file_url: "/api/files/material-json",
+          display: { color_code: "10100", contributor_name: "Cat-By-Cat" },
+        },
+        {
+          material_name: "PLA Basic Charcoal",
+          brand: "Bambu Lab",
+          material_type: "PLA",
+          directory_name: "Bambu/charcoal",
+          contributor_name: "原作者未留署名",
+          estimated_rgb: [36, 36, 38],
+          layer_height_mm: 0.08,
+          created_at: "2026-04-16T10:00:00Z",
+          updated_at: "2026-04-16T11:00:00Z",
+          material_file_url: "/api/files/material-json",
+        },
+      ],
+    });
+
+    render(<MaterialLibraryPanel />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("material-library-brand-group")).toBeInTheDocument();
+    });
+    expandAllMaterialLibraryGroups();
+
+    const cards = await screen.findAllByTestId("material-library-item");
+    const namedCard = cards.find((card) => card.textContent?.includes("玉石白") || card.textContent?.includes("Jade White"))!;
+    expect(within(namedCard).getByTestId("library-card-contributor")).toHaveTextContent("Cat-By-Cat");
+    expect(within(namedCard).getByTestId("material-library-card-meta")).not.toHaveTextContent("Cat-By-Cat");
+    expect(within(namedCard).getByTestId("material-library-card-meta")).toHaveTextContent("#10100");
+
+    const anonCard = cards.find((card) => card !== namedCard)!;
+    expect(within(anonCard).queryByTestId("library-card-contributor")).not.toBeInTheDocument();
+  });
+
 });

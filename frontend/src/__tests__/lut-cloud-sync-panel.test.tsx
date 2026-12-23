@@ -477,4 +477,33 @@ describe("LutCloudSyncPanel", () => {
     expect(screen.queryByText("Official/Test/Readable LUT.json")).not.toBeInTheDocument();
     expect(installCloudLut).not.toHaveBeenCalled();
   });
+
+  it("shows real contributor names on cloud LUT cards and omits placeholders", async () => {
+    const baseline = await fetchCloudLutRegistryCatalog();
+    vi.mocked(fetchCloudLutRegistryCatalog).mockResolvedValue({
+      ...baseline,
+      total: 2,
+      items: [
+        {
+          ...baseline.items[0],
+          lut_id: "lut_named_author",
+          display: { name: "社区实测色表", manufacturer: "Aliz", contributor_name: "Cat-By-Cat" },
+        },
+        {
+          ...baseline.items[0],
+          lut_id: "lut_anon_author",
+          revision_id: "rev_anon",
+          display: { name: "旧版匿名色表", manufacturer: "Aliz", contributor_name: "原作者未留署名" },
+        },
+      ],
+    });
+
+    render(<LutCloudSyncPanel />);
+
+    const namedCard = (await screen.findByText("社区实测色表")).closest("article")!;
+    expect(within(namedCard).getByTestId("library-card-contributor")).toHaveTextContent("Cat-By-Cat");
+
+    const anonCard = screen.getByText("旧版匿名色表").closest("article")!;
+    expect(within(anonCard).queryByTestId("library-card-contributor")).not.toBeInTheDocument();
+  });
 });

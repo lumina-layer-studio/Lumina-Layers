@@ -953,11 +953,11 @@ export default function MaterialLibraryPanel() {
                   const sourceTag =
                     item.sync_official || item.sync_channel === "official"
                       ? t("mat_gradient_library_card_official")
-                      : identity.contributor?.trim() ||
-                        (!item.sync_material_id &&
+                      : !identity.contributor &&
+                        !item.sync_material_id &&
                         (Boolean(item.stage_a_params_url) || (item.verification_count ?? 0) > 0)
-                          ? t("mat_gradient_library_card_self_calibrated")
-                          : null);
+                        ? t("mat_gradient_library_card_self_calibrated")
+                        : null;
                   const usageTotal = Number(item.usage_total ?? 0);
                   const usageTag =
                     usageTotal > 0

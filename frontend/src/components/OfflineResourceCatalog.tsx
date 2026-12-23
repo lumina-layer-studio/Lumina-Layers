@@ -124,7 +124,7 @@ export default function OfflineResourceCatalog({ kind, initialQuery = "", onQuer
       const state = t(item.installed ? "resources_local_available" : "resources_in_bundle");
       const action = item.installed ? undefined : <Button label={t("resources_add_local")}
         disabled={installing !== null} loading={installing === key} onClick={() => void install(item, identity.name)} />;
-      return { key, name: identity.name, originalName: identity.originalName, subtitle, logo: identity.logo, thumbnail,
+      return { key, name: identity.name, originalName: identity.originalName, subtitle, logo: identity.logo, contributor: identity.contributor, thumbnail,
         metric: resourceColorMode(item.color_mode, lang) || undefined, colorDescription: identity.colorDescription, state: item.installed ? state : undefined, action,
         detail: <div className="flex flex-col gap-4">
           <LibraryIdentity {...identity} subtitle={subtitle} thumbnail={thumbnail} />

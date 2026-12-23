@@ -353,9 +353,8 @@ def _filter_backing_holes(
     return geom
 
 
-def _prepare_footprint(
-    source: BaseGeometry, scale: float, source_units_per_unit: float = 1.0,
-    *, return_working: bool = False,
+def _prepare_footprint_base(
+    source: BaseGeometry, source_units_per_unit: float = 1.0,
 ) -> BaseGeometry:
     # Preserve the established structural cleanup in SVG units. Converting
     # these legacy constants directly to mm would silently change the model.
@@ -365,6 +364,14 @@ def _prepare_footprint(
         prepared = prepared.buffer(0.15 / source_units_per_unit, join_style="mitre", mitre_limit=2.0)
     except (ShapelyError, ValueError):
         pass
+    return prepared
+
+
+def _prepare_footprint(
+    source: BaseGeometry, scale: float, source_units_per_unit: float = 1.0,
+    *, return_working: bool = False,
+) -> BaseGeometry:
+    prepared = _prepare_footprint_base(source, source_units_per_unit)
     if return_working:
         grid = float(shapely.get_precision(source))
         return shapely.set_precision(prepared, grid) if grid > 0 else prepared
@@ -488,11 +495,55 @@ def resolve_structure_plan(
         svg_domain = None
     plan_scale = scale if svg_domain is not None else 1.0
     width = outline_width_mm / plan_scale
-    body = _prepare_footprint(
-        source, scale,
-        float(svg_domain.source_units_per_unit) if svg_domain is not None else 1.0,
-        return_working=svg_domain is not None,
+    su = float(svg_domain.source_units_per_unit) if svg_domain is not None else 1.0
+    domain_key = (
+        (float(svg_domain.grid_size), float(svg_domain.mm_per_unit), su)
+        if svg_domain is not None
+        else None
     )
+
+    structure_cache = getattr(analysis, "structure_cache", None)
+    cache_source = getattr(analysis, "structure_cache_source", None)
+    cache_active = (
+        isinstance(structure_cache, dict)
+        and isinstance(cache_source, tuple)
+        and len(cache_source) == 2
+        and source is cache_source[0]
+    )
+    silhouette_variant = cache_source[1] if cache_active else None
+    body_key = ("body", silhouette_variant, float(scale), domain_key)
+    prepared_key = ("prepared", silhouette_variant, su)
+    outline_key = ("outline", body_key, float(outline_width_mm), float(inner))
+
+    if cache_active and outline_key in structure_cache:
+        cached_body, cached_envelope, cached_outline = structure_cache[outline_key]
+        return VectorStructurePlan(
+            cached_body, cached_envelope, cached_outline, outline_width_mm, plan_scale,
+            svg_domain.grid_size if svg_domain is not None else 0.0,
+            inner_outline_width_mm=inner,
+        )
+
+    if cache_active and body_key in structure_cache:
+        body = structure_cache[body_key]
+    else:
+        if cache_active and prepared_key in structure_cache:
+            prepared = structure_cache[prepared_key]
+        else:
+            prepared = _prepare_footprint_base(source, su)
+            if cache_active:
+                if len(structure_cache) >= 16:
+                    structure_cache.pop(next(iter(structure_cache)))
+                structure_cache[prepared_key] = prepared
+        if svg_domain is not None:
+            grid = float(shapely.get_precision(source))
+            body = shapely.set_precision(prepared, grid) if grid > 0 else prepared
+        else:
+            body = affinity.scale(prepared, xfact=scale, yfact=scale, origin=(0, 0))
+        if cache_active:
+            if len(structure_cache) >= 16:
+                structure_cache.pop(next(iter(structure_cache)))
+            structure_cache[body_key] = body
+
     envelope = outline_envelope(
         body, width, svg_domain.grid_size if svg_domain is not None else 0.0,
         inner_width=inner / plan_scale,
@@ -511,6 +562,10 @@ def resolve_structure_plan(
             envelope, body,
             grid_size=svg_domain.grid_size if svg_domain is not None else writer_grid_mm,
         )
+    if cache_active:
+        if len(structure_cache) >= 16:
+            structure_cache.pop(next(iter(structure_cache)))
+        structure_cache[outline_key] = (body, envelope, outline)
     return VectorStructurePlan(
         body, envelope, outline, outline_width_mm, plan_scale,
         svg_domain.grid_size if svg_domain is not None else 0.0,

@@ -1714,3 +1714,37 @@ class TestRenderPreview:
         img = VectorProcessor.render_preview(analysis, pixels_per_mm=2.0)
         assert img.dtype == np.uint8
         assert img.shape[2] == 4
+
+
+class TestBuildPreviewCacheIdentity:
+    """Verify build_preview_cache preserves array identity and hole clearing."""
+
+    def test_pristine_snapshot_aliases_identity_and_clears_holes(self):
+        from shapely.geometry import Polygon
+
+        outer = Polygon([(1, 1), (9, 1), (9, 9), (1, 9)], holes=[[(3, 3), (7, 3), (7, 7), (3, 7)]])
+        shape = {
+            "geometry": outer,
+            "recipe": [1, 1, 0, 0],
+            "color": (255, 0, 0),
+        }
+        analysis = VectorAnalysis(
+            shape_data=[],
+            clipped_shapes=[],
+            matched_shapes=[shape],
+            silhouette=outer,
+            scale_factor=1.0,
+            bbox=(0, 0, 10, 10),
+            color_conf={},
+            slot_names=["White", "Red"],
+            num_channels=2,
+            num_layers=4,
+            preview_colors={0: [255, 255, 255, 255], 1: [255, 0, 0, 255]},
+        )
+        cache = VectorProcessor.build_preview_cache(analysis, pixels_per_mm=10.0)
+        assert cache["matched_rgb"] is cache["height_identity_rgb"]
+        assert cache["material_matrix"] is cache["original_material_matrix"]
+        assert cache["mask_solid"][20, 20]
+        assert not cache["mask_solid"][50, 50]
+        assert cache["preview_rgba"][50, 50, 3] == 0
+        assert cache["preview_rgba"][20, 20, 3] == 255

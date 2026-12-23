@@ -264,6 +264,22 @@ class _FailingRegisterBytesRegistry(FileRegistry):
             self.registered_paths.append(str(entry["path"]))
         return file_id
 
+    def register_path(  # type: ignore[override]
+        self,
+        session_id: str,
+        path: str,
+        filename: str | None = None,
+        **kwargs,
+    ) -> str:
+        if filename == self.fail_filename:
+            raise OSError(f"simulated {filename} registration failure")
+        file_id = super().register_path(session_id, path, filename=filename, **kwargs)
+        entry = self.get_entry(file_id)
+        if entry is not None:
+            self.registered_file_ids.append(file_id)
+            self.registered_paths.append(str(entry["path"]))
+        return file_id
+
 
 def _create_worker_result_files_in_dir(
     directory: Path,

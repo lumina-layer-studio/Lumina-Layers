@@ -265,6 +265,45 @@ class _UnionFind:
         return buckets
 
 
+def _aggregate_pair_stats(
+    all_a: np.ndarray,
+    all_b: np.ndarray,
+    all_de: np.ndarray,
+) -> list[dict[str, Any]]:
+    """Aggregate per-edge Lab ΔE into sorted unique pair statistics."""
+    if all_a.size == 0:
+        return []
+
+    swap = all_a > all_b
+    if swap.any():
+        tmp = all_a[swap].copy()
+        all_a = all_a.copy()
+        all_b = all_b.copy()
+        all_a[swap] = all_b[swap]
+        all_b[swap] = tmp
+
+    key = (all_a.astype(np.int64) << 32) | all_b.astype(np.int64)
+    order = np.argsort(key, kind="stable")
+    key_sorted = key[order]
+    de_sorted = all_de[order]
+
+    unique_key, start_idx = np.unique(key_sorted, return_index=True)
+    end_idx = np.append(start_idx[1:], key_sorted.size)
+
+    stats: list[dict[str, Any]] = []
+    for k, s, e in zip(unique_key, start_idx, end_idx):
+        de_slice = de_sorted[s:e]
+        stats.append(
+            {
+                "code_a": int(k >> 32),
+                "code_b": int(k & 0xFFFFFFFF),
+                "count": int(de_slice.size),
+                "median_de": float(np.median(de_slice)),
+            }
+        )
+    return stats
+
+
 def _adjacent_pair_stats(
     matched_codes: np.ndarray,
     source_lab: np.ndarray,
@@ -319,35 +358,61 @@ def _adjacent_pair_stats(
     all_a = np.concatenate([h_a, v_a])
     all_b = np.concatenate([h_b, v_b])
     all_de = np.concatenate([h_de, v_de])
+    return _aggregate_pair_stats(all_a, all_b, all_de)
 
-    if all_a.size == 0:
+
+def _adjacent_pair_stats_sparse(
+    matched_codes: np.ndarray,
+    quantized_u8: np.ndarray,
+    solid_mask: np.ndarray,
+) -> list[dict[str, Any]]:
+    """Compute per-pair Lab ΔE by converting only unique boundary source RGBs."""
+    h_mask = (
+        (matched_codes[:, :-1] != matched_codes[:, 1:])
+        & solid_mask[:, :-1]
+        & solid_mask[:, 1:]
+    )
+    v_mask = (
+        (matched_codes[:-1, :] != matched_codes[1:, :])
+        & solid_mask[:-1, :]
+        & solid_mask[1:, :]
+    )
+    has_h = bool(h_mask.any())
+    has_v = bool(v_mask.any())
+    if not has_h and not has_v:
         return []
 
-    swap = all_a > all_b
-    tmp = all_a[swap].copy()
-    all_a[swap] = all_b[swap]
-    all_b[swap] = tmp
+    a_parts: list[np.ndarray] = []
+    b_parts: list[np.ndarray] = []
+    qa_parts: list[np.ndarray] = []
+    qb_parts: list[np.ndarray] = []
+    if has_h:
+        a_parts.append(matched_codes[:, :-1][h_mask])
+        b_parts.append(matched_codes[:, 1:][h_mask])
+        qa_parts.append(quantized_u8[:, :-1][h_mask])
+        qb_parts.append(quantized_u8[:, 1:][h_mask])
+    if has_v:
+        a_parts.append(matched_codes[:-1, :][v_mask])
+        b_parts.append(matched_codes[1:, :][v_mask])
+        qa_parts.append(quantized_u8[:-1, :][v_mask])
+        qb_parts.append(quantized_u8[1:, :][v_mask])
 
-    key = (all_a.astype(np.int64) << 32) | all_b.astype(np.int64)
-    order = np.argsort(key, kind="stable")
-    key_sorted = key[order]
-    de_sorted = all_de[order]
+    all_a = a_parts[0] if len(a_parts) == 1 else np.concatenate(a_parts)
+    all_b = b_parts[0] if len(b_parts) == 1 else np.concatenate(b_parts)
+    all_qa = qa_parts[0] if len(qa_parts) == 1 else np.concatenate(qa_parts, axis=0)
+    all_qb = qb_parts[0] if len(qb_parts) == 1 else np.concatenate(qb_parts, axis=0)
 
-    unique_key, start_idx = np.unique(key_sorted, return_index=True)
-    end_idx = np.append(start_idx[1:], key_sorted.size)
+    all_q_codes = np.concatenate([_encode_rgb(all_qa), _encode_rgb(all_qb)])
+    uniq_q, inv_q = np.unique(all_q_codes, return_inverse=True)
+    uniq_rgb = np.empty((uniq_q.size, 3), dtype=np.uint8)
+    uniq_rgb[:, 0] = (uniq_q >> 16) & 0xFF
+    uniq_rgb[:, 1] = (uniq_q >> 8) & 0xFF
+    uniq_rgb[:, 2] = uniq_q & 0xFF
+    uniq_lab = rgb_to_lab(uniq_rgb)
 
-    stats: list[dict[str, Any]] = []
-    for k, s, e in zip(unique_key, start_idx, end_idx):
-        de_slice = de_sorted[s:e]
-        stats.append(
-            {
-                "code_a": int(k >> 32),
-                "code_b": int(k & 0xFFFFFFFF),
-                "count": int(de_slice.size),
-                "median_de": float(np.median(de_slice)),
-            }
-        )
-    return stats
+    n_b = all_a.size
+    all_de = np.linalg.norm(uniq_lab[inv_q[:n_b]] - uniq_lab[inv_q[n_b:]], axis=1)
+    return _aggregate_pair_stats(all_a, all_b, all_de)
 
 
 def _split_group_into_regions(
@@ -356,6 +421,8 @@ def _split_group_into_regions(
     *,
     connectivity: int,
     min_region_pixels: int,
+    origin_x: int = 0,
+    origin_y: int = 0,
 ) -> tuple[np.ndarray, list[GradientGroupRegion]]:
     """Label connected regions inside ``group_mask_2d``.
 
@@ -377,8 +444,9 @@ def _split_group_into_regions(
         y = int(stats[label_id, cv2.CC_STAT_TOP])
         w = int(stats[label_id, cv2.CC_STAT_WIDTH])
         h = int(stats[label_id, cv2.CC_STAT_HEIGHT])
-        region_mask = labels == label_id
-        region_codes = matched_codes_2d[region_mask]
+        sub_labels = labels[y : y + h, x : x + w]
+        sub_codes = matched_codes_2d[y : y + h, x : x + w]
+        region_codes = sub_codes[sub_labels == label_id]
         uniq, counts = np.unique(region_codes, return_counts=True)
         order = np.argsort(-counts)
         material_breakdown = [
@@ -390,12 +458,22 @@ def _split_group_into_regions(
             for i in order
         ]
         cx, cy = centroids[label_id]
+        gx = origin_x + x
+        gy = origin_y + y
+        if origin_x:
+            cx_global = (round(float(cx) * area) + area * origin_x) / area
+        else:
+            cx_global = float(cx)
+        if origin_y:
+            cy_global = (round(float(cy) * area) + area * origin_y) / area
+        else:
+            cy_global = float(cy)
         raw.append(
             GradientGroupRegion(
                 region_index=int(label_id),  # temporary; rewritten below
                 pixel_count=area,
-                bbox=(x, y, x + w, y + h),
-                centroid=(float(cx), float(cy)),
+                bbox=(gx, gy, gx + w, gy + h),
+                centroid=(cx_global, cy_global),
                 material_breakdown=material_breakdown,
             )
         )
@@ -429,6 +507,8 @@ def _merge_small_regions_into_nearest(
     matched_codes_2d: np.ndarray,
     *,
     small_threshold: int,
+    origin_x: int = 0,
+    origin_y: int = 0,
 ) -> tuple[np.ndarray, list[GradientGroupRegion]]:
     """Merge small regions into the nearest large region by centroid distance.
     将小区域按质心距离合并到同组内最近的大区域。
@@ -456,20 +536,9 @@ def _merge_small_regions_into_nearest(
     # Reconstruct CC label per region by spatial sampling (single pixel at
     # centroid row is reliable because centroids lie inside the connected
     # component with overwhelming probability).
-    region_cc_labels: list[int] = []
-    for r in regions:
-        cy = int(round(r.centroid[1]))
-        cx = int(round(r.centroid[0]))
-        cy = max(0, min(labels_2d.shape[0] - 1, cy))
-        cx = max(0, min(labels_2d.shape[1] - 1, cx))
-        label_at = int(labels_2d[cy, cx])
-        if label_at == 0:
-            # Fallback: find any pixel with the dominant label in the bbox.
-            x0, y0, x1, y1 = r.bbox
-            sub = labels_2d[y0:y1, x0:x1]
-            nonzero = sub[sub > 0]
-            label_at = int(nonzero[0]) if nonzero.size > 0 else 0
-        region_cc_labels.append(label_at)
+    region_cc_labels = _resolve_region_cc_label_for_regions(
+        labels_2d, regions, origin_x=origin_x, origin_y=origin_y
+    )
 
     # Pair each region dataclass to its CC label.
     region_to_cc = dict(zip((id(r) for r in regions), region_cc_labels))
@@ -496,7 +565,12 @@ def _merge_small_regions_into_nearest(
             continue
         area = int(mask_r.sum())
         ys, xs = np.nonzero(mask_r)
-        bbox = (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
+        bbox = (
+            int(xs.min()) + origin_x,
+            int(ys.min()) + origin_y,
+            int(xs.max()) + 1 + origin_x,
+            int(ys.max()) + 1 + origin_y,
+        )
         region_codes = matched_codes_2d[mask_r]
         uniq, counts = np.unique(region_codes, return_counts=True)
         order = np.argsort(-counts)
@@ -508,12 +582,14 @@ def _merge_small_regions_into_nearest(
             }
             for i in order
         ]
+        cx_merged = (int(xs.sum()) + area * origin_x) / area
+        cy_merged = (int(ys.sum()) + area * origin_y) / area
         merged_raw.append(
             GradientGroupRegion(
                 region_index=0,  # rewritten below
                 pixel_count=area,
                 bbox=bbox,
-                centroid=(float(xs.mean()), float(ys.mean())),
+                centroid=(cx_merged, cy_merged),
                 material_breakdown=material_breakdown,
             )
         )
@@ -543,6 +619,9 @@ def _merge_small_regions_into_nearest(
 def _resolve_region_cc_label_for_regions(
     labels_2d: np.ndarray,
     regions: list[GradientGroupRegion],
+    *,
+    origin_x: int = 0,
+    origin_y: int = 0,
 ) -> list[int]:
     """Return the CC label id inside ``labels_2d`` for each region.
     通过质心/bbox 采样反查每个 region 对应的连通分量 label id。
@@ -553,22 +632,22 @@ def _resolve_region_cc_label_for_regions(
     no foreground sample); callers should skip such regions.
     返回列表与 ``regions`` 同序；0 表示无法定位，调用方应跳过该 region。
     """
-    if labels_2d.ndim != 2:
+    if labels_2d.ndim != 2 or labels_2d.size == 0:
         return [0] * len(regions)
     h, w = labels_2d.shape
     resolved: list[int] = []
     for r in regions:
-        cy = int(round(r.centroid[1]))
-        cx = int(round(r.centroid[0]))
+        cy = int(round(r.centroid[1])) - origin_y
+        cx = int(round(r.centroid[0])) - origin_x
         cy = max(0, min(h - 1, cy))
         cx = max(0, min(w - 1, cx))
         label_at = int(labels_2d[cy, cx])
         if label_at == 0:
             x0, y0, x1, y1 = r.bbox
-            x0 = max(0, min(w, x0))
-            x1 = max(0, min(w, x1))
-            y0 = max(0, min(h, y0))
-            y1 = max(0, min(h, y1))
+            x0 = max(0, min(w, x0 - origin_x))
+            x1 = max(0, min(w, x1 - origin_x))
+            y0 = max(0, min(h, y0 - origin_y))
+            y1 = max(0, min(h, y1 - origin_y))
             if x1 > x0 and y1 > y0:
                 sub = labels_2d[y0:y1, x0:x1]
                 nonzero = sub[sub > 0]
@@ -611,13 +690,19 @@ def _analyze_internal(
     height, width = matched_u8.shape[:2]
     empty_region_id_map = np.zeros((height, width), dtype=np.uint32)
 
-    # 1) Source Lab + matched colour codes.
-    source_lab_flat = rgb_to_lab(quantized_u8.reshape(-1, 3))
-    source_lab = source_lab_flat.reshape(height, width, 3)
+    # 1) Matched colour codes + single-pass solid pixel counts.
     matched_codes = _encode_rgb(matched_u8)
+    solid_codes_flat = matched_codes[mask_bool]
+    if solid_codes_flat.size == 0:
+        return [], empty_region_id_map
+    code_unique, code_counts = np.unique(solid_codes_flat, return_counts=True)
+    unique_codes_sorted = [int(c) for c in code_unique.tolist()]
+    code_to_count: dict[int, int] = {
+        int(c): int(n) for c, n in zip(code_unique, code_counts)
+    }
 
-    # 2) Boundary scan.
-    pair_stats = _adjacent_pair_stats(matched_codes, source_lab, mask_bool)
+    # 2) Sparse boundary scan (Lab only on unique boundary source RGBs).
+    pair_stats = _adjacent_pair_stats_sparse(matched_codes, quantized_u8, mask_bool)
     banding_pairs = [
         p
         for p in pair_stats
@@ -626,14 +711,12 @@ def _analyze_internal(
     ]
 
     # 3) Constrained union-find on banding pairs.
-    unique_codes_sorted = sorted(
-        {int(c) for c in np.unique(matched_codes[mask_bool]).tolist()}
+    unique_rgb_arr = np.asarray(
+        [_decode_code(c) for c in unique_codes_sorted], dtype=np.uint8
     )
-    if not unique_codes_sorted:
-        return [], empty_region_id_map
+    unique_labs = rgb_to_lab(unique_rgb_arr)
     code_lab_map: dict[int, np.ndarray] = {
-        code: rgb_to_lab(np.asarray([_decode_code(code)], dtype=np.uint8))[0]
-        for code in unique_codes_sorted
+        code: unique_labs[i] for i, code in enumerate(unique_codes_sorted)
     }
     uf = _UnionFind(unique_codes_sorted)
     cluster_members: dict[int, list[int]] = {
@@ -657,24 +740,19 @@ def _analyze_internal(
         other = rb if root == ra else ra
         cluster_members.pop(other, None)
 
-    # 4) Per-code pixel counts (over solid pixels) for group filtering.
-    solid_codes_flat = matched_codes[mask_bool]
-    code_unique, code_counts = np.unique(solid_codes_flat, return_counts=True)
-    code_to_count: dict[int, int] = {
-        int(c): int(n) for c, n in zip(code_unique, code_counts)
-    }
-
-    # 5) Build gradient groups (≥ 2 material colours each).
+    # 4) Build gradient groups (≥ 2 material colours each).
     banding_pair_set: dict[tuple[int, int], dict[str, Any]] = {
         (p["code_a"], p["code_b"]): p for p in banding_pairs
     }
     buckets = uf.groups()
     # Each proto entry bundles the GradientGroup (with placeholder group_index=0),
-    # the per-group CC label image, and its regions. We defer the final
-    # group-index assignment and the region_id_map construction until after
-    # sorting so that each pixel carries the *final* (group_index, region_index).
-    # 中间结构同时保留 labels_2d 与 regions，排序完成后再统一编码 region_id_map。
-    proto_entries: list[tuple[GradientGroup, np.ndarray, list[GradientGroupRegion]]] = []
+    # the ROI CC label image, its (gx0, gy0) origin, and its regions. We defer
+    # the final group-index assignment and the region_id_map construction until
+    # after sorting so that each pixel carries the *final* (group_index, region_index).
+    # 中间结构同时保留 ROI labels_2d、原点与 regions，排序完成后再统一编码 region_id_map。
+    proto_entries: list[
+        tuple[GradientGroup, np.ndarray, tuple[int, int], list[GradientGroupRegion]]
+    ] = []
     for members in buckets.values():
         if len(members) < 2:
             continue
@@ -702,26 +780,50 @@ def _analyze_internal(
             for (a, b) in banding_pair_set
             if a in kept_codes and b in kept_codes
         )
-        member_codes_arr = np.asarray([mc["code"] for mc in kept], dtype=np.int64)
-        group_mask_flat = np.isin(matched_codes.reshape(-1), member_codes_arr) & mask_bool.reshape(-1)
-        group_mask_2d = group_mask_flat.reshape(height, width)
+        kept_codes_list = [mc["code"] for mc in kept]
+        if len(kept_codes_list) <= 16:
+            group_mask_2d = matched_codes == kept_codes_list[0]
+            for c in kept_codes_list[1:]:
+                group_mask_2d |= matched_codes == c
+            group_mask_2d &= mask_bool
+        else:
+            member_codes_arr = np.asarray(kept_codes_list, dtype=np.int64)
+            group_mask_2d = np.isin(matched_codes, member_codes_arr) & mask_bool
 
-        # 6) Region split + optional small-region merge.
-        region_labels_2d, regions = _split_group_into_regions(
-            group_mask_2d,
-            matched_codes,
-            connectivity=params.region_connectivity,
-            min_region_pixels=params.min_region_pixels,
-        )
-        if params.merge_small_regions and regions:
-            region_labels_2d, regions = _merge_small_regions_into_nearest(
-                region_labels_2d,
-                regions,
-                matched_codes,
-                small_threshold=params.small_region_threshold,
+        # 5) Region split on tight group bbox ROI + optional small-region merge.
+        row_any = group_mask_2d.any(axis=1)
+        if not row_any.any():
+            region_labels_2d = np.zeros((0, 0), dtype=np.int32)
+            regions: list[GradientGroupRegion] = []
+            origin = (0, 0)
+        else:
+            col_any = group_mask_2d.any(axis=0)
+            gy0 = int(np.argmax(row_any))
+            gy1 = int(height - np.argmax(row_any[::-1]))
+            gx0 = int(np.argmax(col_any))
+            gx1 = int(width - np.argmax(col_any[::-1]))
+            roi_mask = group_mask_2d[gy0:gy1, gx0:gx1]
+            roi_codes = matched_codes[gy0:gy1, gx0:gx1]
+            region_labels_2d, regions = _split_group_into_regions(
+                roi_mask,
+                roi_codes,
+                connectivity=params.region_connectivity,
+                min_region_pixels=params.min_region_pixels,
+                origin_x=gx0,
+                origin_y=gy0,
             )
+            if params.merge_small_regions and regions:
+                region_labels_2d, regions = _merge_small_regions_into_nearest(
+                    region_labels_2d,
+                    regions,
+                    roi_codes,
+                    small_threshold=params.small_region_threshold,
+                    origin_x=gx0,
+                    origin_y=gy0,
+                )
+            origin = (gx0, gy0)
 
-        # 7) Representative colour = material with most pixels.
+        # 6) Representative colour = material with most pixels.
         rep_mc = kept[0]
         rep_rgb = tuple(int(c) for c in rep_mc["rgb"])  # noqa: RUF005
 
@@ -744,6 +846,7 @@ def _analyze_internal(
                     regions=regions,
                 ),
                 region_labels_2d,
+                origin,
                 regions,
             )
         )
@@ -751,7 +854,7 @@ def _analyze_internal(
     proto_entries.sort(key=lambda entry: -entry[0].total_pixel_count)
     final: list[GradientGroup] = []
     region_id_map = empty_region_id_map  # reuse pre-allocated zero canvas
-    for idx, (g, labels_2d, regions) in enumerate(proto_entries, 1):
+    for idx, (g, labels_2d, (gx0, gy0), regions) in enumerate(proto_entries, 1):
         final.append(
             GradientGroup(
                 group_index=idx,
@@ -764,19 +867,25 @@ def _analyze_internal(
                 regions=g.regions,
             )
         )
-        # Map each final region back to its CC label and stamp the encoded
-        # (group_index, region_index) onto the corresponding pixels. Regions
-        # whose CC label cannot be resolved are silently skipped — callers
-        # fall back to broader highlight scopes (group-level or full preview)
-        # without raising.
-        # 每个 region 反查其 CC label id，并将 (group_index, region_index)
-        # 编码写入对应像素；无法定位的 region 忽略不阻塞主流程。
-        cc_labels = _resolve_region_cc_label_for_regions(labels_2d, regions)
-        for region, cc_label in zip(regions, cc_labels):
-            if cc_label <= 0:
-                continue
-            encoded = idx * REGION_ID_ENCODING_MULTIPLIER + region.region_index
-            region_id_map[labels_2d == cc_label] = np.uint32(encoded)
+        cc_labels = _resolve_region_cc_label_for_regions(
+            labels_2d, regions, origin_x=gx0, origin_y=gy0
+        )
+        if labels_2d.size > 0 and cc_labels:
+            max_cc = max(cc_labels)
+            if max_cc > 0:
+                max_label = max(max_cc, int(labels_2d.max()))
+                cc_lut = np.zeros(max_label + 1, dtype=np.uint32)
+                for region, cc_label in zip(regions, cc_labels):
+                    if cc_label > 0:
+                        cc_lut[cc_label] = np.uint32(
+                            idx * REGION_ID_ENCODING_MULTIPLIER + region.region_index
+                        )
+                mapped = cc_lut[labels_2d]
+                nz = mapped > 0
+                if nz.any():
+                    gy1 = gy0 + labels_2d.shape[0]
+                    gx1 = gx0 + labels_2d.shape[1]
+                    region_id_map[gy0:gy1, gx0:gx1][nz] = mapped[nz]
     return final, region_id_map
 
 

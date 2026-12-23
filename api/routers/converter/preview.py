@@ -1525,11 +1525,9 @@ async def convert_preview(
                     cache_data = pickle.load(f)
             _t_pickle_load = time.perf_counter() - _t
 
-            # The worker saves a bounded screen image, separate from the full
-            # cache grid. Keep Pillow's normal image-read protection enabled.
-            # Copy it so rollback cleanup can close the file on Windows.
-            with Image.open(worker_preview_png_path) as worker_preview_img:
-                preview_img = worker_preview_img.copy()
+            # Reuse the worker-written PNG directly unless color-card mode
+            # replaces preview_img below.
+            preview_img: Image.Image | None = None
 
             status_msg: str = result["status_msg"]
 
@@ -1911,8 +1909,15 @@ async def convert_preview(
                 store.register_temp_file(session_id, worker_gradient_region_id_map_path)
 
             # Register the bounded preview image for general display.
-            preview_bytes = _image_to_png_bytes(preview_img)
-            preview_id = registry.register_bytes(session_id, preview_bytes, "preview.png")
+            if preview_img is not None:
+                preview_bytes = _image_to_png_bytes(preview_img)
+                preview_id = registry.register_bytes(session_id, preview_bytes, "preview.png")
+            else:
+                preview_id = registry.register_path(
+                    session_id,
+                    worker_preview_png_path,
+                    filename="preview.png",
+                )
 
             # Register raw RGBA preview (no bed, pixel-aligned with previewPixelWidth/Height)
             # Used by ColorPreview2D so SVG contour overlays and click coords align.

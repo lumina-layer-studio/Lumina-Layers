@@ -497,3 +497,51 @@ def test_regions_are_ordered_by_spatial_adjacency() -> None:
     assert centroid_xs == sorted(centroid_xs), (
         f"regions should be ordered L→R by centroid X, got {centroid_xs}"
     )
+
+
+def test_roi_connected_components_preserve_global_coords_and_sparse_lab():
+    """Off-origin ROI CC and sparse boundary Lab must match full-frame stats."""
+    from core.gradient_group_analyzer import (
+        _adjacent_pair_stats,
+        _adjacent_pair_stats_sparse,
+        _encode_rgb,
+        analyze_gradient_groups_with_region_id_map,
+    )
+    from core.material_color_solver import rgb_to_lab
+
+    h, w = 80, 100
+    matched = np.full((h, w, 3), 255, dtype=np.uint8)
+    quantized = matched.copy()
+    solid = np.zeros((h, w), dtype=bool)
+
+    c1 = np.array([100, 120, 200], dtype=np.uint8)
+    c2 = np.array([104, 124, 204], dtype=np.uint8)
+    matched[30:45, 50:70] = c1
+    matched[45:60, 50:70] = c2
+    quantized[30:45, 50:70] = c1
+    quantized[45:60, 50:70] = c2
+    solid[30:60, 50:70] = True
+
+    codes = _encode_rgb(matched)
+    full_lab = rgb_to_lab(quantized.reshape(-1, 3)).reshape(h, w, 3)
+    expected_stats = _adjacent_pair_stats(codes, full_lab, solid)
+    actual_stats = _adjacent_pair_stats_sparse(codes, quantized, solid)
+    assert actual_stats == expected_stats
+
+    res = analyze_gradient_groups_with_region_id_map(
+        matched_rgb=matched,
+        quantized_rgb=quantized,
+        mask_solid=solid,
+        params=GradientGroupAnalysisParams(
+            boundary_delta_e=20.0,
+            min_boundary_pixels=5,
+            min_material_pixels=10,
+            min_region_pixels=50,
+        ),
+    )
+    assert len(res.groups) == 1
+    r = res.groups[0].regions[0]
+    assert r.bbox == (50, 30, 70, 60)
+    assert r.centroid == pytest.approx((59.5, 44.5))
+    assert np.all(res.region_id_map[30:60, 50:70] == 10001)
+    assert np.all(res.region_id_map[:30, :] == 0)

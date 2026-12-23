@@ -134,3 +134,39 @@ def test_failed_embedding_preserves_original_and_removes_temporary_files(tmp_pat
         embed_project_in_generated_file(path, b"frozen revision")
     assert path.read_bytes() == original
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_project_embedding_compresses_stored_large_xml_and_keeps_png_stored(tmp_path) -> None:
+    """Stored large 3MF XML/config parts must be deflated when repacked."""
+    model_xml = b"<mesh>" + (b"<vertex x='1.2345' y='2.3456' z='0.1200'/>\n" * 1200) + b"</mesh>"
+    settings_json = (b'{"filament_colour": ["#FFFFFF", "#000000"]}\n' * 600)
+    png_bytes = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 100
+    three_mf = tmp_path / "stored_input.3mf"
+    with zipfile.ZipFile(three_mf, "w", compression=zipfile.ZIP_STORED) as archive:
+        archive.writestr(
+            "[Content_Types].xml",
+            '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types" />',
+        )
+        archive.writestr(
+            "_rels/.rels",
+            '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships" />',
+        )
+        archive.writestr("3D/Objects/object_1.model", model_xml)
+        archive.writestr("Metadata/project_settings.config", settings_json)
+        archive.writestr("Metadata/plate_1.png", png_bytes)
+
+    embed_project_in_generated_file(three_mf, b"frozen revision")
+
+    with zipfile.ZipFile(three_mf, "r") as archive:
+        model_info = archive.getinfo("3D/Objects/object_1.model")
+        settings_info = archive.getinfo("Metadata/project_settings.config")
+        png_info = archive.getinfo("Metadata/plate_1.png")
+        assert model_info.compress_type == zipfile.ZIP_DEFLATED
+        assert model_info.compress_size < model_info.file_size // 3
+        assert settings_info.compress_type == zipfile.ZIP_DEFLATED
+        assert settings_info.compress_size < settings_info.file_size // 3
+        assert png_info.compress_type == zipfile.ZIP_STORED
+        assert archive.read("3D/Objects/object_1.model") == model_xml
+        assert archive.read("Metadata/project_settings.config") == settings_json
+        assert archive.read("Metadata/plate_1.png") == png_bytes
+        assert archive.read(EMBEDDED_PROJECT_PATH) == b"frozen revision"

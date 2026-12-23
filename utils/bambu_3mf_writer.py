@@ -1888,6 +1888,8 @@ class Slicer3MFWriter:
         # 坐标。九位有效数字足以无歧义地往返任意 IEEE-754 float32，同时避免
         # 任意提高精度带来的文件体积成本。
         opts.vertex_precision = 9
+        opts.compression = n3mf.WriteOptions.Compression.Auto
+        opts.deflate_level = 1
         opts.compact_xml = True
         # Removing an individual face from an otherwise closed indexed shell
         # creates an open mesh. Vector geometry handles exact float32 collapse

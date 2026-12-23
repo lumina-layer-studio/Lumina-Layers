@@ -40,7 +40,7 @@ from api.feedback_config import (
     ticket_attachment_ttl_days,
 )
 from api.feedback_mime import guess_mime
-from api.feedback_hosted import submit_ticket_directory
+from api.feedback_hosted import select_upload_attachments, submit_ticket_directory
 from api.feedback_index import generate_index_markdown, generate_summary_text
 from api.feedback_materials_bundle import pack_materials
 from api.feedback_sources import collect_backend_diagnostics
@@ -1634,8 +1634,13 @@ async def finalize_ticket_async(
 
         # --- Index + summary ---
         try:
-            index_md = generate_index_markdown(ticket_id, ticket_dir, payload)
-            summary_txt = generate_summary_text(ticket_id, payload)
+            _, skipped_uploads = await asyncio.to_thread(select_upload_attachments, ticket_dir)
+            index_md = generate_index_markdown(
+                ticket_id, ticket_dir, payload, skipped_attachments=skipped_uploads,
+            )
+            summary_txt = generate_summary_text(
+                ticket_id, payload, skipped_attachments=skipped_uploads,
+            )
             (ticket_dir / "index.md").write_text(index_md, encoding="utf-8")
             (ticket_dir / "summary.txt").write_text(summary_txt, encoding="utf-8")
         except Exception as exc:

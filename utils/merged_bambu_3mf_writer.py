@@ -1985,6 +1985,8 @@ class MergedSlicer3MFWriter:
         document = builder.build()
         options = n3mf.WriteOptions()
         options.vertex_precision = 9
+        options.compression = n3mf.WriteOptions.Compression.Auto
+        options.deflate_level = 1
         options.compact_xml = True
         from utils.threemf_io import write_3mf_document
 

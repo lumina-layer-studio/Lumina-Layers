@@ -181,7 +181,6 @@ export function LibraryCardIdentity({
       {contributorName && (
         <span
           data-testid="library-card-contributor"
-          title={contributorLabel}
           aria-label={contributorLabel}
           className="mt-1 flex min-w-0 items-center gap-1 text-xs text-[var(--surface-text-muted)]"
         >

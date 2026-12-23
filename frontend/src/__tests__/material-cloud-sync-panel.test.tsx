@@ -1145,7 +1145,7 @@ describe("MaterialCloudSyncPanel", () => {
 
     const namedCard = (await screen.findByText("PLA Named")).closest("article")!;
     expect(within(namedCard).getByTestId("library-card-contributor")).toHaveTextContent("Cat-By-Cat");
-    expect(within(namedCard).getByTestId("library-card-contributor")).toHaveAttribute("title", expect.stringContaining("Cat-By-Cat"));
+    expect(within(namedCard).getByTestId("library-card-contributor")).toHaveAttribute("aria-label", expect.stringContaining("Cat-By-Cat"));
 
     const provenanceCard = screen.getByText("PLA Provenance").closest("article")!;
     expect(within(provenanceCard).getByTestId("library-card-contributor")).toHaveTextContent("大胖肥猫实测校准实验室");

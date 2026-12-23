@@ -56,16 +56,45 @@ export const WORKSHOP_MATERIAL_IMPORT_PERMISSION = "material.import";
 /** Ready-handshake feature that reports Workshop API 1.2.0. */
 export const WORKSHOP_MATERIAL_IMPORT_FEATURE = "materials.import";
 
+/**
+ * Workshop API 1.3.0 host extensions: read the committed converter stack
+ * result and save module-generated files. Both are declared opt-in
+ * permissions, exactly like `material.import`, so 1.0.0–1.2.0 modules keep
+ * negotiating unchanged.
+ * 宿主侧暂存 1.3.0 的「叠色结果读取」与「通用文件下载」权限，旧模块零改动兼容。
+ */
+export const WORKSHOP_STACK_RESULT_PERMISSION = "stack-result.read";
+export const WORKSHOP_FILE_DOWNLOAD_PERMISSION = "file.download";
+
+/** Ready-handshake feature that reports Workshop API 1.3.0. */
+export const WORKSHOP_STACK_RESULT_FEATURE = "converter.stackResult";
+
 export const WORKSHOP_PERMISSION_NAMES = [
   ...SDK_WORKSHOP_PERMISSION_NAMES,
   WORKSHOP_MATERIAL_IMPORT_PERMISSION,
+  WORKSHOP_STACK_RESULT_PERMISSION,
+  WORKSHOP_FILE_DOWNLOAD_PERMISSION,
 ] as const;
 
 export type WorkshopPermissionName =
   | SdkWorkshopPermissionName
-  | typeof WORKSHOP_MATERIAL_IMPORT_PERMISSION;
+  | typeof WORKSHOP_MATERIAL_IMPORT_PERMISSION
+  | typeof WORKSHOP_STACK_RESULT_PERMISSION
+  | typeof WORKSHOP_FILE_DOWNLOAD_PERMISSION;
 
-export type WorkshopRpcMethod = SdkWorkshopRpcMethod | "material.import";
+/** Host-owned Workshop API 1.3.0 generic primitive methods. */
+export const WORKSHOP_GENERIC_RPC_METHODS = [
+  "stackResult.read",
+  "file.download",
+] as const;
+
+export type WorkshopGenericRpcMethod =
+  (typeof WORKSHOP_GENERIC_RPC_METHODS)[number];
+
+export type WorkshopRpcMethod =
+  | SdkWorkshopRpcMethod
+  | "material.import"
+  | WorkshopGenericRpcMethod;
 
 /** One Stage-A material archive the module asks the host to import. */
 export interface WorkshopMaterialImportRequest {
@@ -128,12 +157,13 @@ export interface WorkshopRpcEventEnvelope {
 }
 
 /**
- * Workshop API implemented by this host. 1.1.0 adds module backends and
- * 1.2.0 adds material import; the pinned SDK package still exports 1.0.0,
- * which frontend-only modules keep negotiating.
+ * Workshop API implemented by this host. 1.1.0 adds module backends,
+ * 1.2.0 adds material import, and 1.3.0 adds committed stack-result reads and
+ * generic file downloads; the pinned SDK package still exports 1.0.0, which
+ * frontend-only modules keep negotiating.
  * 宿主实现的 Workshop API 版本；纯前端模块仍协商 1.0.0。
  */
-export const HOST_WORKSHOP_API_VERSION = "1.2.0";
+export const HOST_WORKSHOP_API_VERSION = "1.3.0";
 
 /** Ready-handshake feature a module lists to use backend task RPC. */
 export const WORKSHOP_BACKEND_FEATURE = "backend.tasks";
@@ -206,6 +236,7 @@ export const WORKSHOP_RPC_METHODS = [
   "colorLibrary.read",
   "handoff.image",
   "material.import",
+  ...WORKSHOP_GENERIC_RPC_METHODS,
   "ui.getState",
   "status.progress",
   "status.error",

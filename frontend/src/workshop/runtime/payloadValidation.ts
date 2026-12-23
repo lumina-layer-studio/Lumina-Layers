@@ -1,7 +1,7 @@
-import type {
-  HostWorkshopRpcMethod,
-  WorkshopMaterialImportRequest,
-  WorkshopModuleIdentity,
+import {
+  type HostWorkshopRpcMethod,
+  type WorkshopMaterialImportRequest,
+  type WorkshopModuleIdentity,
 } from "../contracts";
 
 
@@ -27,6 +27,22 @@ const MAX_MATERIAL_SUMMARY_NOTES = 8;
 const MAX_MATERIAL_SUMMARY_TEXT = 120;
 const BACKEND_MIME_TYPE =
   /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$/;
+
+/** Workshop API 1.3.0 generic download contract. */
+const FILE_DOWNLOAD_NAME =
+  /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(3mf|zip|html|png|svg|json)$/;
+const FILE_DOWNLOAD_MIME_BY_EXTENSION = {
+  "3mf": "model/3mf",
+  zip: "application/zip",
+  html: "text/html;charset=utf-8",
+  png: "image/png",
+  svg: "image/svg+xml",
+  json: "application/json;charset=utf-8",
+} as const;
+
+/** Aggregate binary budget for one `stackResult.read` snapshot (64 MiB). */
+export const WORKSHOP_STACK_RESULT_BINARY_MAX_BYTES =
+  WORKSHOP_RPC_BINARY_PAYLOAD_BYTES;
 
 export type RpcPayloadValidationCode =
   | "rpc-payload-invalid"
@@ -711,6 +727,261 @@ function validateMaterialImport(
   };
 }
 
+function validateStackResultRead(payload: unknown): unknown {
+  if (
+    !isRecord(payload) ||
+    !hasOnlyKeys(payload, [], [
+      "includePreviewPng",
+      "includePixelMap",
+      "includeSourceImage",
+    ]) ||
+    ("includePreviewPng" in payload &&
+      typeof payload.includePreviewPng !== "boolean") ||
+    ("includePixelMap" in payload &&
+      typeof payload.includePixelMap !== "boolean") ||
+    ("includeSourceImage" in payload &&
+      typeof payload.includeSourceImage !== "boolean")
+  ) {
+    return invalidPayload("Workshop stack-result read request is invalid.");
+  }
+  return {
+    includePreviewPng: payload.includePreviewPng !== false,
+    includePixelMap: payload.includePixelMap !== false,
+    includeSourceImage: payload.includeSourceImage === true,
+  };
+}
+
+function fileDownloadMimeForFileName(fileName: string): string | null {
+  const dot = fileName.lastIndexOf(".");
+  if (dot < 0) {
+    return null;
+  }
+  const extension = fileName.slice(dot + 1);
+  if (!Object.prototype.hasOwnProperty.call(
+    FILE_DOWNLOAD_MIME_BY_EXTENSION,
+    extension,
+  )) {
+    return null;
+  }
+  return FILE_DOWNLOAD_MIME_BY_EXTENSION[
+    extension as keyof typeof FILE_DOWNLOAD_MIME_BY_EXTENSION
+  ];
+}
+
+/**
+ * Generic bounded file download: exact keys, a pure ASCII basename, a strict
+ * suffix-to-MIME pairing, a plain ArrayBuffer, and a 1 byte..64 MiB payload.
+ * The size cap is checked before the handler copies any bytes.
+ * 通用文件下载校验：纯 ASCII 基名、后缀与 MIME 强绑定、普通 ArrayBuffer、1 字节–64 MiB。
+ */
+function validateFileDownload(payload: unknown): unknown {
+  if (
+    !isRecord(payload) ||
+    !hasOnlyKeys(payload, ["fileName", "mimeType", "content"]) ||
+    typeof payload.fileName !== "string" ||
+    !FILE_DOWNLOAD_NAME.test(payload.fileName) ||
+    typeof payload.mimeType !== "string" ||
+    payload.mimeType !== fileDownloadMimeForFileName(payload.fileName)
+  ) {
+    return invalidPayload("Workshop file download request is invalid.");
+  }
+  const content = payload.content;
+  if (
+    !(content instanceof ArrayBuffer) ||
+    (typeof SharedArrayBuffer !== "undefined" &&
+      content instanceof SharedArrayBuffer)
+  ) {
+    return invalidPayload(
+      "Workshop file download content must be a plain ArrayBuffer.",
+    );
+  }
+  if (content.byteLength > WORKSHOP_RPC_BINARY_PAYLOAD_BYTES) {
+    throw new RpcPayloadValidationError(
+      "rpc-binary-too-large",
+      "Workshop file download content exceeds 64 MiB.",
+    );
+  }
+  if (content.byteLength < 1) {
+    return invalidPayload(
+      "Workshop file download content must not be empty.",
+    );
+  }
+  return {
+    fileName: payload.fileName,
+    mimeType: payload.mimeType,
+    content,
+  };
+}
+
+const STACK_PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
+const STACK_IMAGE_MIN_DIMENSION_PX = 1;
+const STACK_IMAGE_MAX_DIMENSION_PX = 16384;
+
+function isPlainArrayBuffer(value: unknown): value is ArrayBuffer {
+  return (
+    value instanceof ArrayBuffer &&
+    !(typeof SharedArrayBuffer !== "undefined" &&
+      value instanceof SharedArrayBuffer)
+  );
+}
+
+/** True for image grid dimensions accepted anywhere in a stack snapshot. */
+export function isStackImageDimensionPx(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= STACK_IMAGE_MIN_DIMENSION_PX &&
+    value <= STACK_IMAGE_MAX_DIMENSION_PX
+  );
+}
+
+function readUint32BigEndian(bytes: Uint8Array, offset: number): number {
+  return (
+    ((bytes[offset] << 24) |
+      (bytes[offset + 1] << 16) |
+      (bytes[offset + 2] << 8) |
+      bytes[offset + 3]) >>>
+    0
+  );
+}
+
+/**
+ * Probe a PNG's 8-byte signature and mandatory leading IHDR chunk and return
+ * its pixel dimensions. Returns null for anything other than a plain
+ * ArrayBuffer carrying a structurally valid IHDR, including shared buffers,
+ * typed arrays, descriptors and empty buffers.
+ * 校验 PNG 签名与首个 IHDR 块尺寸；畸形或非普通 ArrayBuffer 返回 null。
+ */
+export function readPngDimensions(
+  value: unknown,
+): { widthPx: number; heightPx: number } | null {
+  if (!isPlainArrayBuffer(value) || value.byteLength < 24) {
+    return null;
+  }
+  const bytes = new Uint8Array(value);
+  for (let index = 0; index < STACK_PNG_SIGNATURE.length; index += 1) {
+    if (bytes[index] !== STACK_PNG_SIGNATURE[index]) {
+      return null;
+    }
+  }
+  if (
+    readUint32BigEndian(bytes, 8) !== 13 ||
+    bytes[12] !== 0x49 ||
+    bytes[13] !== 0x48 ||
+    bytes[14] !== 0x44 ||
+    bytes[15] !== 0x52
+  ) {
+    return null;
+  }
+  const widthPx = readUint32BigEndian(bytes, 16);
+  const heightPx = readUint32BigEndian(bytes, 20);
+  if (!isStackImageDimensionPx(widthPx) || !isStackImageDimensionPx(heightPx)) {
+    return null;
+  }
+  return { widthPx, heightPx };
+}
+
+/**
+ * Validate the optional RPC source image on a stack snapshot before it can
+ * cross the MessagePort. The object must be closed (exactly mimeType, widthPx,
+ * heightPx, pngBuffer), carry a plain non-empty ArrayBuffer (never a shared
+ * buffer, typed array or descriptor object), and match the PNG IHDR, the
+ * snapshot dimensions and any present pixel map.
+ * 校验可选源图：封闭字段、纯普通 ArrayBuffer、PNG 尺寸与快照/索引图一致。
+ */
+export function assertStackResultSourceImage(snapshot: unknown): void {
+  if (!isRecord(snapshot)) {
+    return;
+  }
+  const sourceImage = snapshot.sourceImage;
+  if (sourceImage === undefined) {
+    return;
+  }
+  if (
+    !isRecord(sourceImage) ||
+    !hasOnlyKeys(sourceImage, ["mimeType", "widthPx", "heightPx", "pngBuffer"])
+  ) {
+    return invalidPayload("Workshop stack-result source image is invalid.");
+  }
+  const { mimeType, widthPx, heightPx, pngBuffer } = sourceImage;
+  if (
+    mimeType !== "image/png" ||
+    !isStackImageDimensionPx(widthPx) ||
+    !isStackImageDimensionPx(heightPx) ||
+    !isPlainArrayBuffer(pngBuffer) ||
+    pngBuffer.byteLength < 1
+  ) {
+    return invalidPayload("Workshop stack-result source image is invalid.");
+  }
+  const dimensions = snapshot.dimensions;
+  if (
+    !isRecord(dimensions) ||
+    dimensions.imageWidthPx !== widthPx ||
+    dimensions.imageHeightPx !== heightPx
+  ) {
+    return invalidPayload("Workshop stack-result source image is invalid.");
+  }
+  if (snapshot.pixelMap !== null && snapshot.pixelMap !== undefined) {
+    const pixelMap = snapshot.pixelMap;
+    if (
+      !isRecord(pixelMap) ||
+      pixelMap.widthPx !== widthPx ||
+      pixelMap.heightPx !== heightPx
+    ) {
+      return invalidPayload("Workshop stack-result source image is invalid.");
+    }
+  }
+  const png = readPngDimensions(pngBuffer);
+  if (png === null || png.widthPx !== widthPx || png.heightPx !== heightPx) {
+    return invalidPayload("Workshop stack-result source image is invalid.");
+  }
+}
+
+/**
+ * Enforce the 64 MiB aggregate binary budget on a snapshot the host is about
+ * to hand to a module. The preview PNG, the Uint16 index buffer and the
+ * optional opt-in source PNG all count toward the same budget; absent or null
+ * fields contribute zero bytes.
+ * 校验即将交给模块的叠色快照二进制预算（预览 PNG + 像素索引 + 可选源图，合计 64 MiB）。
+ */
+export function assertStackResultBinaryBudget(
+  snapshot: unknown,
+  maximumBytes: number = WORKSHOP_STACK_RESULT_BINARY_MAX_BYTES,
+): void {
+  if (!isRecord(snapshot)) {
+    return;
+  }
+  let totalBytes = 0;
+  for (const [key, bufferKey] of [
+    ["previewImage", "pngBytes"],
+    ["pixelMap", "indexBuffer"],
+    ["sourceImage", "pngBuffer"],
+  ] as const) {
+    const value = snapshot[key];
+    if (!isRecord(value)) continue;
+    const buffer = value[bufferKey];
+    if (
+      typeof SharedArrayBuffer !== "undefined" &&
+      buffer instanceof SharedArrayBuffer
+    ) {
+      return invalidPayload(
+        "SharedArrayBuffer is not allowed in Workshop stack results.",
+      );
+    }
+    if (buffer instanceof ArrayBuffer) {
+      totalBytes += buffer.byteLength;
+    } else if (ArrayBuffer.isView(buffer)) {
+      totalBytes += buffer.byteLength;
+    }
+  }
+  if (totalBytes > maximumBytes) {
+    throw new RpcPayloadValidationError(
+      "rpc-binary-too-large",
+      "Workshop stack-result binary payload exceeds the RPC budget.",
+    );
+  }
+}
+
 export function validateMethodPayload(
   method: HostWorkshopRpcMethod,
   payload: unknown,
@@ -744,6 +1015,10 @@ export function validateMethodPayload(
       return validateHandoff(payload, identity);
     case "material.import":
       return validateMaterialImport(payload);
+    case "stackResult.read":
+      return validateStackResultRead(payload);
+    case "file.download":
+      return validateFileDownload(payload);
     case "status.progress":
       return validateProgress(payload);
     case "status.error":

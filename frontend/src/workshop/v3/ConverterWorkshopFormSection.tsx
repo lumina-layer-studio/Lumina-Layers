@@ -10,6 +10,7 @@ import {
   BUILTIN_FRAME_FORM_ID,
   BUILTIN_FRAME_PROVIDER_ID,
   DEFAULT_FRAME_PARAMS,
+  maxHangingHoleMm,
 } from "./builtin/frameReferencePlugin";
 import { ensureWorkshopV3Bootstrapped } from "./bootstrap";
 import { workshopV3Registry } from "./registry";
@@ -66,8 +67,10 @@ const ConverterWorkshopFormInner: React.FC = () => {
   const backplateThicknessMm = Number(
     workshopForm?.params.backplateThicknessMm ?? DEFAULT_FRAME_PARAMS.backplateThicknessMm,
   );
-  const hangingHoleDiameterMm = Number(
-    workshopForm?.params.hangingHoleDiameterMm ?? DEFAULT_FRAME_PARAMS.hangingHoleDiameterMm,
+  const maxHole = maxHangingHoleMm(borderWidthMm);
+  const hangingHoleDiameterMm = Math.min(
+    maxHole,
+    Number(workshopForm?.params.hangingHoleDiameterMm ?? DEFAULT_FRAME_PARAMS.hangingHoleDiameterMm),
   );
   const frameSlotIndex = Number(
     workshopForm?.params.frameSlotIndex ?? DEFAULT_FRAME_PARAMS.frameSlotIndex,
@@ -236,7 +239,7 @@ const ConverterWorkshopFormInner: React.FC = () => {
   const handleBackplateChange = (e: React.ChangeEvent<HTMLInputElement>) =>
     updateFrameParam("backplateThicknessMm", Number(e.target.value));
   const handleHoleChange = (e: React.ChangeEvent<HTMLInputElement>) =>
-    updateFrameParam("hangingHoleDiameterMm", Number(e.target.value));
+    updateFrameParam("hangingHoleDiameterMm", Math.max(0, Math.min(maxHole, Number(e.target.value))));
   const handleSlotChange = (e: React.ChangeEvent<HTMLInputElement>) =>
     updateFrameParam("frameSlotIndex", Number(e.target.value));
 
@@ -362,11 +365,16 @@ const ConverterWorkshopFormInner: React.FC = () => {
             />
           </label>
           <label className="flex flex-col gap-1 text-[var(--text-secondary)]">
-            <span>{isZh ? "挂孔直径 (mm)" : "Hole Dia (mm)"}</span>
+            <span>
+              {isZh
+                ? `挂孔直径 (最大 ${maxHole} mm)`
+                : `Hole diameter (max ${maxHole} mm)`}
+            </span>
             <input
               type="number"
               min={0}
-              max={10}
+              max={maxHole}
+              disabled={maxHole === 0}
               step={0.5}
               value={hangingHoleDiameterMm}
               onChange={handleHoleChange}

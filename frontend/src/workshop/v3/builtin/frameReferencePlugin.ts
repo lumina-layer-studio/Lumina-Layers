@@ -36,8 +36,12 @@ export const BUILTIN_FRAME_MANIFEST: V3PluginManifest = {
 
 function clampFinite(value: unknown, fallback: number, min: number, max: number): number {
   const n = typeof value === "number" ? value : Number(value);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.max(min, Math.min(max, n));
+  return Math.max(min, Math.min(max, Number.isFinite(n) ? n : fallback));
+}
+
+export function maxHangingHoleMm(borderWidthMm: number): number {
+  // Leave 1 mm of material on each side of the centred hole.
+  return Math.max(0, Math.min(10, borderWidthMm - 2));
 }
 
 export function buildPictureFramePlan(
@@ -55,7 +59,7 @@ export function buildPictureFramePlan(
     rawParams.hangingHoleDiameterMm,
     DEFAULT_FRAME_PARAMS.hangingHoleDiameterMm,
     0,
-    10,
+    maxHangingHoleMm(borderWidthMm),
   );
   const frameSlotIndex = Math.max(
     0,

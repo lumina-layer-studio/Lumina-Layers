@@ -1,6 +1,7 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { usePrintSimulation } from "../hooks/usePrintSimulation";
 import { ModelingMode } from "../api/types";
 import ColorPreview2D from "../components/sections/ColorPreview2D";
 import { I18nProvider } from "../i18n/context";
@@ -190,6 +191,61 @@ describe("printResolutionPreview physical estimate and vector simulation", () =>
       min_bead_width_pct: 85,
     });
     expect(tinyFeature.minFeatureSizePct).toBe(5);
+  });
+
+  it("cancels obsolete worker jobs and caches only the current result", () => {
+    const jobs: TestWorker[] = [];
+    class TestWorker {
+      constructor() { jobs.push(this); }
+      postMessage = vi.fn();
+      terminate = vi.fn();
+      onmessage = vi.fn();
+    }
+    vi.stubGlobal("Worker", TestWorker);
+    try {
+      const data = fillRgba(2, 2, [255, 255, 255]);
+      const context = { getImageData: () => ({ data }) } as unknown as CanvasRenderingContext2D;
+      const args = {
+        enabled: true, previewCanvasBuffer: { width: 2, height: 2, context },
+        imageFile: null, originalUploadUrl: null, paletteHexes: [], paletteHexesKey: "",
+        printEstimate: estimatePrintResolution({ targetWidthMm: 60, targetHeightMm: 10 }),
+      };
+      const { result, rerender, unmount } = renderHook((displayUrl: string) =>
+        usePrintSimulation({ ...args, displayUrl }), { initialProps: "first" });
+      rerender("second");
+      expect(jobs[0].terminate).toHaveBeenCalled();
+      act(() => jobs[0].onmessage({ data: { widthMm: 12 } }));
+      expect(result.current.plan).toBeNull();
+      act(() => jobs[1].onmessage({ data: { widthMm: 60 } }));
+      expect(result.current.plan?.widthMm).toBe(60);
+      rerender("second");
+      expect(jobs).toHaveLength(2);
+      unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("maps transparency onto the requested physical aspect ratio", () => {
+    const rgba = new Uint8ClampedArray(400 * 40 * 4);
+    paintRect(rgba, 400, 0, 0, 400, 20, [255, 255, 255]);
+    const plan = buildPrintSimulationPlan(rgba, 400, 40, {
+      targetWidthMm: 60, targetHeightMm: 10, modelingMode: "vector",
+    });
+    const ys = plan.footprintRingsMm[0].filter((_, i) => i % 2 === 1);
+    expect(Math.max(...ys)).toBeCloseTo(5, 1);
+  });
+
+  it("rounds broad contours according to the minimum Arachne bead width", () => {
+    const rgba = fillRgba(100, 100, [255, 255, 255]);
+    paintRect(rgba, 100, 30, 30, 70, 70, [0, 0, 0]);
+    const rings = (minBeadWidthPct: number, arachneEnabled: boolean) =>
+      buildPrintSimulationPlan(rgba, 100, 100, {
+        targetWidthMm: 20, targetHeightMm: 20, modelingMode: "vector",
+        arachneEnabled, minBeadWidthPct, paletteHexes: ["#ffffff", "#000000"],
+      }).layers[1].ringsMm;
+    expect(rings(10, true)).not.toEqual(rings(100, true));
+    expect(rings(10, false)).toEqual(rings(100, false));
   });
 
   it("builds cubic-bezier vector layers and keeps source pixels unchanged", () => {

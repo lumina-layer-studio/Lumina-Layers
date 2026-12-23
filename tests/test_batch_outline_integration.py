@@ -248,15 +248,16 @@ def test_native_svg_inner_only_export(batch_client: tuple[TestClient, SessionSto
     assert outlines[0].extents[:2] == pytest.approx([10, 10], abs=0.35)
 
 
-@pytest.mark.parametrize(("outer", "inner", "budget_limited"), [
-    (False, True, False),
-    (True, False, False),
-    (False, True, True),
-    (True, True, True),
+@pytest.mark.parametrize(("outer", "inner", "budget_limited", "tile_width"), [
+    (False, True, False, 20),
+    (True, False, False, 20),
+    (False, True, True, 20),
+    (True, True, True, 20),
+    (True, False, False, 37.4),
 ])
 def test_large_format_clip_path_fallback_keeps_global_outline(
     batch_client: tuple[TestClient, SessionStore], monkeypatch: pytest.MonkeyPatch,
-    outer: bool, inner: bool, budget_limited: bool,
+    outer: bool, inner: bool, budget_limited: bool, tile_width: float,
 ) -> None:
     from api.routers.converter import generate
     from core.vector_large_format import SVG_LARGE_FORMAT_GENERATE_FALLBACK_WARNING
@@ -279,11 +280,12 @@ def test_large_format_clip_path_fallback_keeps_global_outline(
     response = client.post("/api/convert/generate-large-format", json={
         "session_id": preview.json()["session_id"],
         "params": {
-            "target_height_mm": 40, "tile_width_mm": 20, "tile_height_mm": 50,
+            "target_height_mm": 40, "tile_width_mm": tile_width, "tile_height_mm": 50,
             "params": {
                 "modeling_mode": "vector", "target_width_mm": 40,
                 "lut_name": "bambulab - bambulab_pla_basic_rybw",
                 "color_mode": "4-Color (RYBW)", "spacer_thick": 1.2,
+                **({"svg_pixels_per_mm": 2.1} if tile_width != 20 else {}),
                 "structure_mode": "Single-sided", "enable_cleanup": False,
                 "enable_outline": outer, "outline_width": 2,
                 "enable_inner_outline": inner, "inner_outline_width": 2,
@@ -311,6 +313,11 @@ def test_large_format_clip_path_fallback_keeps_global_outline(
             assert len(outlines) == 1, (name, list(scene.geometry))
             outline, = outlines
             assert outline.is_volume
+            if tile_width != 20:
+                body = [mesh.bounds for key, mesh in scene.geometry.items() if "Outline" not in key]
+                assert np.ptp(np.vstack(body), axis=0)[1] == pytest.approx(40, abs=0.05)
+                assert outline.extents[1] == pytest.approx(44, abs=0.05)
+                continue
             # Each tile owns half the inner 20 mm or outer 40 mm ring,
             # with no new frame on the seam. Allow the fallback renderer's
             # pixel-grid quantization (one or two 0.1 mm rows).
@@ -405,6 +412,7 @@ def test_large_format_clip_path_offset_hole_matches_global_grid(
             base_x, base_y = np.min([bounds[0] for bounds in body], axis=0)[:2]
             max_x, max_y = np.max([bounds[1] for bounds in body], axis=0)[:2]
             # Single-sided face-down export reverses both image axes on the bed.
+            assert max_y - base_y == pytest.approx([23.15, 16.85][row], abs=0.051)
             local_w, local_h = round((max_x - base_x) * 10), round((max_y - base_y) * 10)
             sampled = np.asarray(Image.fromarray(expected_rgba[..., 3]).resize(
                 (local_w, local_h), Image.Resampling.NEAREST,

@@ -42,9 +42,9 @@ export function usePrintSimulation({
     width: number;
     height: number;
   } | null>(null);
+  const lastBaseKey = useRef<string | null>(null);
   const [active, setActive] = useState<{
     key: string;
-    baseKey: string;
     plan: PrintSimulationPlan;
   } | null>(null);
 
@@ -56,6 +56,7 @@ export function usePrintSimulation({
 
   useEffect(() => {
     if (!enabled || !previewCanvasBuffer) {
+      lastBaseKey.current = null;
       setActive(null);
       return;
     }
@@ -79,15 +80,18 @@ export function usePrintSimulation({
     ].join("|");
     const simKey = `${baseKey}|${printEstimate.target_width_mm}x${printEstimate.target_height_mm}`;
 
+    const resize = lastBaseKey.current === baseKey;
     const cachedPlan = cacheRef.current.get(simKey);
     if (cachedPlan) {
+      lastBaseKey.current = baseKey;
       setActive((prev) =>
-        prev?.key === simKey ? prev : { key: simKey, baseKey, plan: cachedPlan },
+        prev?.key === simKey ? prev : { key: simKey, plan: cachedPlan },
       );
       return;
     }
 
     let cancelled = false;
+    let worker: Worker | undefined;
     const isSvgDisplay = Boolean(
       imageFile &&
         (imageFile.type === "image/svg+xml" ||
@@ -100,7 +104,7 @@ export function usePrintSimulation({
     const commitFromRgba = (data: Uint8ClampedArray, w: number, h: number) => {
       if (cancelled) return;
       try {
-        const plan = buildPrintSimulationPlan(data, w, h, {
+        const options = {
           nozzleSizeMm: printEstimate.nozzle_size_mm,
           targetWidthMm: printEstimate.target_width_mm,
           targetHeightMm: printEstimate.target_height_mm,
@@ -110,10 +114,29 @@ export function usePrintSimulation({
           minFeatureSizePct: printEstimate.min_feature_size_pct,
           minBeadWidthPct: printEstimate.min_bead_width_pct,
           paletteHexes: paletteHexes.length > 0 ? paletteHexes : undefined,
-        });
-        setBoundedCacheValue(cacheRef.current, simKey, plan, PRINT_SIM_CACHE_LIMIT);
-        setActive({ key: simKey, baseKey, plan });
+        };
+        const commit = (plan: PrintSimulationPlan) => {
+          if (cancelled) return;
+          lastBaseKey.current = baseKey;
+          setBoundedCacheValue(cacheRef.current, simKey, plan, PRINT_SIM_CACHE_LIMIT);
+          setActive({ key: simKey, plan });
+        };
+        if (typeof Worker === "undefined") {
+          commit(buildPrintSimulationPlan(data, w, h, options));
+          return;
+        }
+        worker = new Worker(new URL("./printSimulationWorker.ts", import.meta.url), { type: "module" });
+        worker.onmessage = ({ data }: MessageEvent<PrintSimulationPlan>) => {
+          worker?.terminate();
+          commit(data);
+        };
+        worker.onerror = () => {
+          worker?.terminate();
+          if (!cancelled) setActive(null);
+        };
+        worker.postMessage([data, w, h, options]);
       } catch {
+        worker?.terminate();
         setActive(null);
       }
     };
@@ -179,20 +202,14 @@ export function usePrintSimulation({
       }
     };
 
-    if (!active || active.baseKey !== baseKey) {
-      computeAndCommit();
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    const timerId = window.setTimeout(computeAndCommit, 85);
+    const timerId = resize ? window.setTimeout(computeAndCommit, 85) : undefined;
+    if (!resize) computeAndCommit();
     return () => {
       cancelled = true;
       window.clearTimeout(timerId);
+      worker?.terminate();
     };
   }, [
-    active,
     displayUrl,
     enabled,
     imageFile,

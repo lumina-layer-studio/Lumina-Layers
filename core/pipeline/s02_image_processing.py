@@ -318,6 +318,7 @@ def run(ctx: dict) -> dict:
         result = processor.process_image(
             image_path=image_path,
             target_width_mm=target_width_mm,
+            target_height_mm=ctx.get("target_height_mm"),
             modeling_mode=modeling_mode,
             quantize_colors=quantize_colors,
             blur_kernel=blur_kernel,

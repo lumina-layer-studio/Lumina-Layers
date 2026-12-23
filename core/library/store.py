@@ -81,6 +81,7 @@ _PROTECTED_SUMMARY_KEYS = frozenset(
         "revisionId",
         "hasEmbeddedProject",
         "preview3d",
+        "preview3dStatus",
         "thumbnailSource",
         "thumbnailStatus",
         "dimensionsMm",
@@ -1750,21 +1751,11 @@ class LibraryStore:
                 return _hash_verified_file(directory / filename, root=self.root,
                                            parent_identity=identity, max_bytes=MAX_BYTES)[:2]
 
-            # A repeat export may have a newer renderer. Keep a verified historical association.
-            prior = conn.execute(
-                """SELECT json_extract(a.summary_json, '$.preview3d')
-                   FROM location l JOIN asset a ON a.id=l.asset_id
-                   WHERE l.sha256=? AND json_extract(a.summary_json, '$.preview3d.v')=1 LIMIT 1""",
-                (output,),
-            ).fetchone()
-            expected = json.loads(prior[0]) if prior else info
             try:
                 existing = verify(name)
             except FileNotFoundError:
                 existing = None
-            if existing != (expected["sha256"], expected["bytes"]):
-                if expected != info:
-                    raise ValueError("Cannot replace a historical preview with different bytes")
+            if existing != (digest, size):
                 tmp = f".{uuid.uuid4().hex}.tmp"
                 try:
                     _stream_copy_fd_and_hash(fd, directory, tmp, root=self.root, dest_identity=identity)
@@ -1775,12 +1766,23 @@ class LibraryStore:
                 finally:
                     safe_unlink_in_dir(directory, tmp, root=self.root, expected_identity=identity, missing_ok=True)
             conn.execute(
-                """UPDATE asset SET summary_json=json_set(summary_json, '$.preview3d', json(?))
-                   WHERE id=?""", (json.dumps(expected), delivery.asset_id),
+                """UPDATE asset SET summary_json=json_set(summary_json, '$.preview3d', json(?),
+                                                           '$.preview3dStatus', 'ready')
+                   WHERE id IN (SELECT asset_id FROM location WHERE sha256=?)""",
+                (json.dumps(info), output),
             )
-            return expected
+            return info
 
-        delivery.summary["preview3d"] = self._run_write_tx(publish, timeout_s=0.25)
+        delivery.summary["preview3d"] = self._run_write_tx(publish)
+        delivery.summary["preview3dStatus"] = "ready"
+
+    def mark_preview_failed(self, delivery: DeliveryRecordResult) -> None:
+        """Report the optional sidecar failure independently of print delivery."""
+        delivery.summary["preview3dStatus"] = "failed"
+        self._run_write_tx(lambda conn: conn.execute(
+            """UPDATE asset SET summary_json=json_set(summary_json, '$.preview3dStatus', 'failed')
+               WHERE id=?""", (delivery.asset_id,),
+        ))
 
     def _clean_orphan_previews(self) -> None:
         """Launcher owns permanent deletion. Trashed outputs still have references."""

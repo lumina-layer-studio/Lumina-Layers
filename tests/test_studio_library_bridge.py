@@ -549,6 +549,8 @@ def test_library_preview_delivery_and_last_reference(tmp_path: Path, monkeypatch
         persisted = store.get_delivery(delivery["op_id"])
         if failure:
             assert "preview3d" not in persisted.summary and not sidecar.exists()
+            if failure != "missing":
+                assert delivery["summary"]["preview3dStatus"] == persisted.summary["preview3dStatus"] == "failed"
         else:
             expected = {"v": 1, "bytes": len(blob), "sha256": hashlib.sha256(blob).hexdigest()}
             assert delivery["summary"]["preview3d"] == persisted.summary["preview3d"] == expected
@@ -561,6 +563,29 @@ def test_library_preview_delivery_and_last_reference(tmp_path: Path, monkeypatch
     registry.cleanup_file(key)
     if failure:
         return
+    # Re-rendering the same print updates every reference to its single sidecar.
+    blob = build_flat_preview_glb(12, 12, 2, _make_png_bytes((60, 50, 70)), "#FFFFFF")
+    updated = out / "updated.glb"
+    updated.write_bytes(blob)
+    with updated.open("rb") as stream, ThreadPoolExecutor(max_workers=1) as pool:
+        started = threading.Event()
+
+        def publish():
+            started.set()
+            store.install_preview(persisted, stream.fileno(), hashlib.sha256(blob).hexdigest())
+
+        with store._write_lock:
+            future = pool.submit(publish)
+            assert started.wait(timeout=2)
+            # A busy library for longer than the old 250 ms limit must still accept the preview.
+            assert not future.done()
+            threading.Event().wait(.35)
+        future.result(timeout=3)
+    assert sidecar.read_bytes() == blob
+    with sqlite3.connect(store.db_path) as db:
+        assert db.execute("SELECT DISTINCT json_extract(summary_json, '$.preview3d.sha256') FROM asset").fetchall() == [
+            (hashlib.sha256(blob).hexdigest(),)
+        ]
     # Simulate the launcher's trash and permanent asset deletion over the shared database.
     with sqlite3.connect(store.db_path) as db:
         db.execute("PRAGMA foreign_keys=ON")

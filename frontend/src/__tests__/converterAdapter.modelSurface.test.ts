@@ -82,7 +82,7 @@ describe("converterAdapter model-surface save/reopen (P1-2)", () => {
     useConverterStore.setState({ ...DEFAULT_STATE });
   });
 
-  it("captures and replays original seed_face_index and custom tolerances without shifting entities", async () => {
+  it.each([2, 1])("checks original seed and tolerances with %i restored faces", async (faceCount) => {
     const modelFile = new File(["solid two"], "two.stl", {
       type: "application/octet-stream",
     });
@@ -119,6 +119,7 @@ describe("converterAdapter model-surface save/reopen (P1-2)", () => {
       candidateId: null,
       angleToleranceDeg: 10,
       planeToleranceMm: 2,
+      expectedFaceCount: 2,
       expectedAreaMm2: 100,
       expectedNormal: [-1, 0, 0],
     });
@@ -156,11 +157,11 @@ describe("converterAdapter model-surface save/reopen (P1-2)", () => {
       status: "ok",
       selection_id: "sel-reopened",
       selection: {
-        face_indices: [12, 14],
+        face_indices: [12, 14].slice(0, faceCount),
         normal: [-1, 0, 0],
         plane_origin: [25, 0, 0],
         area_mm2: 100,
-        face_count: 2,
+        face_count: faceCount,
         seed_mode: "face",
         seed_face_index: 13,
         candidate_id: null,
@@ -214,11 +215,16 @@ describe("converterAdapter model-surface save/reopen (P1-2)", () => {
     );
     expect(prepared.state.modelSurfaceAngleToleranceDeg).toBe(10);
     expect(prepared.state.modelSurfacePlaneToleranceMm).toBe(2);
+    if (faceCount !== 2) {
+      expect(prepared.state.modelSurfaceSelection).toBeNull();
+      expect(prepared.state.modelSurfaceError).toBeTruthy();
+      return;
+    }
     expect(prepared.state.modelSurfaceSelection?.normal).toEqual([-1, 0, 0]);
     expect(prepared.state.modelSurfaceError).toBeNull();
   });
 
-  it("prompts re-selection instead of silently selecting wrong entity for legacy projects with degenerate face shift", async () => {
+  it.each([0, 1])("requires re-selection without a seed after removing %i faces", async (removed) => {
     const modelFile = new File(["solid legacy"], "two.stl", {
       type: "application/octet-stream",
     });
@@ -256,7 +262,7 @@ describe("converterAdapter model-surface save/reopen (P1-2)", () => {
         unit_warning: null,
         cleanup: {
           welded_vertices: 0,
-          removed_degenerate_faces: 1,
+          removed_degenerate_faces: removed,
           repaired_winding: false,
         },
       },

@@ -172,7 +172,6 @@ export async function selectModelSurface(
     {
       model_file_id: modelFileId,
       hit: hitPayload,
-      include_same_plane_disconnected: false,
       ...(model_transform ? { model_transform } : {}),
       ...(typeof angle_tolerance_deg === "number" ? { angle_tolerance_deg } : {}),
       ...(typeof plane_tolerance_mm === "number" ? { plane_tolerance_mm } : {}),

@@ -400,6 +400,10 @@ def install_library_preview(
             store.install_preview(delivery, preview.fd, digest)
     except Exception:
         log.warning("Could not install library preview for %s", delivery.asset_id, exc_info=True)
+        try:
+            store.mark_preview_failed(delivery)
+        except Exception:
+            log.warning("Could not persist preview status for %s", delivery.asset_id, exc_info=True)
 
 
 def _safe_update_dispatch_state(

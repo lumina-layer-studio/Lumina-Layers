@@ -11,7 +11,7 @@ import tempfile
 from typing import TYPE_CHECKING
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 import trimesh
 
 from config import TEMP_DIR
@@ -83,25 +83,37 @@ def _plate(ctx: dict, scene: trimesh.Scene, analysis: VectorAnalysis | None, bac
     cached = ctx.get("svg_raster_preview_bytes") if analysis is not None else None
     image = Image.open(io.BytesIO(cached)) if cached else _artwork(ctx, analysis)
     if "A" in image.getbands() and image.getextrema()[-1] != (255, 255):
+        cached = None
         base = Image.new("RGB", image.size, backing)
         base.paste(image, mask=image.getchannel("A"))
         image = base
-    elif cached:
-        image = cached
     thickness = float(scene.extents[2])
     if analysis is not None:
         from shapely.affinity import affine_transform
         from core.vector_structure import resolve_structure_plan
 
         width, height = np.asarray(analysis.bbox[2:4]) * analysis.scale_factor
-        plan = resolve_structure_plan(analysis)
-        shape = affine_transform(plan.in_units(plan.body, 1.), [1, 0, 0, -1, 0, height])
+        plan = analysis.structure_plan or resolve_structure_plan(analysis)
+        envelope = plan.in_units(plan.envelope, 1.)
+        x0, y0, x1, y1 = envelope.bounds
+        pad = max(0., -x0, -y0, x1 - width, y1 - height) if plan.outline_width_mm else 0.
+        if pad:
+            border = (round(pad * image.width / width), round(pad * image.height / height))
+            image = ImageOps.expand(image.convert("RGB"), border=border, fill=backing)
+        elif cached:
+            image = cached
+        shape = affine_transform(envelope, [1, 0, 0, -1, pad, height + pad])
+        width, height = width + 2 * pad, height + 2 * pad
     else:
         from core.model_surface.slot_meshing import build_printable_footprint_from_voxels
 
         scale = ctx["pixel_scale"]
         volume = ctx["full_matrix"]
         width, height = volume.shape[2] * scale, volume.shape[1] * scale
+        frame = ctx.get("raster_frame")
+        if frame is not None:
+            image = ImageOps.expand(image.convert("RGB"), border=frame.pad, fill=backing)
+            width, height = image.width * scale, image.height * scale
         if ctx["backing_metadata"].get("is_relief"):
             from core.print_layers import resolve_layer_height_mm
 
@@ -110,14 +122,24 @@ def _plate(ctx: dict, scene: trimesh.Scene, analysis: VectorAnalysis | None, bac
             z = np.zeros(volume.shape[1:], dtype=np.float32)
             for plane, top in zip(volume, tops, strict=True):
                 z[plane != -1] = top
+            if frame is not None:
+                z = np.pad(z, frame.pad)
+                z[frame.ring] = frame.bands[-1].stop
+                box = Image.fromarray(z).getbbox()
+                image = image.crop(box)
+                z = z[box[1]:box[3], box[0]:box[2]]
+                width, height = image.width * scale, image.height * scale
             z *= resolve_layer_height_mm(ctx)
             return build_heightfield_preview_glb(width, height, z, image, backing)
-        mask = np.max(volume, axis=0) >= 0
-        if ctx.get("separate_backing"):
-            mask |= np.min(volume, axis=0) == -2
+        if frame is not None:
+            mask = np.pad(frame.body, frame.pad) | frame.ring
+        else:
+            mask = np.max(volume, axis=0) >= 0
+            if ctx.get("separate_backing"):
+                mask |= np.min(volume, axis=0) == -2
         shape = None if mask.all() else build_printable_footprint_from_voxels(
             full_matrix=mask[None].astype(np.int8) - 1, material_count=1,
-            target_h=volume.shape[1], pixel_scale=scale)
+            target_h=mask.shape[0], pixel_scale=scale)
     return build_flat_preview_glb(width, height, thickness, image, backing, shape)
 
 

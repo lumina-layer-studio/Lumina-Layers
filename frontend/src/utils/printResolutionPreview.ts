@@ -1677,7 +1677,8 @@ function ringToCubicBezierSegments(ringMm: Float32Array): Float32Array {
 function buildBezierPath2DFromRings(
   ringsMm: readonly Float32Array[],
 ): Path2D | null {
-  if (typeof Path2D === "undefined" || ringsMm.length === 0) return null;
+  // Workers return structured-cloneable rings. Canvas renders those directly.
+  if (typeof window === "undefined" || typeof Path2D === "undefined" || ringsMm.length === 0) return null;
   const path = new Path2D();
   for (let r = 0; r < ringsMm.length; r += 1) {
     const ring = ringsMm[r];
@@ -1798,7 +1799,9 @@ function buildPrintSimulationLayers(
   const taubinIters = 5;
   const baseMm = !est.arachne_enabled
     ? est.first_layer_line_width_mm
-    : Math.max(est.effective_min_feature_mm, 0.5 * est.nozzle_size_mm);
+    // Minimum bead width controls rounding at broad boundaries. The feature
+    // threshold still governs survival of isolated thin details.
+    : Math.max(est.effective_min_feature_mm, 0.5 * est.nozzle_size_mm, est.arachne_min_bead_width_mm);
   const tightMm = !est.arachne_enabled
     ? est.first_layer_line_width_mm
     : est.effective_min_feature_mm;
@@ -2037,6 +2040,39 @@ function buildPrintSimulationLayers(
   }
 
   const tuckMm = 0.55 * mmPerPx;
+  // Prefix and suffix maxima preserve the draw-order bias without comparing
+  // every pair of colours. Reuse each completed row for its output field.
+  const behind = new Float32Array(w);
+  const ahead = new Float32Array(w);
+  const previous = perColorSdf.map(({ bw }) => new Float32Array(bw));
+  for (let y = 0; y < h; y += 1) {
+    behind.fill(-1e6);
+    ahead.fill(-1e6);
+    for (let i = 0; i < perColorSdf.length; i += 1) {
+      const { x0, y0, y1, bw, sdfSmooth } = perColorSdf[i];
+      if (y < y0 || y >= y1) continue;
+      const row = (y - y0) * bw;
+      for (let x = 0; x < bw; x += 1) {
+        previous[i][x] = behind[x0 + x];
+        behind[x0 + x] = Math.max(behind[x0 + x], sdfSmooth[row + x]);
+      }
+    }
+    for (let i = perColorSdf.length - 1; i > 0; i -= 1) {
+      const { x0, y0, y1, bw, cid, sdfSmooth } = perColorSdf[i];
+      if (y < y0 || y >= y1) continue;
+      const row = (y - y0) * bw;
+      for (let x = 0; x < bw; x += 1) {
+        const gx = x0 + x;
+        const index = y * w + gx;
+        const limit = thinFeatureMask[index] && cleanLabels[index] === cid ? 0 : Infinity;
+        const rival = Math.max(Math.min(limit, previous[i][x]), Math.min(limit, ahead[gx]) - tuckMm);
+        const value = sdfSmooth[row + x];
+        ahead[gx] = Math.max(ahead[gx], value);
+        const field = value - Math.fround(rival);
+        sdfSmooth[row + x] = sdfOpSmooth ? Math.min(field, sdfOpSmooth[index] + tuckMm) : field;
+      }
+    }
+  }
   const layers: PrintSimulationLayer[] = [];
 
   for (let orderIdx = 0; orderIdx < perColorSdf.length; orderIdx += 1) {
@@ -2055,56 +2091,7 @@ function buildPrintSimulationLayers(
       continue;
     }
 
-    const bn = cur.bw * cur.bh;
-    const rival = new Float32Array(bn).fill(-1e6);
-    for (let otherIdx = 0; otherIdx < perColorSdf.length; otherIdx += 1) {
-      if (otherIdx === orderIdx) continue;
-      const oth = perColorSdf[otherIdx];
-      const ix0 = Math.max(cur.x0, oth.x0);
-      const iy0 = Math.max(cur.y0, oth.y0);
-      const ix1 = Math.min(cur.x1, oth.x1);
-      const iy1 = Math.min(cur.y1, oth.y1);
-      if (ix0 >= ix1 || iy0 >= iy1) continue;
-
-      const isBehind = otherIdx < orderIdx;
-      for (let gy = iy0; gy < iy1; gy += 1) {
-        const curRow = (gy - cur.y0) * cur.bw;
-        const othRow = (gy - oth.y0) * oth.bw;
-        const gRow = gy * w;
-        for (let gx = ix0; gx < ix1; gx += 1) {
-          const ci = curRow + (gx - cur.x0);
-          let oVal = oth.sdfSmooth[othRow + (gx - oth.x0)];
-          if (
-            thinFeatureMask[gRow + gx] &&
-            cleanLabels[gRow + gx] === cur.cid &&
-            oVal > 0
-          ) {
-            oVal = 0;
-          }
-          const cand = isBehind ? oVal : oVal - tuckMm;
-          if (cand > rival[ci]) {
-            rival[ci] = cand;
-          }
-        }
-      }
-    }
-
-    const field = new Float32Array(bn);
-    for (let sy = 0; sy < cur.bh; sy += 1) {
-      const lRow = sy * cur.bw;
-      const gRow = (cur.y0 + sy) * w + cur.x0;
-      for (let sx = 0; sx < cur.bw; sx += 1) {
-        const li = lRow + sx;
-        let fVal = cur.sdfSmooth[li] - rival[li];
-        if (sdfOpSmooth !== null) {
-          const opLimit = sdfOpSmooth[gRow + sx] + tuckMm;
-          if (opLimit < fVal) fVal = opLimit;
-        }
-        field[li] = fVal;
-      }
-    }
-
-    const fieldPad = padScalarFieldNeg1(field, cur.bw, cur.bh);
+    const fieldPad = padScalarFieldNeg1(cur.sdfSmooth, cur.bw, cur.bh);
     const ringsMm = extractSmoothVectorRings(
       fieldPad,
       cur.bw + 2,
@@ -2173,22 +2160,17 @@ export function buildPrintSimulationPlan(
     est.nozzle_size_mm <= 0.26
       ? SIM_TARGET_PX_PER_MM_02
       : SIM_TARGET_PX_PER_MM_04;
-  const desiredW = Math.round(est.target_width_mm * targetPpm);
-  let workW = Math.max(
+  const longMm = Math.max(est.target_width_mm, est.target_height_mm);
+  const longPx = Math.max(
     SIM_MIN_WORK_EDGE_PX,
-    Math.min(SIM_MAX_WORK_EDGE_PX, desiredW),
+    Math.min(SIM_MAX_WORK_EDGE_PX, Math.round(longMm * targetPpm)),
   );
-  let workH = Math.max(2, Math.round(workW * (srcH / srcW)));
-  if (Math.max(workW, workH) > SIM_MAX_WORK_EDGE_PX) {
-    const scaleDown = SIM_MAX_WORK_EDGE_PX / Math.max(workW, workH);
-    workW = Math.max(2, Math.round(workW * scaleDown));
-    workH = Math.max(2, Math.round(workH * scaleDown));
-  }
-
-  const mmPerPx = est.target_width_mm / workW;
+  const mmPerPx = longMm / longPx;
+  const workW = Math.max(2, Math.round(est.target_width_mm / mmPerPx));
+  const workH = Math.max(2, Math.round(est.target_height_mm / mmPerPx));
   const srcIsDiscrete = isSourceDiscreteColorImage(srcRgba, srcW, srcH);
   const useNearest =
-    est.modeling_mode === "pixel" || srcW < workW || srcIsDiscrete;
+    est.modeling_mode === "pixel" || srcW < workW || srcH < workH || srcIsDiscrete;
   const resampled = resampleRgbaToWork(
     srcRgba,
     srcW,

@@ -239,23 +239,26 @@ def _stage_a(fitted: Json) -> Json | None:
     if "parameters" in fitted:
         params = fitted
     elif all(key in fitted for key in ("E", "k", "C0")):
-        if isinstance(fitted["E"], list) and len(fitted["E"]) > 3:
-            return None
         params = {"param_type": "stage_A", "parameters": {
             "channels": [{"E": fitted["E"], "k": fitted["k"]}],
             "substrates": [{"substrate_id": "white", "C0": fitted["C0"]}],
         }, "meta": fitted.get("meta", {})}
     else:
         return None
+    vectors = params["parameters"]
+    channels = vectors.get("channels") if isinstance(vectors, dict) else None
+    if isinstance(channels, list) and channels and isinstance(channels[0], dict):
+        bands = channels[0].get("E")
+        if isinstance(bands, list) and len(bands) > 3:
+            return None
     validate_stage_a_solver_parameters(params, material_label="fitted")
     return params
 
 
-def _recover_pending_material_writes(root: Path) -> None:
+def _recover_pending_material_writes(root: Path) -> set[Path]:
     """Repair any material directory left torn by an earlier interrupted write or rollback."""
     pending_dir = _store(root) / "pending_recovery"
-    if not pending_dir.is_dir():
-        return
+    blocked: set[Path] = set()
     for marker_path in sorted(pending_dir.glob("*.json")):
         marker = _read(marker_path)
         record_id = marker["record_id"]
@@ -266,11 +269,22 @@ def _recover_pending_material_writes(root: Path) -> None:
             continue
         directory = root / marker["directory_name"]
         backup_path = directory / marker["backup_key"]
-        if not backup_path.is_file():
-            raise OSError(f"Missing recovery backup for pending material write {record_id}")
-        saved = _read(backup_path)
         stage_path = directory / marker["stage_file"]
         archive_path = directory / "material.json"
+        if not backup_path.is_file():
+            # Older versions could remove the backup just after restoring both files.
+            try:
+                previous = _read(archive_path).get("measurement")
+                if (isinstance(previous, dict) and _hash(previous) != marker["payload_hash"]
+                        and _stage_a(previous.get("fitted") or {}) == _read(stage_path)):
+                    marker_path.unlink(missing_ok=True)
+                    continue
+            except (OSError, ValueError):
+                logger.warning("Could not verify restored material %s", record_id, exc_info=True)
+            logger.warning("Missing recovery backup for pending material write %s", record_id)
+            blocked.add(directory.resolve())
+            continue
+        saved = _read(backup_path)
         saved_archive_hash = _hash(saved["archive"])
         saved_params_hash = _hash(saved["parameters"])
         if archive_path.is_file():
@@ -290,12 +304,16 @@ def _recover_pending_material_writes(root: Path) -> None:
             _write(stage_path, saved["parameters"])
         if not matches_saved:
             _write(archive_path, saved["archive"])
+        if _hash(_read(stage_path)) != saved_params_hash or _hash(_read(archive_path)) != saved_archive_hash:
+            raise OSError(f"Failed to restore material write {record_id}")
         material_files._invalidate_material_library_cache(root)
-        backup_path.unlink(missing_ok=True)
         marker_path.unlink(missing_ok=True)
+        backup_path.unlink(missing_ok=True)
+    return blocked
 
 
-def _save_material(root: Path, m: Measurement, record: Json, params: Json, pair: Json | None) -> Json:
+def _save_material(root: Path, m: Measurement, record: Json, params: Json, pair: Json | None,
+                   blocked: set[Path]) -> Json:
     material = m.material
     if not material:
         raise ValueError("A fitted material capture requires material")
@@ -313,6 +331,8 @@ def _save_material(root: Path, m: Measurement, record: Json, params: Json, pair:
         directory = root / f"mat_{key[:26]}"
         if directory.is_symlink():
             raise ValueError("Invalid material directory")
+    if directory.resolve() in blocked:
+        raise OSError("Missing recovery backup for this material")
     path = directory / "material.json"
     receipt = record["receipt"]
     rel_dir = material_files._relative_directory_name(root, directory)
@@ -338,12 +358,8 @@ def _save_material(root: Path, m: Measurement, record: Json, params: Json, pair:
         _write(receipt_path, record)
         pending_marker.unlink(missing_ok=True)
         return receipt
-    prior_archive: Json | None = None
-    prior_params: Json | None = None
     if old:
-        prior_archive = old
-        prior_params = _read(stage_path)
-        _write(backup, {"archive": prior_archive, "parameters": prior_params})
+        _write(backup, {"archive": old, "parameters": _read(stage_path)})
         receipt["backup_key"] = backup.relative_to(directory).as_posix()
         _write(pending_marker, {
             "record_id": receipt["record_id"],
@@ -379,11 +395,8 @@ def _save_material(root: Path, m: Measurement, record: Json, params: Json, pair:
         _write(receipt_path, record)
     except OSError:
         try:
-            if prior_archive is not None and prior_params is not None:
-                _write(stage_path, prior_params)
-                _write(path, prior_archive)
-                backup.unlink(missing_ok=True)
-                pending_marker.unlink(missing_ok=True)
+            if old:
+                _recover_pending_material_writes(root)
             else:
                 path.unlink(missing_ok=True)
                 stage_path.unlink(missing_ok=True)
@@ -404,7 +417,7 @@ def submit_measurement(payload: Json) -> Json:
     root = Path(material_files.MATERIALS_DIR)
     try:
         with material_library.material_library_lock(root):
-            _recover_pending_material_writes(root)
+            blocked = _recover_pending_material_writes(root)
             for collection in COLLECTIONS:
                 path = _store(root) / collection / f"{key}.json"
                 if path.exists():
@@ -429,7 +442,7 @@ def submit_measurement(payload: Json) -> Json:
                 if params is None:
                     collection = receipt["target"] = "raw_archived"
                 else:
-                    return _save_material(root, m, record, params, pair)
+                    return _save_material(root, m, record, params, pair, blocked)
             elif m.target == "recipe_validation" and m.backing_ref:
                 _resolve(root, m.backing_ref)
             _write(_store(root) / collection / f"{key}.json", record)

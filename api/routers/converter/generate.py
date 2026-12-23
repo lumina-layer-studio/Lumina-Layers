@@ -3764,7 +3764,9 @@ async def _generate_large_format_raster(
                     tile_img.save(tile_path)
                     route_local_cleanup_paths.add(tile_path)
 
-                tile_params = dict(shared_params, target_width_mm=cur_tile_w)
+                tile_params = dict(
+                    shared_params, target_width_mm=cur_tile_w, target_height_mm=y1_mm - y0_mm,
+                )
                 if frame_source is not None or use_svg_outline_halos:
                     path = frame_source
                     bounds = (

@@ -153,7 +153,7 @@ def test_budget_reduces_noisy_texture_or_rejects_oversize(monkeypatch):
         glb.build_flat_preview_glb(30, 30, 1, Image.new("RGB", (8, 8)), "#FFFFFF")
 
 
-@pytest.mark.parametrize("mode", ["flat", "heightmap", "vector", "failed_preview"])
+@pytest.mark.parametrize("mode", ["flat", "heightmap", "vector", "failed_preview", "flat_outline", "vector_outline"])
 def test_worker_keeps_print_export_independent(tmp_path, monkeypatch, mode):
     from api.workers.converter_workers import worker_generate_model
     from config import ModelingMode
@@ -177,10 +177,16 @@ def test_worker_keeps_print_export_independent(tmp_path, monkeypatch, mode):
         Image.fromarray(np.tile(np.linspace(10, 245, 20).astype("u1"), (12, 1))).save(heights)
         params.update(enable_relief=True, height_mode="heightmap", heightmap_path=str(heights),
                       heightmap_max_height=3.)
-    if mode == "vector":
+    if mode.endswith("_outline"):
+        params.update(enable_outline=True, outline_width=1, enable_inner_outline=True, inner_outline_width=1)
+        rgba = Image.new("RGBA", (20, 12), "#ff0000")
+        rgba.paste((0, 0, 0, 0), (6, 3, 14, 9))
+        rgba.save(image)
+    if mode.startswith("vector"):
+        hole = "M6 3H14V9H6Z" if mode.endswith("_outline") else ""
         image = tmp_path / "art.svg"
         image.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="12">'
-                         '<rect width="20" height="12" fill="#ff0000"/></svg>')
+                         f'<path fill-rule="evenodd" d="M0 0H20V12H0Z {hole}" fill="#ff0000"/></svg>')
         params.update(modeling_mode=ModelingMode.VECTOR)
     lut = Path(__file__).parent / "fixtures/lut_regression/快造&4色PLA&RYBW.npy"
     result = worker_generate_model(str(image), str(lut), params)
@@ -192,8 +198,18 @@ def test_worker_keeps_print_export_independent(tmp_path, monkeypatch, mode):
             assert not result.get("library_preview_path")
         else:
             assert result["glb_path"] != result["library_preview_path"]
-            mesh, _, _ = _read(Path(result["library_preview_path"]).read_bytes())
-            if mode == "heightmap":
+            outlined = mode.endswith("_outline")
+            mesh, images, _ = _read(Path(result["library_preview_path"]).read_bytes(), euler=0 if outlined else 2)
+            if outlined:
+                printed = trimesh.load_scene(result["threemf_path"], process=False)
+                np.testing.assert_allclose(mesh.extents[[0, 2]] * 1000, printed.extents[:2], atol=0.01)
+                # SVG backing expands by 0.15 source units on each side before outlining.
+                extra = .3 if mode == "vector_outline" else 0
+                area = (22 + extra) * (14 + extra) - (6 - extra) * (4 - extra)
+                assert mesh.volume / mesh.extents[1] * 1e6 == pytest.approx(area, abs=2)
+                texture = images[0]
+                assert not np.array_equal(texture[0, 0], texture[len(texture) // 2, texture.shape[1] // 5])
+            elif mode == "heightmap":
                 assert mesh.extents[1] * 1000 > 2.5
             else:
                 assert len(mesh.faces) == 14

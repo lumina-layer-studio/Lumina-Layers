@@ -25,6 +25,9 @@ EMBEDDED_PROJECT_PATH = "Metadata/Lumina/project.lum"
 PROJECT_CONTENT_TYPE = "application/vnd.lumina.project+zip"
 PROJECT_RELATIONSHIP_TYPE = "https://lumina.studio/relationships/project"
 MAX_EMBEDDED_PROJECT_BYTES = 512 * 1024 * 1024
+_DEFLATE_LEVEL = 1
+_COMPRESS_THRESHOLD_BYTES = 16 * 1024
+_PRECOMPRESSED_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".zip", ".lum"})
 
 _CONTENT_TYPES_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
 _RELATIONSHIPS_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -94,12 +97,30 @@ def _ensure_relationships(xml_bytes: bytes) -> bytes:
     return document.toxml(encoding="utf-8")
 
 
+def _should_deflate_member(info: zipfile.ZipInfo) -> bool:
+    if info.is_dir():
+        return False
+    if Path(info.filename).suffix.lower() in _PRECOMPRESSED_SUFFIXES:
+        return False
+    return (
+        info.file_size >= _COMPRESS_THRESHOLD_BYTES
+        or info.compress_type == zipfile.ZIP_DEFLATED
+    )
+
+
 def _copy_member(
     source: zipfile.ZipFile,
     destination: zipfile.ZipFile,
     info: zipfile.ZipInfo,
 ) -> None:
-    with source.open(info) as incoming, destination.open(copy(info), "w") as outgoing:
+    target_info = copy(info)
+    if _should_deflate_member(target_info):
+        target_info.compress_type = zipfile.ZIP_DEFLATED
+        target_info._compresslevel = _DEFLATE_LEVEL
+    else:
+        target_info.compress_type = zipfile.ZIP_STORED
+        target_info._compresslevel = None
+    with source.open(info) as incoming, destination.open(target_info, "w") as outgoing:
         shutil.copyfileobj(incoming, outgoing, length=256 * 1024)
 
 
@@ -130,7 +151,9 @@ def _embed_project_stream(
             if "_rels/.rels" in names
             else f'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="{_RELATIONSHIPS_NS}" />'.encode()
         )
-        with zipfile.ZipFile(output_stream, "w", compression=zipfile.ZIP_DEFLATED) as destination:
+        with zipfile.ZipFile(
+            output_stream, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=_DEFLATE_LEVEL,
+        ) as destination:
             destination.comment = source.comment
             for info in source.infolist():
                 if info.filename in {EMBEDDED_PROJECT_PATH, "[Content_Types].xml", "_rels/.rels"}:
@@ -197,7 +220,10 @@ def embed_project_in_generated_file(output_path: str | os.PathLike[str], project
     os.close(fd)
     try:
         count = 0
-        with zipfile.ZipFile(target) as source, zipfile.ZipFile(temporary_name, "w", zipfile.ZIP_DEFLATED) as destination:
+        with (
+            zipfile.ZipFile(target) as source,
+            zipfile.ZipFile(temporary_name, "w", zipfile.ZIP_DEFLATED, compresslevel=_DEFLATE_LEVEL) as destination,
+        ):
             destination.comment = source.comment
             for info in source.infolist():
                 if not info.filename.lower().endswith(".3mf"):
@@ -212,6 +238,8 @@ def embed_project_in_generated_file(output_path: str | os.PathLike[str], project
                     _embed_project_stream(tile_source, tile_output, project_bytes)
                     updated_info = copy(info)
                     updated_info.file_size = tile_output.tell()
+                    if updated_info.compress_type == zipfile.ZIP_DEFLATED:
+                        updated_info._compresslevel = _DEFLATE_LEVEL
                     tile_output.seek(0)
                     with destination.open(updated_info, "w") as outgoing:
                         shutil.copyfileobj(tile_output, outgoing, length=256 * 1024)

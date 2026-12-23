@@ -583,10 +583,38 @@ def _format_workshop_diagnostics_summary(
     )
 
 
+def _format_skipped_uploads_markdown(skipped_attachments: list[dict[str, Any]] | None) -> str:
+    if not skipped_attachments:
+        return ""
+    lines = ["", "### Skipped from Cloud Upload (Size Limit)", ""]
+    for item in skipped_attachments:
+        name = _safe_str(item.get("name"))
+        size = item.get("size_bytes")
+        size_label = f"{size:,} bytes" if isinstance(size, int) else _safe_str(size)
+        reason = _safe_str(item.get("reason") or "too_large")
+        lines.append(f"- `{name}` ({size_label}) — skipped (`{reason}`)")
+    return "\n".join(lines)
+
+
+def _format_skipped_uploads_summary(skipped_attachments: list[dict[str, Any]] | None) -> str:
+    if not skipped_attachments:
+        return ""
+    lines = ["\n已跳过云端上传的大附件（本机保留，优先保日志）："]
+    for item in skipped_attachments:
+        name = _safe_str(item.get("name"))
+        size = item.get("size_bytes")
+        size_label = f"{size:,} bytes" if isinstance(size, int) else _safe_str(size)
+        reason = _safe_str(item.get("reason") or "too_large")
+        lines.append(f"- {name}（{size_label}，原因：{reason}）")
+    return "\n".join(lines)
+
+
 def generate_index_markdown(
     ticket_id: str,
     ticket_dir: Path,
     payload: dict[str, Any],
+    *,
+    skipped_attachments: list[dict[str, Any]] | None = None,
 ) -> str:
     """Render a human-readable index.md for ``ticket_id``.
 
@@ -680,7 +708,8 @@ def generate_index_markdown(
             "",
             "## Attachments",
             "",
-            _format_attachments_table(attachments).rstrip(),
+            _format_attachments_table(attachments).rstrip()
+            + _format_skipped_uploads_markdown(skipped_attachments),
             "",
             "## Reproduction Suggestion",
             "",
@@ -701,7 +730,12 @@ def generate_index_markdown(
     return "\n".join(out)
 
 
-def generate_summary_text(ticket_id: str, payload: dict[str, Any]) -> str:
+def generate_summary_text(
+    ticket_id: str,
+    payload: dict[str, Any],
+    *,
+    skipped_attachments: list[dict[str, Any]] | None = None,
+) -> str:
     """Render a compact Chinese summary for AI assistants.
 
     为 AI 助手渲染简洁的中文摘要。
@@ -839,6 +873,7 @@ def generate_summary_text(ticket_id: str, payload: dict[str, Any]) -> str:
         f"最近 API 错误：{' / '.join(error_lines) if error_lines else '(无)'}。\n\n"
         f"复现资源：\n"
         + ("\n".join(attachment_lines) if attachment_lines else "(无附件)")
+        + _format_skipped_uploads_summary(skipped_attachments)
         + f"\n\n跑 `python scripts/load_bug_repro.py {ticket_id}` 可在本地重建 session。\n"
     )
     return summary

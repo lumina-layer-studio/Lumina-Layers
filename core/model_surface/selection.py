@@ -234,6 +234,11 @@ def list_planar_surface_candidates(
                 face_count=selection.face_count,
                 footprint=footprint,
                 cleaned_face_index=face_index,
+                union_group=(
+                    boolean_context.rebuilt_group_ranges.get(int(boolean_context.face_to_shell[face_index]))
+                    if boolean_context.rebuilt_group_ranges and boolean_context.face_to_shell is not None
+                    else None
+                ),
             )
         )
         cap = max(0, max_candidates)

@@ -184,6 +184,7 @@ class SurfaceCandidate:
     face_count: int
     footprint: Any
     cleaned_face_index: int | None = None
+    union_group: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True)

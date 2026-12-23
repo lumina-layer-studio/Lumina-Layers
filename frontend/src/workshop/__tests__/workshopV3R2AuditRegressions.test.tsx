@@ -31,6 +31,15 @@ describe("PR #417 R2 audit regressions", () => {
       expect(screen.getByRole("button", { name: "Mounted Picture Frame" })).toBeTruthy();
     });
     expect(container.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+    fireEvent.click(screen.getByRole("button", { name: "Mounted Picture Frame" }));
+    const border = screen.getByRole("spinbutton", { name: "Border (mm)" });
+    fireEvent.change(border, { target: { value: "3" } });
+    const hole = screen.getByRole("spinbutton", { name: "Hole diameter (max 1 mm)" }) as HTMLInputElement;
+    expect(hole.max).toBe("1");
+    expect(hole.valueAsNumber).toBe(1);
+    fireEvent.change(border, { target: { value: "2" } });
+    expect(hole.valueAsNumber).toBe(0);
+    expect(hole.disabled).toBe(true);
 
     useSettingsStore.setState({ language: "zh" });
     rerender(<ConverterWorkshopFormSection />);

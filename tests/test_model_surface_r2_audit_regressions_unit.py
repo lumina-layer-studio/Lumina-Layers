@@ -469,6 +469,17 @@ def test_p1_3_equal_height_overlapping_boxes_selectable_and_offset_control(tmp_p
     ]
     assert len(top_candidates) >= 2
 
+    for candidate in top_candidates:
+        grouped = client.post(
+            "/api/convert/model-surface/select",
+            json={"model_file_id": up_body["model_file_id"], "hit": {"candidate_id": candidate["id"]}},
+        )
+        assert grouped.status_code == 200, grouped.text
+        assert grouped.json()["selection"]["face_count"] == 4
+        assert grouped.json()["footprint"]["area_mm2"] == pytest.approx(180)
+        assert grouped.json()["footprint"]["bounds_width_mm"] == pytest.approx(18)
+        assert grouped.json()["selection"]["plane_origin"] == pytest.approx([4, 0, 1])
+
     # Select top face of box1 and top face of box2 directly -> both return 200 with ~100 mm^2
     top_faces_box1 = [
         idx
@@ -520,6 +531,13 @@ def test_p1_3_equal_height_overlapping_boxes_selectable_and_offset_control(tmp_p
             files={"model": ("offset_overlap.stl", fh, "application/octet-stream")},
         )
     assert up_off.status_code == 200
+    for candidate in up_off.json()["surface_candidates"]:
+        if candidate["normal"][2] > .99:
+            grouped = client.post(
+                "/api/convert/model-surface/select",
+                json={"model_file_id": up_off.json()["model_file_id"], "hit": {"candidate_id": candidate["id"]}},
+            )
+            assert grouped.json()["footprint"]["area_mm2"] == pytest.approx(candidate["area_mm2"])
     lo_top = [i for i in range(len(box_lo.faces)) if offset_mesh.face_normals[i, 2] > 0.99][0]
     hi_top = [
         i

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from typing import TYPE_CHECKING
 
 import numpy as np
 import shapely.geometry as sg
+from shapely.affinity import affine_transform
 from shapely.geometry.base import BaseGeometry
 import shapely.ops as so
 from shapely.strtree import STRtree
@@ -15,7 +16,7 @@ from core.model_surface.cleanup import (
     _mesh_geometry_fingerprint,
     analyze_closed_shells,
 )
-from core.model_surface.types import ModelSurfaceError, PlaneFrame, SurfaceFootprint
+from core.model_surface.types import ModelSurfaceError, PlaneFrame, SurfaceCandidate, SurfaceFootprint
 from core.model_surface.validation import (
     MODEL_SURFACE_MULTI_ISLAND_UNSUPPORTED,
     MODEL_SURFACE_NO_PLANAR_REGION,
@@ -210,6 +211,12 @@ def build_surface_footprint(
         boolean_context=_boolean_context,
     )
 
+    return _polygon_footprint(frame, cleaned_polygon, face_indices)
+
+
+def _polygon_footprint(
+    frame: PlaneFrame, cleaned_polygon: sg.Polygon, face_indices: tuple[int, ...],
+) -> SurfaceFootprint:
     minx, miny, maxx, maxy = cleaned_polygon.bounds
     return SurfaceFootprint(
         frame=frame,
@@ -226,6 +233,43 @@ def build_surface_footprint(
         hole_count=len(cleaned_polygon.interiors),
         face_indices=tuple(int(index) for index in face_indices),
     )
+
+
+def grouped_surface_candidate(
+    seed: SurfaceCandidate, candidates: tuple[SurfaceCandidate, ...],
+) -> SurfaceCandidate:
+    """Join only connected, exposed patches of the same boolean union in grouped mode."""
+    if seed.union_group is None:
+        return seed
+    frame = seed.footprint.frame
+    axes = np.array([frame.u_axis, frame.v_axis])
+    patches = []
+    for other in candidates:
+        if other.union_group != seed.union_group or np.dot(other.normal, seed.normal) < 1 - 1e-9:
+            continue
+        fp = other.footprint
+        delta = np.subtract(fp.frame.origin, frame.origin)
+        if abs(delta @ frame.normal) > _LOCAL_SURFACE_MATCH_TOL_MM:
+            continue
+        # Project the already clipped patch, preserving its holes and the original face IDs.
+        transform = axes @ np.array([fp.frame.u_axis, fp.frame.v_axis]).T
+        polygon = affine_transform(sg.Polygon(fp.outer, fp.holes), [*transform.flat, *(axes @ delta)])
+        patches.append((other, polygon))
+    if len(patches) < 2:
+        return seed
+    merged = so.unary_union([polygon for _, polygon in patches])
+    anchor = sg.Polygon(seed.footprint.outer, seed.footprint.holes).representative_point()
+    region = next(part for part in polygon_components(merged) if part.covers(anchor))
+    indices = tuple(sorted(
+        index for other, patch in patches if region.covers(patch.representative_point())
+        for index in other.face_indices
+    ))
+    if len(indices) == seed.face_count:
+        return seed
+    frame, region = _center_polygon(frame, region)
+    footprint = _polygon_footprint(frame, region, indices)
+    return replace(seed, footprint=footprint, plane_origin=frame.origin,
+                   face_indices=indices, face_count=len(indices), area_mm2=region.area)
 
 
 def _extract_projected_boundary_loops(
@@ -715,6 +759,11 @@ def _clip_footprint_to_boolean_exposed_surface(
         raise ModelSurfaceError(MODEL_SURFACE_MULTI_ISLAND_UNSUPPORTED)
 
     chosen = physical_polygons[0]
+    return _center_polygon(frame, chosen)
+
+
+def _center_polygon(frame: PlaneFrame, chosen: sg.Polygon) -> tuple[PlaneFrame, sg.Polygon]:
+    origin = np.asarray(frame.origin, dtype=np.float64)
     anchor_2d = chosen.centroid
     if not chosen.contains(anchor_2d):
         anchor_2d = chosen.representative_point()

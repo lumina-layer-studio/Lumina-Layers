@@ -125,7 +125,54 @@ def test_drafts_cannot_bind_and_raw_fits_do_not_replace_rgb(client, tmp_path):
     assert json.loads(params)["parameters"]["channels"][0]["E"][0] == 1.35
     bands = {**material("bands"), "fitted": {"E": [1.35] * 4, "k": [1] * 4, "C0": [.9] * 4}}
     assert store.submit_measurement(bands)["target"] == "raw_archived"
+    wrapped = material("wrapped")
+    wrapped["fitted"]["parameters"] = {
+        "channels": [{"E": [1.35] * 4, "k": [1] * 4}],
+        "substrates": [{"substrate_id": "white", "C0": [.9] * 4}],
+    }
+    assert client.post("measurements", json=wrapped).json()["target"] == "raw_archived"
+    assert wrapped in [row["payload"] for row in store.list_measurements("inbox")]
     assert params_path.read_bytes() == params and not (directory / ".history").exists()
+
+
+def test_rollback_interrupted_before_marker_removal(client, tmp_path, monkeypatch):
+    original = store.submit_measurement(material())
+    directory = tmp_path / original["directory_name"]
+    pending = tmp_path / "_sync/measurements/pending_recovery"
+    real_unlink, real_write = Path.unlink, store._write
+
+    def interrupt(path, *args, **kwargs):
+        if path.parent == pending:
+            raise OSError("interrupted before marker removal")
+        return real_unlink(path, *args, **kwargs)
+
+    def fail_receipt(path, value):
+        if path.parent.name == "material_capture":
+            raise OSError("receipt write failed")
+        real_write(path, value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", interrupt)
+        patch.setattr(store, "_write", fail_receipt)
+        assert store.submit_measurement(material("next"))["status"] == "storage_error"
+    marker, = pending.glob("*.json")
+    backup = directory / json.loads(marker.read_text())["backup_key"]
+    assert backup.is_file()
+    # A missing backup with an inconsistent pair blocks only this material.
+    backup.unlink()
+    stage = directory / "stage_A_parameters.json"
+    previous = stage.read_bytes()
+    stage.write_text("{}")
+    assert store.submit_measurement(material("next"))["status"] == "storage_error"
+    other = material("blue")
+    other["material"]["source_id"] = "blue"
+    assert store.submit_measurement(other)["status"] == "stored"
+    assert marker.is_file()
+    # Reproduce the old crash window with a verified restored pair but no backup.
+    stage.write_bytes(previous)
+    assert store.submit_measurement(capture("unrelated"))["status"] == "stored"
+    assert not marker.exists()
+    assert store.submit_measurement(material("next"))["status"] == "stored"
 
 
 def test_concurrent_remeasure_replays_lost_response_once(client, tmp_path):

@@ -152,6 +152,7 @@ function restoredSelectionMatchesSeed(
   selection: Record<string, unknown>,
   seed: ModelSurfaceSelectionSeed,
 ): boolean {
+  if (seed.expectedFaceCount !== undefined && selection.face_count !== seed.expectedFaceCount) return false;
   if (seed.expectedNormal) {
     const actualNormal = asFiniteVec3(selection.normal);
     if (!actualNormal) return false;
@@ -441,30 +442,7 @@ async function prepareRestore(snapshot: ProjectSnapshot, context: ProjectRestore
           state.modelSurfaceError = tRuntime("model_surface_restore_reselect_required");
         }
       } else if (payload.model.faceIndex !== null) {
-        const removedDegenerate =
-          typeof upload.summary?.cleanup?.removed_degenerate_faces === "number"
-            ? upload.summary.cleanup.removed_degenerate_faces
-            : 0;
-        if (removedDegenerate > 0) {
-          state.modelSurfaceError = tRuntime("model_surface_restore_reselect_required");
-        } else {
-          const selected = await selectModelSurface(upload.model_file_id, {
-            face_index: payload.model.faceIndex,
-            ...(hasCustomTolerance
-              ? {
-                  angle_tolerance_deg: restoredAngle,
-                  plane_tolerance_mm: restoredPlane,
-                }
-              : {}),
-            model_transform: {
-              rotation_deg: { x: rotation.x_deg, y: rotation.y_deg, z: rotation.z_deg },
-            },
-          });
-          assertRestoreIsCurrent(context);
-          state.modelSurfaceSelectionId = selected.selection_id;
-          state.modelSurfaceSelection = selected.selection;
-          state.modelSurfaceFootprint = selected.footprint;
-        }
+        state.modelSurfaceError = tRuntime("model_surface_restore_reselect_required");
       }
     }
     if (image && payload.editor.hadPreview) {

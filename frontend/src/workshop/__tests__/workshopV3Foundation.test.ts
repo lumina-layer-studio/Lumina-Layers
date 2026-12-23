@@ -18,6 +18,7 @@ import {
   BUILTIN_FRAME_PLUGIN_ID,
   BUILTIN_FRAME_PROVIDER_ID,
   frameReferencePluginExports,
+  buildPictureFramePlan,
 } from "../v3/builtin/frameReferencePlugin";
 import {
   buildWorkflowSnapshotFromConverter,
@@ -464,6 +465,10 @@ describe("Workshop v3 creative form guard & strict provider/version/schema match
     const plan = await generateActiveFormPlan(snapshot, new AbortController().signal);
     expect(plan).not.toBeNull();
     expect(plan!.sourceRevision).toBe(7);
+    for (const [borderWidthMm, expected] of [[2, undefined], [3, 1], [6, 4]] as const) {
+      const frame = buildPictureFramePlan(snapshot, { borderWidthMm });
+      expect(frame.parts.find(part => part.kind === "cylindrical_hole")?.holeDiameterMm).toBe(expected);
+    }
     expect(plan!.boundingBoxMm).toEqual({ width: 56, height: 40, depth: 2.8 });
 
     const stateBefore = { ...DEFAULT_STATE, workshopForm: validForm };

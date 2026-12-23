@@ -387,6 +387,7 @@ def convert_image_to_3d(
     frame_crop: dict | None = None,
     enable_inner_outline: bool | None = None,
     inner_outline_width: float = 2.0,
+    target_height_mm: float | None = None,
 ) -> tuple[str | None, str | None, Image.Image | None, str, str | None]:
     """Main conversion function: Convert image to 3D model.
     主要转换函数：将图像转换为 3D 模型。
@@ -533,6 +534,7 @@ def convert_image_to_3d(
         "backing_output": backing_output,
         "outline_through_backing": outline_through_backing,
         "frame_crop": frame_crop,
+        "target_height_mm": target_height_mm,
         "hue_weight": hue_weight,
         "chroma_gate": chroma_gate,
         "matched_rgb_path": matched_rgb_path,
@@ -894,6 +896,7 @@ def generate_final_model(
     frame_crop: dict | None = None,
     enable_inner_outline: bool | None = None,
     inner_outline_width: float = 2.0,
+    target_height_mm: float | None = None,
 ) -> tuple[str | None, str | None, Image.Image | None, str, str | None]:
     """Wrapper function for generating final model.
     包装函数，用于生成最终模型。
@@ -1078,6 +1081,7 @@ def generate_final_model(
         backing_output=backing_output,
         outline_through_backing=outline_through_backing,
         frame_crop=frame_crop,
+        target_height_mm=target_height_mm,
         hue_weight=hue_weight,
         chroma_gate=chroma_gate,
         matched_rgb_path=matched_rgb_path,

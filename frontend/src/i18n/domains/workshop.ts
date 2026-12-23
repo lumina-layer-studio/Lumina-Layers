@@ -213,6 +213,10 @@ export const workshopTranslations: Record<string, TranslationEntry> = {
     zh: "已被 Registry 阻止",
     en: "Blocked by the Registry",
   },
+  "workshop.manager.damaged": {
+    zh: "文件损坏，请重装",
+    en: "Files damaged — reinstall",
+  },
   "workshop.manager.desktopOnly": {
     zh: "仅桌面版可打开",
     en: "Desktop app required",

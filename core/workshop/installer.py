@@ -274,14 +274,25 @@ class WorkshopInstaller:
         trusted archive is cached locally, per-file digests are also cross-checked against it.
         """
 
-        record = self.get_version_integrity_record(module_id, version)
-        if record is None:
-            return False
-        expected_files = record.get("files")
-        if not isinstance(expected_files, dict) or not expected_files:
-            return False
         root = self.version_path(module_id, version)
         if not root.is_dir() or root.is_symlink():
+            return False
+        record = self.get_version_integrity_record(module_id, version)
+        if record is None:
+            # Legacy installs created before per-file integrity records were added
+            # remain usable as long as the installed directory and manifest exist on disk.
+            manifest_path = root / "manifest.json"
+            if not manifest_path.is_file() or manifest_path.is_symlink():
+                return False
+            if expected_manifest_sha256 is not None:
+                try:
+                    if _sha256_file(manifest_path) != expected_manifest_sha256:
+                        return False
+                except OSError:
+                    return False
+            return True
+        expected_files = record.get("files")
+        if not isinstance(expected_files, dict) or not expected_files:
             return False
         try:
             actual_files = self._compute_tree_file_digests(root)

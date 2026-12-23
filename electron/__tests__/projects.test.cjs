@@ -219,3 +219,18 @@ test('Save As, bundle export and open share the last chosen project directory', 
   };
   assert.equal((await s.call('projects-open')).state, 'cancelled');
 });
+
+test('projects-complete degrades cleanly when recent catalog.json is unreadable or corrupted', async t => {
+  const s = await setup(t);
+  const target = path.join(s.root, 'legacy.lum');
+  await fs.writeFile(target, bytes);
+  const catalogFile = path.join(s.root, 'projects', 'catalog.json');
+  await fs.mkdir(path.dirname(catalogFile), { recursive: true });
+  await fs.writeFile(catalogFile, '{not-valid-json');
+  await s.call('projects-ready');
+  s.dialog.showOpenDialog = async () => ({ filePaths: [target] });
+  await s.call('projects-open', 'corrupt-catalog-open');
+  const entry = await s.call('projects-complete', 'corrupt-catalog-open', 'opened', { name: 'Legacy' });
+  assert.equal(entry.name, 'Legacy');
+  assert.equal(JSON.parse(await fs.readFile(catalogFile, 'utf8'))[0].name, 'Legacy');
+});

@@ -543,16 +543,18 @@ async function safeReadJsonSingleFd(
     env,
   });
   const target = path.join(realDir, safeName);
+  if (!fs.constants.O_NOFOLLOW) {
+    const pre = await fs.promises.lstat(target);
+    if (pre.isSymbolicLink()) {
+      throw new Error('Refusing to read symbolic link');
+    }
+  }
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
   const handle = await fs.promises.open(target, flags);
   try {
     const st = await handle.stat();
     if (!st.isFile() || st.size <= 0 || st.size > maxBytes) {
       throw new Error('Request file is missing, empty, or exceeds size limit');
-    }
-    const lst = await fs.promises.lstat(target);
-    if (lst.isSymbolicLink() || (st.ino && lst.ino && statIdentity(st) !== statIdentity(lst))) {
-      throw new Error('File identity changed during read');
     }
     const buf = Buffer.allocUnsafe(st.size);
     let offset = 0;
@@ -582,16 +584,18 @@ function safeReadJsonSingleFdSync(
     env,
   });
   const target = path.join(realDir, safeName);
+  if (!fs.constants.O_NOFOLLOW) {
+    const pre = fs.lstatSync(target);
+    if (pre.isSymbolicLink()) {
+      throw new Error('Refusing to read symbolic link');
+    }
+  }
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
   const fd = fs.openSync(target, flags);
   try {
     const st = fs.fstatSync(fd);
     if (!st.isFile() || st.size <= 0 || st.size > maxBytes) {
       throw new Error('JSON file is missing, empty, or exceeds size limit');
-    }
-    const lst = fs.lstatSync(target);
-    if (lst.isSymbolicLink() || (st.ino && lst.ino && statIdentity(st) !== statIdentity(lst))) {
-      throw new Error('File identity changed during read');
     }
     const buf = Buffer.allocUnsafe(st.size);
     let offset = 0;

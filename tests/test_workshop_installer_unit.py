@@ -462,3 +462,16 @@ def test_install_state_is_canonical_and_survives_reopen(
     assert b": " not in state_bytes
     assert required_state(reopened).active_version == "1.0.0"
     assert not tuple(installer.data_dir.glob("*.tmp"))
+
+
+def test_legacy_install_without_integrity_record_remains_usable(
+    tmp_path: Path,
+) -> None:
+    installer = installer_for(tmp_path)
+    install_and_activate(installer, package(tmp_path, "1.0.0"))
+    record_path = installer._integrity_record_path("fixture.hello", "1.0.0")
+    assert record_path.is_file()
+    record_path.unlink()
+
+    assert installer.get_version_integrity_record("fixture.hello", "1.0.0") is None
+    assert installer.verify_version_integrity("fixture.hello", "1.0.0") is True

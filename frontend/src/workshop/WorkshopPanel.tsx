@@ -341,6 +341,27 @@ function frameRuntimeMode(
     : "browser";
 }
 
+function isVersionRegistryBlocked(
+  module: InstalledWorkshopModule,
+  catalogModule?: WorkshopCatalogModule,
+  version?: string | null,
+): boolean {
+  if (module.source !== "registry") {
+    return false;
+  }
+  const catalogVersion = catalogModule?.versions.find(
+    (candidate) => candidate.version === version,
+  );
+  const policy = evaluateWorkshopVersionPolicy({
+    state: catalogVersion?.state,
+    revocationReasonCode: catalogVersion?.revocation?.reason_code,
+    revocationSeverity: catalogVersion?.revocation?.severity,
+    operation: "run_existing",
+    installedIntact: true,
+  });
+  return !policy.allowed;
+}
+
 function canOpenModule(
   module: InstalledWorkshopModule,
   runtimeMode:
@@ -473,20 +494,22 @@ function InstalledCard({
     catalogModule,
     module.candidate_version,
   );
-  const activeBlocked =
-    !activeOpenAllowed &&
-    canRunWorkshopInBrowser(
-      module.source,
-      module.official,
-      frameRuntimeMode(runtimeMode),
-    );
-  const candidateBlocked =
-    !candidateOpenAllowed &&
-    canRunWorkshopInBrowser(
-      module.source,
-      module.official,
-      frameRuntimeMode(runtimeMode),
-    );
+  const activeRegistryBlocked = isVersionRegistryBlocked(
+    module,
+    catalogModule,
+    module.active_version,
+  );
+  const activeDamaged =
+    !activeRegistryBlocked &&
+    !isVersionIntegrityVerified(module, module.active_version);
+  const candidateRegistryBlocked = isVersionRegistryBlocked(
+    module,
+    catalogModule,
+    module.candidate_version,
+  );
+  const candidateDamaged =
+    !candidateRegistryBlocked &&
+    !isVersionIntegrityVerified(module, module.candidate_version);
   const title = detail
     ? localized(detail.name, lang)
     : module.module_id;
@@ -579,8 +602,10 @@ function InstalledCard({
           {module.active_version ? (
             <Button
               label={
-                activeBlocked
+                activeRegistryBlocked
                   ? t("workshop.manager.blocked")
+                  : activeDamaged
+                  ? t("workshop.manager.damaged")
                   : activeOpenAllowed
                   ? t("workshop.manager.open")
                   : t("workshop.manager.desktopOnly")
@@ -593,8 +618,10 @@ function InstalledCard({
           {module.candidate_version ? (
             <Button
               label={
-                candidateBlocked
+                candidateRegistryBlocked
                   ? t("workshop.manager.blocked")
+                  : candidateDamaged
+                  ? t("workshop.manager.damaged")
                   : candidateOpenAllowed
                   ? t("workshop.manager.reviewCandidate")
                   : t("workshop.manager.desktopOnly")

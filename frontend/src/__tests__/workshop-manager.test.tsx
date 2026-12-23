@@ -1237,10 +1237,10 @@ describe("Workshop installable module manager", () => {
     const api = fakeApi([freshInstallModule, upgradeModule]);
     renderManager(api, fakeStorage(), "desktop-secure");
 
-    const blockedActiveButton = await screen.findByRole("button", {
-      name: "已被 Registry 阻止",
+    const damagedActiveButton = await screen.findByRole("button", {
+      name: "文件损坏，请重装",
     });
-    expect(blockedActiveButton).toBeDisabled();
+    expect(damagedActiveButton).toBeDisabled();
 
     const reviewCandidateButtons = screen.getAllByRole("button", {
       name: "审查权限并打开候选版本",

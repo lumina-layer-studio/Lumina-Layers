@@ -177,7 +177,15 @@ function createProjectsHost({
   };
   const remember = async (filePath, metadata = {}) => {
     const resolved = await fs.promises.realpath(validateProjectPath(filePath));
-    const rows = await catalog();
+    let rows;
+    let loadWarning = null;
+    try {
+      rows = await catalog();
+    } catch (error) {
+      rows = [];
+      entries = rows;
+      loadWarning = `Project catalog read failed: ${error.message}`;
+    }
     let entry = rows.find(item => item.path === resolved);
     if (!entry) { entry = { fileEntryId: randomUUID(), path: resolved, pinned: false }; rows.push(entry); }
     for (const key of ['projectId', 'revisionId', 'name', 'modifiedAt']) {
@@ -191,7 +199,7 @@ function createProjectsHost({
     const retainedIds = new Set(entries.map(item => item.fileEntryId));
     for (const id of savedProjectDigests.keys()) if (!retainedIds.has(id)) savedProjectDigests.delete(id);
     try { await persist(); }
-    catch (error) { return { ...entry, catalogWarning: `Project catalog update failed: ${error.message}` }; }
+    catch (error) { return { ...entry, catalogWarning: loadWarning || `Project catalog update failed: ${error.message}` }; }
     return { ...entry };
   };
   function trusted(event) {

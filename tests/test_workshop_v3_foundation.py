@@ -1033,8 +1033,7 @@ def test_r3_p1_08_legacy_v1_v2_upgrade_reconcile_200_and_tampered_409(
     assert "Content-Security-Policy" in res_ok.headers
     assert installer.get_version_integrity_record("legacy.probe", "1.0.1") is not None
 
-    # Tampered legacy install (even if integrity record is deleted again) MUST return 409!
-    integrity_file.unlink()
+    # Tampered install with an active integrity record MUST return 409!
     (installer.version_path("legacy.probe", "1.0.1") / "ui" / "index.html").write_text(
         "TAMPERED",
         encoding="utf-8",
@@ -1044,6 +1043,15 @@ def test_r3_p1_08_legacy_v1_v2_upgrade_reconcile_200_and_tampered_409(
         headers=headers,
     )
     assert res_tampered.status_code == 409
+
+    # Legacy pre-v3 install without an integrity sidecar record remains openable
+    # so existing users are never locked out after upgrading Lumina!
+    integrity_file.unlink()
+    res_legacy_ok = client.get(
+        "/api/workshop/v1/modules/legacy.probe/1.0.1/runtime",
+        headers=headers,
+    )
+    assert res_legacy_ok.status_code == 200
 
 
 def test_r3_p1_11_real_http_preview_and_generate_png_and_svg_frame_56x40x2_8(

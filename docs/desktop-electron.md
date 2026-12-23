@@ -93,7 +93,7 @@ SVG 运行时固定使用独立项目发布的 `lumina-svg-core==0.3.5`（AGPLv3
 安装包要求 macOS 12+，3.14 要求 macOS 14+。完整应用的位图矢量化依赖
 `neroued-vectorizer>=0.3.0` 在 Mac 上需要 Apple Silicon 和 macOS 15+。已有开发环境也按下面的统一依赖安装命令更新。
 
-分层网格与动态层数精确求色固定使用独立项目发布的 `lumina-kernels==0.1.0`
+分层网格、动态层数精确求色、GLB 预览和 3MF 盘面投影固定使用独立项目发布的 `lumina-kernels==0.1.1`
 （AGPL-3.0-only，源码仓库 [`MOVIBALE/lumina-kernels`](https://github.com/MOVIBALE/lumina-kernels)）。
 `requirements.txt` 从公开 PyPI 安装匹配当前 Python 与平台的 wheel。
 
@@ -125,7 +125,7 @@ pnpm --dir electron install --frozen-lockfile
 
 运行测试时另外安装 `requirements-dev.txt`；仅在明确启用 PostgreSQL 后端时安装 `api/requirements-postgres.txt`，配置方法见 [server-mode-scaffold.md](server-mode-scaffold.md)。
 
-`frontend/` 和 `electron/` 分别安装依赖；pnpm 版本由各目录的 `packageManager` 固定。Electron 安装时会下载当前平台的运行时，其安装脚本已在 `onlyBuiltDependencies` 中允许。`core/requirements-glb-v2.txt` 是可选光栅预览依赖。
+`frontend/` 和 `electron/` 分别安装依赖；pnpm 版本由各目录的 `packageManager` 固定。Electron 安装时会下载当前平台的运行时，其安装脚本已在 `onlyBuiltDependencies` 中允许。`core/requirements-glb-v2.txt` 仅为兼容打包脚本保留，GLB V2 所需依赖已包含在常规安装中。
 
 ## 4. 启动与退出
 

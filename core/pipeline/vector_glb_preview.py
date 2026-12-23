@@ -23,11 +23,14 @@ import traceback
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
-from shapely import STRtree, box as shapely_box, get_num_coordinates
+from shapely import (
+    GeometryType, STRtree, box as shapely_box, from_ragged_array,
+    get_num_coordinates, to_ragged_array,
+)
 from shapely.affinity import scale as shapely_scale
 from shapely.affinity import translate as shapely_translate
 from shapely.errors import GEOSException, ShapelyError
-from shapely.geometry import MultiPolygon, Polygon, shape as shapely_shape
+from shapely.geometry import MultiPolygon, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 from shapely.validation import make_valid
@@ -262,18 +265,18 @@ def resolve_vector_glb_kernel_choice() -> str:
     """Return the requested SVG GLB kernel.
 
     Returns:
-        ``"rasterio_manifold3d"`` for the default V2 path, or
+        ``"native_v2"`` for the default V2 path, or
         ``"trimesh_v1"`` for the explicit V1 fallback path.
 
-    返回当前 SVG GLB kernel 选择：默认 ``rasterio_manifold3d``；显式
+    返回当前 SVG GLB kernel 选择：默认 ``native_v2``；显式
     配置 V1 时返回 ``trimesh_v1``。
     """
 
     raw = (os.environ.get(_VECTOR_GLB_KERNEL_ENV_VAR) or "").strip().lower()
     if raw in {"v1", "trimesh", "trimesh_v1"}:
         return "trimesh_v1"
-    if raw in {"", "v2", "rasterio_manifold3d", "rasterio+manifold3d"}:
-        return "rasterio_manifold3d"
+    if raw in {"", "v2", "native_v2", "rasterio_manifold3d", "rasterio+manifold3d"}:
+        return "native_v2"
     log.warning(
         "Unknown LUMINA_VECTOR_GLB_KERNEL value, falling back to V1",
         extra={
@@ -1661,12 +1664,11 @@ def export_vector_glb_preview_v2_scene_reuse(
 
 
 @lru_cache(maxsize=1)
-def _get_vector_v2_rasterizer_modules():
-    """Return cached rasterio helpers for vector V2 footprint rasterization."""
-    from rasterio.features import rasterize
-    from rasterio.transform import from_origin
+def _get_vector_v2_rasterizer() -> Callable[..., np.ndarray]:
+    """Return cached native rasterize helper for vector V2 footprint rasterization."""
+    from lumina_kernels import rasterize_touched
 
-    return rasterize, from_origin
+    return rasterize_touched
 
 
 def _valid_geometry(geometry: BaseGeometry | None) -> BaseGeometry | None:
@@ -1776,10 +1778,10 @@ def _dominant_preview_code(codes: np.ndarray) -> np.uint64 | None:
 
 
 @lru_cache(maxsize=1)
-def _get_preview_mask_polygonizer():
-    from rasterio.features import shapes
+def _get_preview_mask_polygonizer() -> Callable[..., tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    from lumina_kernels import trace_mask
 
-    return shapes
+    return trace_mask
 
 
 @lru_cache(maxsize=1)
@@ -1827,19 +1829,12 @@ def _polygonize_preview_classification(
     if not np.any(mask):
         return ()
     try:
-        rio_shapes = _get_preview_mask_polygonizer()
-        pixel_geometries = [
-            shapely_shape(mapping)
-            for mapping, value in rio_shapes(
-                np.asarray(mask, dtype=np.uint8),
-                mask=np.asarray(mask, dtype=bool),
-                connectivity=4,
-            )
-            if int(value) == 1
-        ]
-    except (ImportError, RuntimeError, TypeError, ValueError, AttributeError):
+        trace_mask = _get_preview_mask_polygonizer()
+        xy, rings, polygons = trace_mask(np.ascontiguousarray(mask, dtype=bool), flip_y=False)
+        pixel_geometries = from_ragged_array(GeometryType.POLYGON, xy, (rings, polygons))
+    except (ImportError, RuntimeError, TypeError, ValueError, AttributeError, GEOSException):
         return None
-    if not pixel_geometries:
+    if pixel_geometries.size == 0:
         return None
 
     try:
@@ -2513,7 +2508,7 @@ def _mesh_from_extrusion_v2(
     height = max(1, int(np.ceil((maxy - miny) * pixels_per_mm)))
 
     try:
-        rasterize, from_origin = _get_vector_v2_rasterizer_modules()
+        rasterize_touched = _get_vector_v2_rasterizer()
     except TaskCancelled:
         raise
     except MemoryError:
@@ -2521,15 +2516,21 @@ def _mesh_from_extrusion_v2(
     except Exception as exc:  # noqa: BLE001
         raise RuntimeError(f"V2 vector GLB rasterizer unavailable: {exc}") from exc
 
-    transform = from_origin(minx, maxy, 1.0 / pixels_per_mm, 1.0 / pixels_per_mm)
-    mask = rasterize(
-        [(footprint, 1) for footprint in footprints],
-        out_shape=(height, width),
-        transform=transform,
-        fill=0,
-        all_touched=True,
-        dtype=np.uint8,
-    ).astype(bool)
+    # The kernel uses the same flat XY, ring and polygon offsets as Shapely.
+    polygons = [poly for footprint in footprints for poly in _polygon_components(footprint)]
+    if not polygons:
+        raise RuntimeError("V2 vector GLB extrusion has no polygonal footprints")
+    _, xy, (rings, offsets) = to_ragged_array(polygons, include_z=False, include_m=False)
+    mask = rasterize_touched(
+        np.ascontiguousarray(xy, dtype=np.float64),
+        np.ascontiguousarray(rings, dtype=np.int64),
+        np.ascontiguousarray(offsets, dtype=np.int64),
+        height,
+        width,
+        minx,
+        maxy,
+        1.0 / pixels_per_mm,
+    )
     if not np.any(mask):
         raise RuntimeError("V2 vector GLB footprint rasterized to an empty mask")
 

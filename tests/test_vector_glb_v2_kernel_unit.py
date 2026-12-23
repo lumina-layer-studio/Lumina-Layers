@@ -980,17 +980,17 @@ def test_vector_glb_kernel_defaults_to_v2(monkeypatch) -> None:
 
     assert (
         vector_glb_preview.resolve_vector_glb_kernel_choice()
-        == "rasterio_manifold3d"
+        == "native_v2"
     )
 
 
 def test_vector_glb_kernel_accepts_v2_aliases(monkeypatch) -> None:
-    for value in ("v2", "V2", "rasterio_manifold3d", "rasterio+manifold3d"):
+    for value in ("v2", "V2", "native_v2", "rasterio_manifold3d", "rasterio+manifold3d"):
         monkeypatch.setenv("LUMINA_VECTOR_GLB_KERNEL", value)
 
         assert (
             vector_glb_preview.resolve_vector_glb_kernel_choice()
-            == "rasterio_manifold3d"
+            == "native_v2"
         )
 
 
@@ -2168,11 +2168,17 @@ def test_v2_batched_extrusions_skip_revalidating_footprints(monkeypatch) -> None
 def test_v2_vector_rasterizer_imports_are_cached(monkeypatch) -> None:
     import builtins as _builtins
 
-    vector_glb_preview._get_vector_v2_rasterizer_modules.cache_clear()
+    from core.pipeline import s11_glb_preview
+
+    vector_glb_preview._get_vector_v2_rasterizer.cache_clear()
+    vector_glb_preview._get_preview_mask_polygonizer.cache_clear()
+    s11_glb_preview._get_v2_mesh_kernel_modules.cache_clear()
     original_import = _builtins.__import__
-    import_counts = {"rasterio.features": 0, "rasterio.transform": 0}
+    import_counts = {"lumina_kernels": 0, "rasterio": 0}
 
     def counted_import(name, *args, **kwargs):
+        if name.startswith("rasterio."):
+            pytest.fail(f"unexpected import: {name}")
         if name in import_counts:
             import_counts[name] += 1
         return original_import(name, *args, **kwargs)
@@ -2189,7 +2195,8 @@ def test_v2_vector_rasterizer_imports_are_cached(monkeypatch) -> None:
         rgba=(255, 0, 0, 255),
         pixels_per_mm=4.0,
     )
-    counts_after_first = dict(import_counts)
+    tracer = vector_glb_preview._get_preview_mask_polygonizer()
+    assert import_counts == {"lumina_kernels": 3, "rasterio": 0}
     second = vector_glb_preview._mesh_from_extrusion_v2(
         extrusion,
         rgba=(255, 0, 0, 255),
@@ -2198,7 +2205,8 @@ def test_v2_vector_rasterizer_imports_are_cached(monkeypatch) -> None:
 
     assert first is not None
     assert second is not None
-    assert import_counts == counts_after_first
+    assert vector_glb_preview._get_preview_mask_polygonizer() is tracer
+    assert import_counts == {"lumina_kernels": 3, "rasterio": 0}
 
 
 def test_v2_batch_preserves_overlapping_footprints_without_union(

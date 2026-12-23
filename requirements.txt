@@ -27,8 +27,8 @@ uvicorn
 httpx[socks]
 cryptography>=44.0.0,<46.0.0
 # Public kernels: https://github.com/MOVIBALE/lumina-kernels
-# Required kernels source: 98d148a61b340f3076e7680c4931f3a101b09dd7.
-lumina-kernels==0.1.0
+# Required kernels source: 5e468ff9632abb9c3572e7bc9a2600d03dc682d9.
+lumina-kernels==0.1.1
 msgpack
 # Runtime resource-aware task parallelism
 psutil>=5.9.8

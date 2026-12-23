@@ -163,9 +163,9 @@ def verify_install(report_dir: Path) -> dict[str, object]:
         if distribution.read_text("direct_url.json") is not None:
             raise ValueError(f"{name} was installed from a local/direct source instead of the PyPI index")
         versions[name] = distribution.version
-    if versions["lumina-kernels"] != "0.1.0":
-        raise ValueError(f"lumina-kernels: required ==0.1.0, installed {versions['lumina-kernels']}")
-    for leftover in ("numba", "llvmlite"):
+    if versions["lumina-kernels"] != "0.1.1":
+        raise ValueError(f"lumina-kernels: required ==0.1.1, installed {versions['lumina-kernels']}")
+    for leftover in ("numba", "llvmlite", "rasterio"):
         try:
             metadata.distribution(leftover)
         except metadata.PackageNotFoundError:

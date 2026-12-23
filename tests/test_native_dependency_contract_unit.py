@@ -194,11 +194,14 @@ def test_lumina_kernels_is_pinned_once_and_ci_tests_the_same_release() -> None:
     workflow = (ROOT / ".github" / "workflows" / "native-lumina-kernels.yml").read_text(encoding="utf-8")
     requirements = (ROOT / "requirements.txt").read_text(encoding="utf-8")
 
-    assert version == "0.1.0"
+    assert version == "0.1.1"
     assert _requirement("lumina-kernels").marker is None
-    assert revision == "98d148a61b340f3076e7680c4931f3a101b09dd7"
+    assert revision == "5e468ff9632abb9c3572e7bc9a2600d03dc682d9"
     assert "https://github.com/MOVIBALE/lumina-kernels" in requirements
-    assert "lumina-kernels==0.1.0" in requirements
+    assert f"Required kernels source: {revision}" in requirements
+    assert f'metadata.version("lumina-kernels") == "{version}"' in workflow
+    for path in ("requirements.txt", "requirements-dev.txt", "core/requirements-glb-v2.txt", "pyproject.toml"):
+        assert "rasterio" not in (ROOT / path).read_text(encoding="utf-8").lower()
     assert "numba" not in requirements
     assert f'lumina_kernels.ENGINE == "native"' in workflow
     assert "importlib.util.find_spec(\"numba\") is None" in workflow
@@ -212,5 +215,6 @@ def test_installed_lumina_kernels_is_the_pinned_native_release() -> None:
 
     assert lumina_kernels.ENGINE == "native"
     assert metadata.version("lumina-kernels") == _pinned_version("lumina-kernels")
+    assert importlib.util.find_spec("rasterio") is None
     assert importlib.util.find_spec("numba") is None
     assert importlib.util.find_spec("llvmlite") is None

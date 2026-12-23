@@ -102,6 +102,7 @@ class VectorQuickPreviewSourceV1:
     scale_factor: float
     bbox: tuple[float, float, float, float]
     svg_coordinate_domain: object | None = None
+    prepared_raw_footprint: BaseGeometry | None = None
 
 
 def _quick_preview_fallback(
@@ -213,6 +214,21 @@ def load_vector_quick_preview_source(
     ):
         return _quick_preview_fallback(on_fallback, "invalid_bounds")
 
+    svg_domain = entry.get("svg_coordinate_domain")
+    prepared_raw_footprint = None
+    body_cache = entry.get("structure_body_cache")
+    if isinstance(body_cache, dict):
+        su = (
+            float(getattr(svg_domain, "source_units_per_unit", 1.0))
+            if svg_domain is not None
+            else 1.0
+        )
+        candidate_prepared = body_cache.get(("prepared", "raw", su))
+        if candidate_prepared is not None:
+            validated_prepared = _validate_quick_preview_geometry(candidate_prepared)
+            if validated_prepared is not None:
+                prepared_raw_footprint = validated_prepared[0]
+
     return VectorQuickPreviewSourceV1(
         provenance=expected_provenance,
         clipped_shapes=tuple(clipped_shapes),
@@ -220,7 +236,8 @@ def load_vector_quick_preview_source(
         image_vectorizer_bounds=image_bounds,
         scale_factor=scale_factor,
         bbox=(bbox[0], bbox[1], bbox[2], bbox[3]),
-        svg_coordinate_domain=entry.get("svg_coordinate_domain"),
+        svg_coordinate_domain=svg_domain,
+        prepared_raw_footprint=prepared_raw_footprint,
     )
 
 
@@ -2217,12 +2234,18 @@ def build_vector_quick_preview_parts(
             )
         )
 
-    backing = _visible_backing_footprint(
-        source.silhouette,
-        source.scale_factor,
-        (source.svg_coordinate_domain.source_units_per_unit
-         if source.svg_coordinate_domain is not None else 1.0),
-    )
+    if source.prepared_raw_footprint is not None:
+        backing = _scaled_geometry_mm(
+            source.prepared_raw_footprint,
+            source.scale_factor,
+        )
+    else:
+        backing = _visible_backing_footprint(
+            source.silhouette,
+            source.scale_factor,
+            (source.svg_coordinate_domain.source_units_per_unit
+             if source.svg_coordinate_domain is not None else 1.0),
+        )
     backing = _screen_geometry_to_preview_world_y(backing, canvas_height_mm)
     if backing is not None:
         try:

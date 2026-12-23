@@ -7,12 +7,24 @@ on:
     branches: [dev-refactor, main]
     paths:
       - "native/lumina-svg-core/**"
-      - "core/**"
-      - "api/**"
+      - "core/vector*"
+      - "core/svg*"
+      - "core/native_svg*"
+      - "core/model_surface/**"
+      - "core/pipeline/vector*"
+      - "core/pipeline/_input_validation_common.py"
+      - "core/outline*"
+      - "core/layered_coordinate_domain.py"
+      - "core/keychain_attachment.py"
       - "utils/bambu_3mf_writer.py"
       - "tests/fixtures/native_svg/**"
       - "tests/test_native_svg_*.py"
       - "tests/test_svg_rasterizer_crisp_edges_unit.py"
+      - "tests/test_vector_native_svg_selection_unit.py"
+      - "tests/test_svg_hole_compensation_unit.py"
+      - "tests/test_svg_compensation_analysis_unit.py"
+      - "tests/test_svg_compensation_transport_unit.py"
+      - "tests/test_svg_compensation_packaging_unit.py"
       - "scripts/benchmark_native_svg_analysis.py"
       - "scripts/build_native_svg_supported_fixture.py"
       - "scripts/verify_native_svg_slicer_outputs.py"
@@ -25,6 +37,8 @@ on:
       - ".github/actions/prepare-3mf-native-wheels/**"
       - "api_server.py"
       - ".github/workflows/native-svg-core.yml"
+  schedule:
+    - cron: "37 3 * * *"
   workflow_dispatch:
 
 # PR runs share one group per workflow and cancel older runs; non-PR runs use a
@@ -39,6 +53,7 @@ permissions:
 jobs:
   wheels:
     name: ${{ matrix.id }}
+    if: matrix.runner != 'macos-15' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false

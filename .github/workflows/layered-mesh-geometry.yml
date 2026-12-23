@@ -5,6 +5,29 @@ on:
     branches: [main]
   pull_request:
     branches: [dev-refactor, main]
+    paths:
+      - "core/**"
+      - "utils/**"
+      - "api/**"
+      - "api_server.py"
+      - "frontend/package.json"
+      - "frontend/pnpm-lock.yaml"
+      - "requirements*.txt"
+      - "pyproject.toml"
+      - "scripts/verify_source_install.py"
+      - "scripts/build_3mf_native_wheels.py"
+      - ".github/actions/prepare-3mf-native-wheels/**"
+      - ".github/workflows/layered-mesh-geometry.yml"
+      - "electron/backend-endpoint.cjs"
+      - "electron/generated-file-save.cjs"
+      - "electron/__tests__/backend-endpoint.test.cjs"
+      - "electron/__tests__/generated-file-save.test.cjs"
+      - "!core/workshop/**"
+      - "!core/library/**"
+      - "!api/routers/workshop.py"
+      - "!api/routers/library.py"
+  schedule:
+    - cron: "17 3 * * *"
   workflow_dispatch:
 
 # PR runs share one group per workflow and cancel older runs; non-PR runs use a
@@ -16,10 +39,11 @@ concurrency:
 jobs:
   source-install:
     name: PyPI source install (${{ matrix.runner }})
+    if: matrix.runner != 'macos-15' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, windows-2022, macos-15]
+        runner: [ubuntu-24.04, windows-2022, macos-15-intel, macos-15]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     env:

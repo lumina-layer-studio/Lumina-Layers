@@ -1575,6 +1575,34 @@ def test_r10_p1_1_same_shell_near_clearance_thin_cantilever_and_controls(tmp_pat
         artwork_path.unlink(missing_ok=True)
 
 
+@pytest.mark.parametrize(
+    ("rim_offset", "groove_depth", "expected"),
+    [
+        (0.00055, 0.0, 1.5),
+        (0.0004, 0.5, 1.0),
+        (0.0004, 0.8, 0.7),
+        (0.0008, 0.0, 0.0),  # A real taper, despite a normal component below 0.001.
+        (0.012, 0.0, 0.0),
+    ],
+)
+def test_stl_curved_rim_preserves_local_back_wall_depth(
+    tmp_path, rim_offset, groove_depth, expected,
+):
+    from core.model_surface.assembly import _available_surface_depth_mm
+
+    # A float32 STL with a slightly misaligned circular rim and a narrow back groove.
+    profile = [(0, 0)]
+    if groove_depth:
+        profile.extend([(6, 0), (6, groove_depth), (6.2, groove_depth), (6.2, 0)])
+    profile.extend([(10 - rim_offset, 0), (10, 1.5), (0, 1.5)])
+    path = tmp_path / "rim.stl"
+    trimesh.creation.revolve(profile, sections=64).export(path)
+    mesh = load_model_surface_mesh(path).mesh
+    top = tuple(np.flatnonzero(mesh.face_normals[:, 2] > 0.99).tolist())
+    footprint = build_surface_footprint(mesh, top)
+    assert _available_surface_depth_mm(mesh, footprint) == pytest.approx(expected, abs=1e-5)
+
+
 def test_r10_p1_2_sloped_hole_wall_shared_vertices_and_controls(tmp_path):
     """R10 P1-2: Downward-flaring rectangular through-hole walls sharing vertices with the
     selected surface are checked analytically without any -0.01 slope cutoff.

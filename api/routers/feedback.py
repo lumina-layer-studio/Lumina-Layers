@@ -30,7 +30,7 @@ from api.feedback_assembler import (
 )
 from api.feedback_hosted import SubmissionStatus, feedback_server_url
 from api.feedback_ticket import generate_ticket_id, ticket_dir_for, ticket_dir_from_id
-from api.feedback_sources import collect_backend_diagnostics, collect_source_uploads
+from api.feedback_sources import collect_source_uploads
 from api.feedback_files import FeedbackMultipartParser
 from api.feedback_time import format_received_cst, now_beijing
 from api.local_origin_guard import require_local_app_origin
@@ -742,13 +742,10 @@ async def submit_bug_report(
 
     接收用户手动触发的 Bug 报告。
 
-    Before returning, capture complete sources, session data, and backend
-    diagnostics. File copying runs in worker threads. Material packaging,
-    index/summary rendering, and official-server upload run via BackgroundTasks.
-    Collection time depends on the complete data size.
+    Save source uploads before returning. BackgroundTasks collects diagnostics,
+    packages materials, renders the index and summary, and uploads the ticket.
 
-    返回前完整保存源文件、会话数据和后端诊断，文件复制在线程中执行。
-    耗材打包、索引摘要渲染和官方服务器上传由后台任务调度，采集耗时取决于数据大小。
+    返回前保存上传的源文件。后台任务采集诊断、打包耗材、渲染索引和摘要并上传工单。
 
     Args:
         http_request: Raw Starlette request (used for rate-limit client key).
@@ -971,18 +968,6 @@ async def submit_bug_report(
     payload["attachments"]["source_files"] = await collect_source_uploads(
         ticket_dir, list(getattr(http_request.state, "feedback_source_uploads", [])),
     )
-    try:
-        payload["attachments"].update(await asyncio.to_thread(collect_backend_diagnostics,
-            ticket_dir, context_dump, get_file_registry(), get_session_store(),
-        ))
-    except Exception as exc:
-        payload["attachments"]["backend_diagnostics"] = {
-            "status": "failed", "error_type": type(exc).__name__, "error_message": str(exc),
-        }
-        log.warning("Backend diagnostic collection failed.", extra={
-            "event": "feedback_attachment_collection_failed", "attachment_kind": "backend_diagnostics",
-            "ticket_id": ticket_id, "error_type": type(exc).__name__, "error_message": str(exc),
-        })
 
     # Persist the updated manifest before returning so the background task
     # starts from a complete view of sync-phase results.
@@ -1001,7 +986,7 @@ async def submit_bug_report(
             },
         )
 
-    # Schedule async finalize (materials zip + index/summary + server upload)
+    # Schedule async finalize (diagnostics + materials zip + index/summary + server upload)
     background_tasks.add_task(
         finalize_ticket_async, ticket_dir, file_registry, session_store
     )

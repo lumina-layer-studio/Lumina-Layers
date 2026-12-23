@@ -6,6 +6,7 @@ const { EventEmitter } = require("node:events");
 
 const {
   createNativeSerialBridge,
+  evaluateInstalledSerialPluginOwner,
   createHostSerialOwnerAuthorizer,
   createNativeSerialPortPicker,
   normalizeEndpointKey,
@@ -1304,4 +1305,123 @@ test("R8 P1: concurrent handoff A failure after B takes over never closes or rel
   });
 
   await bridge.dispose();
+});
+
+test("evaluateInstalledSerialPluginOwner authorizes active installed serial plugins from post-#450 /v3/catalog payloads", async () => {
+  // Exact /api/workshop/v1/v3/catalog snapshot shape after PR #450:
+  // no intact / package_sha256 / manifest_sha256 / effective_revocations fields,
+  // and works offline (verified: false, index: null) and for local/registry/github sources.
+  const offlineCatalog = {
+    verified: false,
+    last_verified_at: null,
+    host_native_api: "1.0.0",
+    host_lumina_version: "2.0.1",
+    index: null,
+    installed: {
+      "kolvum.box-s1": {
+        module_id: "kolvum.box-s1",
+        version: "0.1.0",
+        source: "registry",
+        enabled: true,
+        hardware_models: ["kolvum.box-s1"],
+        required_capabilities: ["serial", "materials", "ui"],
+        entry: "index.js",
+        last_verified_at: null,
+      },
+      "community.local-box": {
+        module_id: "community.local-box",
+        version: "0.2.0",
+        source: "local",
+        enabled: true,
+        hardware_models: ["community.local-box"],
+        required_capabilities: ["serial", "ui"],
+        entry: "index.js",
+        last_verified_at: null,
+      },
+      "community.ui-only": {
+        module_id: "community.ui-only",
+        version: "1.0.0",
+        source: "registry",
+        enabled: true,
+        hardware_models: [],
+        required_capabilities: ["ui"],
+        entry: "index.js",
+        last_verified_at: null,
+      },
+      "community.disabled-box": {
+        module_id: "community.disabled-box",
+        version: "0.1.0",
+        source: "registry",
+        enabled: false,
+        hardware_models: ["community.disabled-box"],
+        required_capabilities: ["serial", "ui"],
+        entry: "index.js",
+        last_verified_at: null,
+      },
+    },
+  };
+
+  assert.deepEqual(
+    evaluateInstalledSerialPluginOwner(offlineCatalog, {
+      moduleId: "kolvum.box-s1",
+      version: "0.1.0",
+    }),
+    { ok: true, grantedCapabilities: ["serial", "materials", "ui"] },
+  );
+
+  assert.deepEqual(
+    evaluateInstalledSerialPluginOwner(offlineCatalog, {
+      moduleId: "community.local-box",
+      version: "0.2.0",
+    }),
+    { ok: true, grantedCapabilities: ["serial", "ui"] },
+  );
+
+  assert.deepEqual(
+    evaluateInstalledSerialPluginOwner(offlineCatalog, {
+      moduleId: "community.ui-only",
+      version: "1.0.0",
+    }),
+    { ok: false, error: "serial_capability_not_declared" },
+  );
+  assert.deepEqual(
+    evaluateInstalledSerialPluginOwner(offlineCatalog, {
+      moduleId: "community.disabled-box",
+      version: "0.1.0",
+    }),
+    { ok: false, error: "serial_owner_not_active" },
+  );
+  assert.deepEqual(
+    evaluateInstalledSerialPluginOwner(offlineCatalog, {
+      moduleId: "kolvum.box-s1",
+      version: "0.9.9",
+    }),
+    { ok: false, error: "serial_owner_not_active" },
+  );
+  assert.deepEqual(
+    evaluateInstalledSerialPluginOwner(null, {
+      moduleId: "kolvum.box-s1",
+      version: "0.1.0",
+    }),
+    { ok: false, error: "catalog_unavailable" },
+  );
+
+  const authorizer = createHostSerialOwnerAuthorizer({
+    probeOwnerId: "host.hardware-probe",
+    issueHostOwnerId: true,
+    verifyPluginOwner: async ({ moduleId, version }) =>
+      evaluateInstalledSerialPluginOwner(offlineCatalog, { moduleId, version }),
+  });
+  const reg = await authorizer.registerOwner({
+    moduleId: "kolvum.box-s1",
+    version: "0.1.0",
+    webContentsId: 42,
+  });
+  assert.equal(reg.ok, true);
+  assert.ok(reg.ownerInstanceId.startsWith("host-serial:kolvum.box-s1@0.1.0:"));
+  const auth = await authorizer.authorizeOwner({
+    ownerInstanceId: reg.ownerInstanceId,
+    webContentsId: 42,
+  });
+  assert.equal(auth.ok, true);
 });

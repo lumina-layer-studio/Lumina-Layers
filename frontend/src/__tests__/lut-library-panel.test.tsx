@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import "./communityTestMocks";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
+import * as communityApi from "../api/community";
 import LutLibraryPanel from "../components/LutLibraryPanel";
 import { fetchLutDetailsCatalog, uploadLocalLut } from "../api/lut";
 
@@ -206,5 +208,59 @@ describe("LutLibraryPanel", () => {
     await waitFor(() => {
       expect(fetchLutDetailsCatalog).toHaveBeenCalledTimes(2);
     });
+  });
+
+  it("shows community activity actions on cloud-linked local LUT cards and omits them on unlinked local LUTs", async () => {
+    const ref = { resource_id: "lut_cloud_1", revision_id: "rev_lut_1", content_hash: "sha256:def" };
+    vi.mocked(communityApi.fetchLocalResourceReferences).mockResolvedValue({ "Cloud CMYW LUT": ref });
+    vi.mocked(communityApi.fetchResourceStats).mockResolvedValue({
+      subject: null,
+      items: [{
+        resource_id: "lut_cloud_1",
+        liked: false,
+        saved: false,
+        downloaded: false,
+        likes: 15,
+        saves: 7,
+        downloads: 64,
+        revisions: [{ revision_id: "rev_lut_1", content_hash: "sha256:def" }],
+      }],
+    });
+    const base = {
+      manufacturer: "Aliz",
+      material_type: "PETG",
+      color_mode: "4-Color (CMYW)",
+      source_kind: "legacy_lookup",
+      manufacturer_source: "folder",
+      material_source: "folder",
+      search_tokens: [],
+    };
+    vi.mocked(fetchLutDetailsCatalog).mockResolvedValue({
+      groups: [{
+        manufacturer: "Aliz",
+        items: [
+          { ...base, path: "Aliz/cloud_cmyw.json", name: "Cloud CMYW LUT", display: { contributor_name: "Cat-By-Cat" } },
+          { ...base, path: "Aliz/local_custom.json", name: "Local Custom LUT" },
+        ],
+      }],
+    });
+
+    render(<LutLibraryPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: /全部展开|Expand all/i }));
+
+    const cards = await screen.findAllByTestId("lut-library-card");
+    const linkedArticle = cards.find((card) => card.textContent?.includes("Cloud CMYW LUT"))!.closest("article")!;
+    const localArticle = cards.find((card) => card.textContent?.includes("Local Custom LUT"))!.closest("article")!;
+
+    const likeButton = await within(linkedArticle).findByRole("button", { name: /点赞|Like/i });
+    await waitFor(() => expect(likeButton).toHaveTextContent("15"));
+    expect(within(linkedArticle).getByRole("button", { name: /收藏|Save/i })).toHaveTextContent("7");
+    expect(linkedArticle.textContent).toContain("64");
+    expect(linkedArticle.querySelector("button button")).toBeNull();
+
+    fireEvent.click(likeButton);
+    expect(screen.queryByTestId("lut-library-details")).not.toBeInTheDocument();
+
+    expect(within(localArticle).queryByRole("button", { name: /点赞|Like/i })).not.toBeInTheDocument();
   });
 });

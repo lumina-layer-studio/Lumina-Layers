@@ -52,7 +52,6 @@ export interface InstalledWorkshopVersion {
   backend?: WorkshopBackendSummary | null;
   project_snapshot_protocol?: number | null;
   project_snapshot_schemas?: string[];
-  integrity_verified?: boolean;
 }
 
 export type WorkshopInstallSource =
@@ -76,7 +75,6 @@ export interface InstalledWorkshopModule {
   runtime_url: string | null;
   icon_url: string | null;
   asset_base_url: string | null;
-  integrity_verified?: boolean;
   version_details: InstalledWorkshopVersion[];
 }
 
@@ -87,13 +85,8 @@ export interface WorkshopModules {
 export interface WorkshopCatalogVersion {
   version: string;
   workshop_api_min?: string;
-  state: "active" | "deprecated" | "blocked";
+  state: string;
   permissions: WorkshopPermission[];
-  revocation: {
-    reason_code: string;
-    severity: "low" | "medium" | "high" | "critical";
-    message: WorkshopLocalizedText;
-  } | null;
 }
 
 export interface WorkshopCatalogModule {

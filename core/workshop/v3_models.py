@@ -18,7 +18,6 @@ from .models import (
     MODULE_ID_PATTERN,
     LocalizedText,
     LuminaVersionRange,
-    RegistryRevocation,
     compare_semver,
     validate_semver,
 )
@@ -27,10 +26,6 @@ from .serial_hello import DEVICE_MODEL_PATTERN
 WORKSHOP_V3_MANIFEST_VERSION = 3
 WORKSHOP_V3_SCHEMA_VERSION = 3
 HOST_NATIVE_API_VERSION = "1.0.0"
-REQUIRED_V3_REVIEW_SCOPE = "native-frontend"
-REQUIRED_HARDWARE_MATCH_REVIEW_SCOPES: frozenset[str] = frozenset(
-    {"native-frontend", "hardware-match"}
-)
 
 MAX_HARDWARE_MATCH_MODELS = 16
 SUPPORTED_V3_CAPABILITIES: frozenset[str] = frozenset(
@@ -188,9 +183,7 @@ class RegistryV3Version(ExtensibleV3Model):
     )
     platforms: tuple[str, ...] = Field(default=("darwin", "win32", "linux", "web"), max_length=8)
     hardware_match: HardwareMatchDeclaration | None = Field(default=None, alias="hardwareMatch")
-    review_scope: tuple[str, ...] = Field(default=(), alias="reviewScope", max_length=8)
-    state: Literal["active", "deprecated", "blocked"]
-    revocation: RegistryRevocation | None = None
+    state: str = "active"
 
     @field_validator("version")
     @classmethod
@@ -216,10 +209,6 @@ class RegistryV3Version(ExtensibleV3Model):
     def consistent_state(self) -> "RegistryV3Version":
         if self.release_tag != f"v{self.version}":
             raise ValueError("releaseTag must equal v<version>")
-        if self.state == "blocked" and self.revocation is None:
-            raise ValueError("blocked version requires revocation")
-        if self.state != "blocked" and self.revocation is not None:
-            raise ValueError("only blocked versions may carry revocation")
         return self
 
 
@@ -240,26 +229,11 @@ class RegistryV3Module(ExtensibleV3Model):
         return value
 
 
-class RegistryV3RevocationEntry(ExtensibleV3Model):
-    module_id: str = Field(alias="moduleId", min_length=3, max_length=128)
-    version: str
-    reason_code: str = Field(alias="reasonCode", min_length=2, max_length=80)
-    severity: Literal["low", "medium", "high", "critical"]
-    revoked_at_sequence: int = Field(alias="revokedAtSequence", ge=1)
-    restored_at_sequence: int | None = Field(default=None, alias="restoredAtSequence", ge=1)
-
-    @field_validator("version")
-    @classmethod
-    def valid_version(cls, value: str) -> str:
-        return validate_semver(value)
-
-
 class RegistryV3Index(ExtensibleV3Model):
     schema_version: Literal[3] = Field(alias="schemaVersion")
-    sequence: int = Field(ge=1)
+    sequence: int = Field(default=1, ge=1)
     generated_at: datetime = Field(alias="generatedAt")
     modules: tuple[RegistryV3Module, ...] = Field(default=(), max_length=5000)
-    revocations: tuple[RegistryV3RevocationEntry, ...] = Field(default=(), max_length=20000)
 
 
 def check_v3_capabilities_supported(required_capabilities: tuple[str, ...]) -> list[str]:

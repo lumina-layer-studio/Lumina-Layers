@@ -113,18 +113,11 @@ class WorkshopPermissionResponse(WorkshopHttpModel):
         return payload
 
 
-class WorkshopRevocationResponse(WorkshopHttpModel):
-    reason_code: str
-    severity: Literal["low", "medium", "high", "critical"]
-    message: LocalizedTextResponse
-
-
 class WorkshopCatalogVersionResponse(WorkshopHttpModel):
     version: str
     workshop_api_min: str
-    state: Literal["active", "deprecated", "blocked"]
+    state: str
     permissions: tuple[WorkshopPermissionResponse, ...]
-    revocation: WorkshopRevocationResponse | None
 
 
 class WorkshopCatalogModuleResponse(WorkshopHttpModel):
@@ -182,7 +175,6 @@ class InstalledWorkshopVersionResponse(WorkshopHttpModel):
     backend: WorkshopBackendSummaryResponse | None = None
     project_snapshot_protocol: int | None = None
     project_snapshot_schemas: tuple[str, ...] = ()
-    integrity_verified: bool = True
 
 
 class InstalledWorkshopModuleResponse(WorkshopHttpModel):
@@ -200,7 +192,6 @@ class InstalledWorkshopModuleResponse(WorkshopHttpModel):
     runtime_url: str | None
     icon_url: str | None
     asset_base_url: str | None
-    integrity_verified: bool = True
     version_details: tuple[InstalledWorkshopVersionResponse, ...]
 
 

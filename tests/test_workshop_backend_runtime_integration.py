@@ -23,7 +23,6 @@ import pytest
 from core.workshop.backend import runtime as runtime_module
 from core.workshop.backend import store as store_module
 from core.workshop.backend.locks import WheelSourcePolicy
-from core.workshop.backend.review import ReviewContext
 from core.workshop.backend.runtime import RuntimeSettings, TaskInputFile, WorkshopBackendRuntime
 from core.workshop.backend.tooling import locate_uv_executable
 from core.workshop.errors import WorkshopBackendError, WorkshopInstallError
@@ -96,13 +95,12 @@ def model_spec(url: str, file_name: str, data: bytes = MODEL_BYTES) -> dict[str,
 
 class Harness:
     def __init__(self, tmp_path: Path, *, fetcher: FakeModelFetcher | None = None,
-                 review: ReviewContext | None = None, idle: float = 60.0) -> None:
+                 idle: float = 60.0) -> None:
         self.tmp_path = tmp_path
         self.data_dir = tmp_path / "workshop"
         self.packages = tmp_path / "packages"
         self.wheels = build_fixture_wheelhouse(tmp_path / "wheelhouse")
         self.fetcher = fetcher or FakeModelFetcher({})
-        self.review = review or ReviewContext(registry=None, attestations=None)
         self.runtime = self._make_runtime(idle)
 
     def _make_runtime(self, idle: float) -> WorkshopBackendRuntime:
@@ -121,7 +119,6 @@ class Harness:
             installer_factory=installer,
             uv_executable=UV,
             model_fetcher=self.fetcher,
-            review_context=lambda: self.review,
             wheel_sources=WheelSourcePolicy(wheelhouse=self.tmp_path / "wheelhouse", offline=True),
             external_python=Path(sys._base_executable),
             settings=RuntimeSettings(
@@ -960,167 +957,6 @@ def test_unreviewed_backend_requires_confirmation_before_any_preparation(harness
     assert harness.runtime.environments.list() == ()
 
 
-def _registry_for(module_id: str, packages: dict[str, Path], *, blocked: set[str] = frozenset()):  # noqa: ANN202
-    from core.workshop.models import RegistryIndex
-
-    repository = "https://github.com/acme/backend-module"
-    versions = []
-    for version, package in packages.items():
-        is_blocked = version in blocked
-        versions.append(
-            {
-                "version": version,
-                "releaseTag": f"v{version}",
-                "assetName": f"{module_id}-{version}.lumina-workshop",
-                "downloadUrl": f"{repository}/releases/download/v{version}/{module_id}-{version}.lumina-workshop",
-                "assetBytes": package.stat().st_size,
-                "sha256": hashlib.sha256(package.read_bytes()).hexdigest(),
-                "manifestSha256": "e" * 64,
-                "workshopApi": {"min": "1.1.0", "maxExclusive": "2.0.0"},
-                "luminaVersion": {"min": "2.0.0"},
-                "permissions": [],
-                "state": "blocked" if is_blocked else "active",
-                "revocation": (
-                    {"reasonCode": "abuse", "severity": "high", "message": {"zh-CN": "阻止", "en-US": "Blocked"}}
-                    if is_blocked
-                    else None
-                ),
-            }
-        )
-    return RegistryIndex.model_validate(
-        {
-            "schemaVersion": 1,
-            "generatedAt": "2026-11-04T00:00:00Z",
-            "modules": [
-                {
-                    "moduleId": module_id,
-                    "repository": repository,
-                    "official": False,
-                    "publisher": "Lumina Layer Studio",
-                    "name": {"zh-CN": "后端测试模块", "en-US": "Backend fixture"},
-                    "description": {"zh-CN": "用于验证通用后端运行时", "en-US": "Verifies the generic backend runtime"},
-                    "versions": versions,
-                }
-            ],
-        }
-    )
-
-
-def test_reviewed_update_reuses_consent_unless_capabilities_expand(harness: Harness) -> None:
-    module_id = "fixture.reviewed"
-    lock = lock_text([harness.wheels["shared"]])
-    network = [{"name": "network", "reason": "Downloads public sample data."}]
-    plans = {
-        "1.0.0": backend_manifest(module_id, "1.0.0", capabilities=network),
-        "1.1.0": backend_manifest(module_id, "1.1.0", capabilities=network),
-        "1.2.0": backend_manifest(
-            module_id,
-            "1.2.0",
-            capabilities=[*network, {"name": "external-files", "reason": "Reads a folder you choose."}],
-        ),
-    }
-    packages = {
-        version: write_backend_package(
-            harness.packages / f"reviewed-{version}", module_id=module_id, version=version, lock=lock, manifest=manifest
-        )
-        for version, manifest in plans.items()
-    }
-    shas = {version: hashlib.sha256(path.read_bytes()).hexdigest() for version, path in packages.items()}
-    harness.review = ReviewContext(
-        registry=_registry_for(module_id, packages),
-        attestations=frozenset((module_id, version, sha) for version, sha in shas.items()),
-    )
-
-    def install(version: str) -> None:
-        harness.installer().install_candidate(
-            packages[version],
-            source="registry",
-            source_repository="https://github.com/acme/backend-module",
-            official=False,
-        )
-
-    install("1.0.0")
-    first = harness.runtime.describe(module_id, "1.0.0")
-    assert first["review_level"] == "reviewed"
-    assert first["requires_unreviewed_confirmation"] is False
-    harness.runtime.authorize(module_id, "1.0.0", acknowledge_unreviewed=False)
-    harness.prepare(module_id, "1.0.0")
-
-    install("1.1.0")
-    assert harness.runtime.describe(module_id, "1.1.0")["authorization"] == "inherited"
-    task = harness.runtime.start_preparation(module_id, "1.1.0")  # no new consent needed
-    assert wait_terminal(harness.runtime, module_id, task.task_id, timeout=120).status == "succeeded"
-    harness.installer().activate(module_id, "1.1.0")
-
-    install("1.2.0")
-    assert harness.runtime.describe(module_id, "1.2.0")["authorization"] == "required"
-
-    # Review withdrawn for the active version: run again only after confirming risk.
-    harness.review = ReviewContext(
-        registry=harness.review.registry,
-        attestations=frozenset({(module_id, "1.0.0", shas["1.0.0"])}),
-    )
-    withdrawn = harness.runtime.describe(module_id, "1.1.0")
-    assert withdrawn["review_level"] == "unreviewed"
-    assert withdrawn["requires_unreviewed_confirmation"] is True
-    with pytest.raises(WorkshopBackendError) as error:
-        harness.runtime.submit(module_id, "1.1.0", operation="echo", params={}, inputs=[], idempotency_key=None)
-    assert error.value.code == "backend-authorization-required"
-    harness.runtime.authorize(module_id, "1.1.0", acknowledge_unreviewed=True)
-    assert harness.run(module_id, "1.1.0", "echo").status == "succeeded"
-
-    # A Registry block refuses the next start; finished data stays.
-    harness.review = ReviewContext(registry=_registry_for(module_id, packages, blocked={"1.1.0"}), attestations=None)
-    with pytest.raises(WorkshopBackendError) as error:
-        harness.runtime.submit(module_id, "1.1.0", operation="echo", params={}, inputs=[], idempotency_key=None)
-    assert error.value.code == "module-version-blocked"
-
-
-def test_queued_task_rechecks_review_and_registry_before_it_runs(harness: Harness) -> None:
-    module_id = "fixture.revoked"
-    package = write_backend_package(
-        harness.packages / "revoked",
-        module_id=module_id,
-        version="1.0.0",
-        lock=lock_text([harness.wheels["shared"]]),
-        manifest=backend_manifest(module_id, "1.0.0"),
-    )
-    sha = hashlib.sha256(package.read_bytes()).hexdigest()
-    registry = _registry_for(module_id, {"1.0.0": package})
-    harness.review = ReviewContext(registry=registry, attestations=frozenset({(module_id, "1.0.0", sha)}))
-    harness.installer().install_candidate(
-        package, source="registry", source_repository="https://github.com/acme/backend-module", official=False
-    )
-    harness.prepare(module_id, "1.0.0")
-
-    def queue_behind_running_task():  # noqa: ANN202
-        running = harness.runtime.submit(
-            module_id, "1.0.0", operation="slow", params={"steps": 400, "delay": 0.05}, inputs=[], idempotency_key=None
-        )
-        wait_until(lambda: harness.runtime.get_task(module_id, running.task_id).status == "running")
-        queued = harness.runtime.submit(module_id, "1.0.0", operation="echo", params={}, inputs=[], idempotency_key=None)
-        return running, queued
-
-    # Review withdrawn while the task waits: it needs a new confirmation first.
-    running, queued = queue_behind_running_task()
-    harness.review = ReviewContext(registry=registry, attestations=frozenset())
-    harness.runtime.cancel_task(module_id, running.task_id)
-    refused = wait_terminal(harness.runtime, module_id, queued.task_id)
-    assert refused.status == "failed" and refused.error is not None
-    assert refused.error.code == "backend-authorization-required"
-    assert refused.started_at is None and refused.outputs == ()
-
-    # Registry block while the task waits: it never runs.
-    harness.runtime.authorize(module_id, "1.0.0", acknowledge_unreviewed=True)
-    running, queued = queue_behind_running_task()
-    harness.review = ReviewContext(registry=_registry_for(module_id, {"1.0.0": package}, blocked={"1.0.0"}), attestations=None)
-    harness.runtime.cancel_task(module_id, running.task_id)
-    refused = wait_terminal(harness.runtime, module_id, queued.task_id)
-    assert refused.status == "failed" and refused.error is not None
-    assert refused.error.code == "module-version-blocked"
-    assert refused.started_at is None and refused.outputs == ()
-
-
 def test_version_needed_by_running_task_survives_pruning(harness: Harness) -> None:
     lock = lock_text([harness.wheels["shared"]])
     harness.install("fixture.alpha", "1.0.0", lock)
@@ -1206,7 +1042,6 @@ def test_startup_marks_interrupted_tasks_and_kills_leftover_backend(tmp_path: Pa
     second.packages = first.packages
     second.wheels = first.wheels
     second.fetcher = first.fetcher
-    second.review = first.review
     second.runtime = second._make_runtime(60.0)
     second.runtime.startup()
     record = second.runtime.get_task("fixture.alpha", task.task_id)

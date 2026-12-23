@@ -42,11 +42,6 @@ class EmptyRegistry:
         )
 
 
-class NoReviews:
-    def refresh(self) -> None:
-        return None
-
-
 @pytest.fixture
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):  # noqa: ANN201
     wheels = build_fixture_wheelhouse(tmp_path / "wheelhouse")
@@ -55,7 +50,6 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):  # noqa: ANN201
     monkeypatch.setenv("LUMINA_WORKSHOP_WHEELHOUSE", str(tmp_path / "wheelhouse"))
     monkeypatch.setenv("LUMINA_WORKSHOP_OFFLINE", "1")
     monkeypatch.setattr(workshop_router, "get_workshop_registry_client", lambda: EmptyRegistry())
-    monkeypatch.setattr(runtime_service, "get_review_attestation_client", lambda _data_dir: NoReviews())
     manifest = backend_manifest(
         MODULE,
         "1.0.0",

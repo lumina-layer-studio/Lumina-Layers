@@ -580,18 +580,17 @@ def compare_semver(left: str, right: str) -> int:
     return (left_key > right_key) - (left_key < right_key)
 
 
-class RegistryRevocation(StrictFrozenModel):
-    reason_code: str = Field(
-        alias="reasonCode",
-        pattern=r"^[a-z0-9]+(?:[._-][a-z0-9]+)*$",
-        min_length=2,
-        max_length=80,
+class _RegistryModel(BaseModel):
+    """Registry JSON models ignore legacy/unknown fields for online compatibility."""
+
+    model_config = ConfigDict(
+        extra="ignore",
+        frozen=True,
+        populate_by_name=False,
     )
-    severity: Literal["low", "medium", "high", "critical"]
-    message: LocalizedText
 
 
-class RegistryVersion(StrictFrozenModel):
+class RegistryVersion(_RegistryModel):
     version: str
     release_tag: str = Field(alias="releaseTag", min_length=2, max_length=160)
     asset_name: str = Field(alias="assetName", min_length=1, max_length=240)
@@ -609,8 +608,7 @@ class RegistryVersion(StrictFrozenModel):
     workshop_api: WorkshopApiRange = Field(alias="workshopApi")
     lumina_version: LuminaVersionRange = Field(alias="luminaVersion")
     permissions: tuple[WorkshopPermission, ...] = Field(max_length=32)
-    state: Literal["active", "deprecated", "blocked"]
-    revocation: RegistryRevocation | None
+    state: str = "active"
 
     @field_validator("version")
     @classmethod
@@ -633,13 +631,9 @@ class RegistryVersion(StrictFrozenModel):
         return value
 
     @model_validator(mode="after")
-    def identity_and_revocation_are_consistent(self) -> "RegistryVersion":
+    def identity_is_consistent(self) -> "RegistryVersion":
         if self.release_tag != f"v{self.version}":
             raise ValueError("releaseTag must equal v<version>")
-        if self.state == "blocked" and self.revocation is None:
-            raise ValueError("blocked version requires revocation")
-        if self.state != "blocked" and self.revocation is not None:
-            raise ValueError("only blocked versions may carry revocation")
         permission_names = [
             permission.name for permission in self.permissions
         ]
@@ -648,7 +642,7 @@ class RegistryVersion(StrictFrozenModel):
         return self
 
 
-class RegistryModule(StrictFrozenModel):
+class RegistryModule(_RegistryModel):
     module_id: str = Field(alias="moduleId", min_length=3, max_length=128)
     repository: str = Field(min_length=1, max_length=500)
     official: bool
@@ -726,7 +720,7 @@ class RegistryModule(StrictFrozenModel):
         return self
 
 
-class RegistryIndex(StrictFrozenModel):
+class RegistryIndex(_RegistryModel):
     schema_version: int = Field(alias="schemaVersion")
     generated_at: datetime = Field(alias="generatedAt")
     modules: tuple[RegistryModule, ...] = Field(max_length=5_000)

@@ -151,7 +151,7 @@ def test_release_chain_binds_sdk_registry_seed_and_module_bytes(
     assert result.module_id == MODULE_ID
     assert result.module_version == MODULE_VERSION
     assert result.module_asset == ASSET_NAME
-    assert result.registry_key_id == "registry-2026-01"
+    assert result.registry_key_id == "unsigned"
 
 
 def test_release_chain_rejects_an_sdk_not_bound_by_the_lockfile(

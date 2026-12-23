@@ -175,7 +175,7 @@ it("selects an installed serial plugin without hardwareMatch, then requests the 
   expect(write).not.toHaveBeenCalled();
 });
 
-it("blocks Web direct connect and closes port if plugin is revoked after selection (P0)", async () => {
+it("blocks Web direct connect and closes port if plugin is disabled after selection (P0)", async () => {
   await ensureWorkshopV3Bootstrapped();
   const close = vi.fn(async () => {});
   const requestPort = vi.fn(async () => ({
@@ -183,16 +183,13 @@ it("blocks Web direct connect and closes port if plugin is revoked after selecti
   }));
   vi.stubGlobal("isSecureContext", true);
   vi.stubGlobal("navigator", { serial: { requestPort } });
-  let revoked = false;
+  let enabled = true;
   const makeCatalog = () => ({
     verified: true,
-    effective_revocations: revoked
-      ? { "lab.reader@1.0.0": { reasonCode: "security", severity: "high" } }
-      : {},
     installed: {
       "lab.reader": {
-        module_id: "lab.reader", version: "1.0.0", source: "registry", enabled: true, intact: true,
-        package_sha256: "digest", manifest_sha256: "manifest", entry: "reader.mjs",
+        module_id: "lab.reader", version: "1.0.0", source: "registry", enabled,
+        entry: "reader.mjs",
       },
     },
     index: {
@@ -219,7 +216,7 @@ it("blocks Web direct connect and closes port if plugin is revoked after selecti
   fireEvent.click(await screen.findByRole("button", { name: /lab.reader v1.0.0/ }));
   await waitFor(() => expect(screen.getByRole("button", { name: "已知插件，直接连接" })).toBeEnabled());
 
-  revoked = true;
+  enabled = false;
   fireEvent.click(screen.getByRole("button", { name: "已知插件，直接连接" }));
   expect(requestPort).toHaveBeenCalledOnce();
   await waitFor(() => expect(close).toHaveBeenCalledOnce());
@@ -456,21 +453,21 @@ it("filters unsigned non-registry local packages from direct plugin chooser (P2-
   expect(screen.queryByRole("button", { name: /lab.local/ })).toBeNull();
 });
 
-it("blocks direct connect when serial capability is dropped or source changes to local (R2 P0)", async () => {
+it("blocks direct connect when serial capability is dropped (R2 P0)", async () => {
   await ensureWorkshopV3Bootstrapped();
   const close = vi.fn(async () => {});
   const requestPort = vi.fn(async () => ({ open: async () => {}, close, readable: null, writable: null }));
   vi.stubGlobal("isSecureContext", true);
   vi.stubGlobal("navigator", { serial: { requestPort } });
-  let mode: "ok" | "no-serial" | "local" = "ok";
+  let mode: "ok" | "no-serial" = "ok";
   const makeCatalog = () => ({
     verified: true,
     installed: {
       "lab.reader": {
         module_id: "lab.reader", version: "1.0.0",
-        source: mode === "local" ? "local" : "registry",
-        enabled: true, intact: true,
-        package_sha256: "digest", manifest_sha256: "manifest", entry: "reader.mjs",
+        source: "registry",
+        enabled: true,
+        entry: "reader.mjs",
         required_capabilities: mode === "no-serial" ? [] : ["serial"],
       },
     },
@@ -492,18 +489,15 @@ it("blocks direct connect when serial capability is dropped or source changes to
   );
   const api = { listModules: async () => ({ modules: [] }), getCatalog: async () => ({ source: "cache", modules: [] }) };
   render(<WorkshopPanel api={api as never} runtimeMode="browser-restricted" />);
-  for (const nextMode of ["no-serial", "local"] as const) {
-    mode = "ok";
-    const choose = await screen.findByRole("button", { name: "选择已装串口插件" });
-    await waitFor(() => expect(choose).toBeEnabled());
-    fireEvent.click(choose);
-    fireEvent.click(await screen.findByRole("button", { name: /lab.reader v1.0.0/ }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "已知插件，直接连接" })).toBeEnabled());
-    mode = nextMode;
-    fireEvent.click(screen.getByRole("button", { name: "已知插件，直接连接" }));
-    await waitFor(() => expect(workshopV3Runtime.getActiveInstance("lab.reader")).toBeNull());
-  }
-  expect(close).toHaveBeenCalledTimes(2);
+  const choose = await screen.findByRole("button", { name: "选择已装串口插件" });
+  await waitFor(() => expect(choose).toBeEnabled());
+  fireEvent.click(choose);
+  fireEvent.click(await screen.findByRole("button", { name: /lab.reader v1.0.0/ }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "已知插件，直接连接" })).toBeEnabled());
+  mode = "no-serial";
+  fireEvent.click(screen.getByRole("button", { name: "已知插件，直接连接" }));
+  await waitFor(() => expect(workshopV3Runtime.getActiveInstance("lab.reader")).toBeNull());
+  expect(close).toHaveBeenCalledTimes(1);
   expect(onSerialLease).not.toHaveBeenCalled();
 });
 

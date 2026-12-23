@@ -20,7 +20,6 @@ from .package_validator import (
 from .registry_client import (
     RegistryClient,
     RegistryFetchResponse,
-    load_registry_keys,
 )
 from .release_client import (
     download_registry_package,
@@ -56,7 +55,6 @@ __all__ = [
     "extract_inspected_package",
     "inspect_workshop_package",
     "is_browser_trusted_workshop_module",
-    "load_registry_keys",
     "load_workshop_seed_lock",
     "verify_workshop_seed",
     "verify_workshop_seed_directory",

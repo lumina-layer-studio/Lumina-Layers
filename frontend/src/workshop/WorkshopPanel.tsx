@@ -42,7 +42,6 @@ import { BackendStatusRow } from "./backend/BackendStatusRow";
 import { StorageOverview } from "./backend/StorageOverview";
 import { UninstallReportDialog } from "./backend/UninstallReportDialog";
 import { DownloadProgressDetails } from "./DownloadProgressDetails";
-import { evaluateWorkshopVersionPolicy } from "./v3/policy";
 import {
   HardwareConnectBar,
   verifyV3ModuleBeforeHandoff,
@@ -270,44 +269,15 @@ function sourceKey(
     : "unreviewed";
 }
 
-function isVersionIntegrityVerified(
-  module: InstalledWorkshopModule,
-  version?: string | null,
-): boolean {
-  if (version) {
-    const detail = moduleVersion(module, version);
-    if (detail && detail.integrity_verified !== undefined) {
-      return detail.integrity_verified;
-    }
-  }
-  return module.integrity_verified !== false;
-}
-
 function moduleAuditStatus(
   module: InstalledWorkshopModule,
   catalog: WorkshopCatalog | null,
   version: string,
 ): WorkshopAuditStatus {
-  const catalogVersion = catalog?.verified
-    ? catalog.modules
-        .find((item) => item.module_id === module.module_id)
-        ?.versions.find((item) => item.version === version)
-    : undefined;
-  const installedIntact = isVersionIntegrityVerified(module, version);
-  if (!installedIntact) {
-    return "blocked";
-  }
-  const policy = evaluateWorkshopVersionPolicy({
-    state: catalogVersion?.state,
-    revocationReasonCode: catalogVersion?.revocation?.reason_code,
-    revocationSeverity: catalogVersion?.revocation?.severity,
-    operation: "run_existing",
-    installedIntact,
-  });
-  if (!policy.allowed) {
-    return "blocked";
-  }
-  if (policy.discontinuedNotice || catalogVersion?.state === "deprecated") {
+  const catalogVersion = catalog?.modules
+    .find((item) => item.module_id === module.module_id)
+    ?.versions.find((item) => item.version === version);
+  if (catalogVersion?.state === "deprecated") {
     return "deprecated";
   }
   if (catalogVersion?.state === "active") {
@@ -347,28 +317,7 @@ function canOpenModule(
     | "desktop-secure"
     | "browser-restricted"
     | "unsafe-development",
-  catalogModule?: WorkshopCatalogModule,
-  version?: string | null,
 ): boolean {
-  const catalogVersion = catalogModule?.versions.find(
-    (candidate) => candidate.version === version,
-  );
-  const installedIntact = isVersionIntegrityVerified(module, version);
-  if (!installedIntact) {
-    return false;
-  }
-  if (module.source === "registry") {
-    const policy = evaluateWorkshopVersionPolicy({
-      state: catalogVersion?.state,
-      revocationReasonCode: catalogVersion?.revocation?.reason_code,
-      revocationSeverity: catalogVersion?.revocation?.severity,
-      operation: "run_existing",
-      installedIntact,
-    });
-    if (!policy.allowed) {
-      return false;
-    }
-  }
   return canRunWorkshopInBrowser(
     module.source,
     module.official,
@@ -461,32 +410,8 @@ function InstalledCard({
     catalogModule,
     module.active_version,
   );
-  const activeOpenAllowed = canOpenModule(
-    module,
-    runtimeMode,
-    catalogModule,
-    module.active_version,
-  );
-  const candidateOpenAllowed = canOpenModule(
-    module,
-    runtimeMode,
-    catalogModule,
-    module.candidate_version,
-  );
-  const activeBlocked =
-    !activeOpenAllowed &&
-    canRunWorkshopInBrowser(
-      module.source,
-      module.official,
-      frameRuntimeMode(runtimeMode),
-    );
-  const candidateBlocked =
-    !candidateOpenAllowed &&
-    canRunWorkshopInBrowser(
-      module.source,
-      module.official,
-      frameRuntimeMode(runtimeMode),
-    );
+  const activeOpenAllowed = canOpenModule(module, runtimeMode);
+  const candidateOpenAllowed = canOpenModule(module, runtimeMode);
   const title = detail
     ? localized(detail.name, lang)
     : module.module_id;
@@ -579,9 +504,7 @@ function InstalledCard({
           {module.active_version ? (
             <Button
               label={
-                activeBlocked
-                  ? t("workshop.manager.blocked")
-                  : activeOpenAllowed
+                activeOpenAllowed
                   ? t("workshop.manager.open")
                   : t("workshop.manager.desktopOnly")
               }
@@ -593,9 +516,7 @@ function InstalledCard({
           {module.candidate_version ? (
             <Button
               label={
-                candidateBlocked
-                  ? t("workshop.manager.blocked")
-                  : candidateOpenAllowed
+                candidateOpenAllowed
                   ? t("workshop.manager.reviewCandidate")
                   : t("workshop.manager.desktopOnly")
               }
@@ -831,8 +752,8 @@ export function WorkshopPanel({
         await probe?.release();
         throw new Error(
           isZh
-            ? `插件版本或撤销状态复核失败（${verified.reason || "revoked"}），已卸载失效实例并中止移交。`
-            : `Plugin re-verification failed (${verified.reason || "revoked"}); disposed instance and aborted handoff.`,
+            ? `插件状态检查失败（${verified.reason || "unavailable"}），已卸载实例并中止移交。`
+            : `Plugin state check failed (${verified.reason || "unavailable"}); disposed instance and aborted handoff.`,
         );
       }
 
@@ -911,21 +832,17 @@ export function WorkshopPanel({
           return {};
         }
         const capabilities = verified.requiredCapabilities ?? [];
-        const authorized = verified.ok
-          && verified.source === "registry"
-          && capabilities.includes("serial");
+        const authorized = verified.ok && capabilities.includes("serial");
         if (!authorized) {
           const reason = !verified.ok
-            ? (verified.reason || "revoked")
-            : verified.source !== "registry"
-              ? "unverified_source"
-              : "serial_capability_not_declared";
+            ? (verified.reason || "unavailable")
+            : "serial_capability_not_declared";
           await conn.lease.close().catch(() => {});
           await revokeV3ModuleRuntime(targetPluginId);
           return {
             error: isZh
-              ? `插件安全复核失败（${reason}），已停用插件并中止串口直连。`
-              : `Plugin verification failed (${reason}); disposed plugin and aborted direct connect.`,
+              ? `插件状态检查失败（${reason}），已停用插件并中止串口直连。`
+              : `Plugin check failed (${reason}); disposed plugin and aborted direct connect.`,
           };
         }
         if (!conn.lease.isOpen) {
@@ -1514,12 +1431,7 @@ export function WorkshopPanel({
       const candidateVersion = module.candidate_version;
       if (
         candidateVersion === null ||
-        !canOpenModule(
-          module,
-          runtimeMode,
-          catalogById.get(module.module_id),
-          candidateVersion,
-        )
+        !canOpenModule(module, runtimeMode)
       ) {
         return;
       }

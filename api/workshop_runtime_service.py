@@ -13,28 +13,21 @@ from __future__ import annotations
 
 import os
 import threading
-import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from api.structured_logging import get_logger
-from config import get_asset_path, get_workshop_data_dir
-from core.workshop import WorkshopInstaller, load_registry_keys
+from config import get_workshop_data_dir
+from core.workshop import WorkshopInstaller
 from core.workshop.backend.locks import WheelSourcePolicy
 from core.workshop.backend.model_files import HttpsModelFetcher
-from core.workshop.backend.review import (
-    ReviewAttestationClient,
-    ReviewContext,
-)
 from core.workshop.backend.runtime import WorkshopBackendRuntime
 from core.workshop.backend.tooling import locate_uv_executable
-from core.workshop.errors import WorkshopError
 from core.workshop.models import InspectedWorkshopPackage, WorkshopManifestV2
 
 
 log = get_logger(__name__)
 
-_REVIEW_CONTEXT_TTL_SECONDS = 300.0
 _runtimes: dict[str, WorkshopBackendRuntime] = {}
 _runtimes_lock = threading.Lock()
 
@@ -56,45 +49,6 @@ def _https_or_none(value: str | None) -> str | None:
     return value.strip()
 
 
-def get_review_attestation_client(data_dir: Path) -> ReviewAttestationClient:
-    """Signed review attestations, verified with the app-owned keys."""
-
-    return ReviewAttestationClient(
-        keys=load_registry_keys(get_asset_path("workshop-registry/keys.json")),
-        cache_dir=data_dir / "cache",
-    )
-
-
-class _CachedReviewContext:
-    """Refresh Registry and review evidence at most every few minutes."""
-
-    def __init__(self, data_dir: Path) -> None:
-        self._data_dir = data_dir
-        self._lock = threading.Lock()
-        self._value: ReviewContext | None = None
-        self._loaded_at = 0.0
-
-    def __call__(self) -> ReviewContext:
-        with self._lock:
-            if self._value is not None and time.monotonic() - self._loaded_at < _REVIEW_CONTEXT_TTL_SECONDS:
-                return self._value
-            registry = None
-            try:
-                from api.routers import workshop as workshop_routes
-
-                result = workshop_routes.get_workshop_registry_client().refresh()
-                registry = result.index if result.verified else None
-            except (WorkshopError, OSError):
-                registry = None
-            try:
-                reviews = get_review_attestation_client(self._data_dir).refresh()
-            except (WorkshopError, OSError):
-                reviews = None
-            self._value = ReviewContext.from_sources(registry, reviews)
-            self._loaded_at = time.monotonic()
-            return self._value
-
-
 def _build_runtime(data_dir: Path) -> WorkshopBackendRuntime:
     environment = os.environ
     wheelhouse = environment.get("LUMINA_WORKSHOP_WHEELHOUSE", "").strip()
@@ -105,7 +59,6 @@ def _build_runtime(data_dir: Path) -> WorkshopBackendRuntime:
         uv_executable=locate_uv_executable(),
         model_fetcher=HttpsModelFetcher(),
         track_downloads=True,
-        review_context=_CachedReviewContext(data_dir),
         wheel_sources=WheelSourcePolicy(
             wheelhouse=Path(wheelhouse) if wheelhouse else None,
             mirror_prefix=_https_or_none(environment.get("LUMINA_WORKSHOP_WHEEL_MIRROR")),

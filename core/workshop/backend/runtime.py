@@ -62,13 +62,6 @@ from .preview import (
 )
 from .process import BackendLaunch, BackendProcess, kill_recorded_process
 from .protocol import BOOTSTRAP_SOURCE
-from .review import (
-    LEVEL_RANK,
-    ReviewContextSource,
-    determine_review_level,
-    registry_version_policy,
-    registry_version_state,
-)
 from .state import (
     BackendAuthorization,
     BackendStateStore,
@@ -109,6 +102,7 @@ _PREPARE_OPERATION = "prepare"
 # A version is recorded by the installer hook just before its install-state
 # commit; GC leaves such fresh records alone for this long.
 _FRESH_RECORD_SECONDS = 600
+_LEVEL_RANK: dict[ReviewLevel, int] = {"unreviewed": 0, "reviewed": 1, "official": 2}
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,7 +191,6 @@ class WorkshopBackendRuntime:
         installer_factory: Callable[[], WorkshopInstaller],
         uv_executable: Path | None,
         model_fetcher: ModelFetcher,
-        review_context: ReviewContextSource,
         wheel_sources: WheelSourcePolicy = WheelSourcePolicy(),
         external_python: Path | None = None,
         python_mirror: str | None = None,
@@ -209,7 +202,6 @@ class WorkshopBackendRuntime:
         self.root = Path(data_dir) / "runtime"
         self.root.mkdir(parents=True, exist_ok=True)
         self._installer_factory = installer_factory
-        self._review_context = review_context
         self._settings = settings
         self._platform_key = platform_key if platform_key is not None else current_platform_key()
         self._process_factory = process_factory
@@ -413,31 +405,11 @@ class WorkshopBackendRuntime:
     def _review_level(
         self,
         state: InstalledModuleState,
-        record: BackendVersionRecord,
-    ) -> tuple[ReviewLevel, bool]:
-        context = self._review_context()
-        level = determine_review_level(
-            source=state.source,
-            official=state.official,
-            module_id=record.module_id,
-            version=record.version,
-            package_sha256=record.package_sha256,
-            context=context,
-            recorded_level=record.authorization.review_level if record.authorization else None,
-        )
-        installed_intact = self._installer_factory().verify_version_integrity(
-            record.module_id,
-            record.version,
-        )
-        decision = registry_version_policy(
-            context,
-            record.module_id,
-            record.version,
-            operation="run_existing",
-            installed_intact=installed_intact,
-        )
-        blocked = (state.source == "registry" and not decision.allowed) or not installed_intact
-        return level, blocked
+        _record: BackendVersionRecord,
+    ) -> ReviewLevel:
+        if state.source in {"seed", "registry"} and state.official:
+            return "official"
+        return "unreviewed"
 
     def _inheritable_authorization(
         self,
@@ -445,14 +417,14 @@ class WorkshopBackendRuntime:
         manifest: WorkshopManifestV2,
         level: ReviewLevel,
     ) -> BackendAuthorization | None:
-        if LEVEL_RANK[level] < LEVEL_RANK["reviewed"]:
+        if _LEVEL_RANK[level] < _LEVEL_RANK["reviewed"]:
             return None
         capabilities = _capability_names(manifest)
         for other in self.state.read().versions:
             if other.module_id != record.module_id or other.version == record.version:
                 continue
             authorization = other.authorization
-            if authorization is None or LEVEL_RANK[authorization.review_level] < LEVEL_RANK["reviewed"]:
+            if authorization is None or _LEVEL_RANK[authorization.review_level] < _LEVEL_RANK["reviewed"]:
                 continue
             try:
                 other_manifest, _root = self._manifest(other.module_id, other.version)
@@ -480,7 +452,7 @@ class WorkshopBackendRuntime:
             authorization is not None
             and authorization.package_sha256 == record.package_sha256
             and authorization.declaration_sha256 == record.declaration_sha256
-            and LEVEL_RANK[level] >= LEVEL_RANK[authorization.review_level]
+            and _LEVEL_RANK[level] >= _LEVEL_RANK[authorization.review_level]
             and (level != "unreviewed" or authorization.acknowledged_unreviewed)
         ):
             return ("inherited" if authorization.inherited_from else "granted"), authorization
@@ -495,9 +467,7 @@ class WorkshopBackendRuntime:
         record: BackendVersionRecord,
         manifest: WorkshopManifestV2,
     ) -> ReviewLevel:
-        level, blocked = self._review_level(state, record)
-        if blocked:
-            raise WorkshopBackendError("module-version-blocked", "This module version is blocked by the Registry.")
+        level = self._review_level(state, record)
         status, authorization = self._authorization_status(record, manifest, level)
         if status == "required" or authorization is None:
             raise WorkshopBackendError(
@@ -514,9 +484,7 @@ class WorkshopBackendRuntime:
             raise WorkshopBackendError("module-version-unavailable", "The module version is not installed.")
         manifest, _root = self._manifest(module_id, version)
         record = self._record(module_id, version)
-        level, blocked = self._review_level(state, record)
-        if blocked:
-            raise WorkshopBackendError("module-version-blocked", "This module version is blocked by the Registry.")
+        level = self._review_level(state, record)
         if level == "unreviewed" and not acknowledge_unreviewed:
             raise WorkshopBackendError(
                 "unreviewed-confirmation-required",
@@ -560,7 +528,7 @@ class WorkshopBackendRuntime:
             raise WorkshopBackendError("module-version-unavailable", "The module version is not installed.")
         manifest, root = self._manifest(module_id, version)
         record = self._record(module_id, version)
-        level, blocked = self._review_level(state, record)
+        level = self._review_level(state, record)
         authorization_status, _authorization = self._authorization_status(record, manifest, level)
         declaration = manifest.backend
         platform_supported = self._platform_key is not None and self._platform_key in declaration.platforms
@@ -644,7 +612,7 @@ class WorkshopBackendRuntime:
             "platform_supported": platform_supported,
             "tool_available": self.tool_available,
             "review_level": level,
-            "blocked": blocked,
+            "blocked": False,
             "authorization": authorization_status,
             "requires_unreviewed_confirmation": level == "unreviewed" and authorization_status == "required",
             "preparation": record.preparation,

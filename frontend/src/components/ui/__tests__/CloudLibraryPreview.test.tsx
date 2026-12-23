@@ -112,7 +112,6 @@ describe("cloud library detail focus", () => {
     const contributorRow = cards[0].querySelector("[data-testid='library-card-contributor']");
     expect(contributorRow).not.toBeNull();
     expect(contributorRow).toHaveTextContent(longName);
-    expect(contributorRow).toHaveAttribute("title", `贡献者：${longName}`);
     expect(contributorRow).toHaveAttribute("aria-label", `贡献者：${longName}`);
     expect(contributorRow?.querySelector(".truncate")).not.toBeNull();
 

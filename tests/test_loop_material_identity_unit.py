@@ -245,10 +245,10 @@ def test_loop_material_identity_survives_s05_s08_and_actual_3mf_export(
     assert all("Keychain_Loop" not in name for name in slot_names)
 
 
-def test_s05_unresolved_loop_material_warns_once_without_private_fields(
+def test_s05_unresolved_loop_material_warns_once_with_name_and_id(
     caplog, monkeypatch,
 ) -> None:
-    private_material_name = "Private Custom Material"
+    material_name = "PLA Glacier Blue #32"
     target_logger = logging.getLogger(s05_preview_generation._log.name)
     monkeypatch.setattr(target_logger, "propagate", False)
     target_logger.addHandler(caplog.handler)
@@ -260,7 +260,7 @@ def test_s05_unresolved_loop_material_warns_once_without_private_fields(
             match="Loop material identity or preview color is unavailable",
         ):
             _run_s05_with_loop_material(
-                slot_names=["White", private_material_name],
+                slot_names=["White", material_name],
                 preview_colors={},
                 material_id=1,
             )
@@ -288,7 +288,7 @@ def test_s05_unresolved_loop_material_warns_once_without_private_fields(
         "color_conf_name",
         "canonical_name",
     ]
-    assert private_material_name not in record.getMessage()
+    assert record.material_name == material_name
     assert not hasattr(record, "path")
 
 

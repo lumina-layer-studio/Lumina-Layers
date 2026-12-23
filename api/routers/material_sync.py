@@ -443,20 +443,14 @@ async def material_sync_install_from_registry(
             catalog_entry.get("display"),
             catalog_entry.get("calibration_provenance"),
         )
-        catalog_policy = material_sync_module._extract_profile_export_policy(catalog_entry)
-        install_kwargs: dict[str, Any] = {
-            "package_url": str(catalog_entry.get("package_url") or ""),
-            "package_sha256": str(catalog_entry.get("package_sha256") or ""),
-            "material_id": payload.material_id,
-            "revision_id": payload.revision_id,
-            "display": resolved_display,
-            "channel": catalog_entry.get("channel"),
-        }
-        if material_sync_module.has_explicit_profile_export_denial(catalog_entry):
-            install_kwargs["policy"] = catalog_policy
         result = await asyncio.to_thread(
             install_material_registry_package,
-            **install_kwargs,
+            package_url=str(catalog_entry.get("package_url") or ""),
+            package_sha256=str(catalog_entry.get("package_sha256") or ""),
+            material_id=payload.material_id,
+            revision_id=payload.revision_id,
+            display=resolved_display,
+            channel=catalog_entry.get("channel"),
         )
     except CoreError as exc:
         mapped = to_http_exception(exc, "Material sync")

@@ -16,8 +16,6 @@ the memo automatically.
 
 from __future__ import annotations
 
-import hashlib
-import inspect
 import json
 import threading
 from dataclasses import replace
@@ -75,153 +73,30 @@ if TYPE_CHECKING:
 
 _materials_lock = threading.Lock()
 _materials_memo: dict[tuple, list[MaterialParams]] = {}
-_DEFAULT_LOAD_MULTIPLE_MATERIALS = _material_lut_synthesis.load_multiple_materials
 
 
-def _material_archive_state(
-    directory_names: list[str],
-    materials_dir: str | None,
-) -> tuple:
-    """Read archive inputs (including custom stage_a_params_file) and sync index fingerprint so replacements and revocations invalidate reuse.
-    读取小型档案输入（含自定义 stage_a_params_file）与同步索引指纹，确保同路径覆盖或同步权限变更都会使复用失效。
-    """
-    from core.single_stage import material_package
+def _materials_key(directory_names: list[str], materials_dir: str | None) -> tuple:
+    """Include custom Stage A paths and the sync index marker without caching the index."""
+    from core.single_stage import material_files, material_package, material_sync
 
     root = Path(materials_dir or MATERIALS_DIR)
-    states: list[object] = []
-    for directory_name in directory_names:
-        material_dir = root / directory_name
-        mat_path = material_dir / "material.json"
-        archive_dict: dict | None = None
-        mat_raw: bytes | None = None
+    states = []
+    for name in directory_names:
         try:
-            mat_st = mat_path.stat()
-            mat_raw = mat_path.read_bytes()
-            states.append(("material.json", mat_st.st_mtime_ns, mat_st.st_size, hashlib.sha256(mat_raw).digest()))
-            parsed = json.loads(mat_raw.decode("utf-8"))
-            if isinstance(parsed, dict):
-                archive_dict = parsed
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            states.append(("material.json", None))
-
-        params_path: Path | None = None
-        if archive_dict is not None:
-            try:
-                params_path = _material_lut_synthesis._resolve_stage_a_params_path(
-                    material_dir,
-                    archive_dict,
-                    material_label=directory_name,
-                )
-            except (OSError, ValueError):
-                params_path = None
-        if params_path is None:
-            params_path = material_dir / "stage_A_parameters.json"
-
-        p_raw: bytes | None = None
-        try:
-            p_st = params_path.stat()
-            p_raw = params_path.read_bytes()
-            states.append((str(params_path), p_st.st_mtime_ns, p_st.st_size, hashlib.sha256(p_raw).digest()))
-        except OSError:
-            states.append((str(params_path), None))
-
-        expected_content_hash: str | None = None
-        if archive_dict is not None and mat_raw is not None and p_raw is not None:
-            expected_content_hash = material_package._local_material_content_hash(
-                material_dir,
-                archive_dict,
-                archive_bytes=mat_raw,
-                stage_a_bytes=p_raw,
-                stage_a_path=params_path,
+            directory = material_files.resolve_saved_material_dir(root, name)
+            path = directory / "material.json"
+            raw = path.read_bytes()
+            archive = json.loads(raw)
+            params = _material_lut_synthesis._resolve_stage_a_params_path(
+                directory, archive, material_label=name,
             )
-        states.append(("content_hash", expected_content_hash))
-    sync_index_path = root / "_sync" / "index.json"
-    try:
-        st = sync_index_path.stat()
-        raw_index = sync_index_path.read_bytes()
-        states.append(
-            (
-                "_sync/index.json",
-                "ready",
-                st.st_mtime_ns,
-                st.st_size,
-                hashlib.sha256(raw_index).digest(),
-                raw_index,
+            digest = material_package._local_material_content_hash(
+                directory, archive, archive_bytes=raw, stage_a_bytes=params.read_bytes(), stage_a_path=params,
             )
-        )
-    except FileNotFoundError:
-        states.append(("_sync/index.json", "missing"))
-    except OSError:
-        states.append(("_sync/index.json", "invalid"))
-    return tuple(states)
-
-
-def _sync_index_bytes_from_materials_key(key: tuple) -> object:
-    """Return ``_sync/index.json`` raw bytes, ``None`` if missing, or ``_SYNC_INDEX_INVALID`` on read error."""
-    archive_state = key[3] if len(key) >= 4 and isinstance(key[3], tuple) else ()
-    for entry in archive_state:
-        if isinstance(entry, tuple) and len(entry) >= 2 and entry[0] == "_sync/index.json":
-            state = entry[1]
-            if state == "ready" and len(entry) >= 6 and isinstance(entry[5], bytes):
-                return entry[5]
-            if state == "invalid":
-                return _material_lut_synthesis._SYNC_INDEX_INVALID
-            return None
-    return None
-
-
-def _loader_accepts_sync_index_bytes(loader: object) -> bool:
-    if loader is _DEFAULT_LOAD_MULTIPLE_MATERIALS:
-        return True
-    try:
-        params = inspect.signature(loader).parameters  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return False
-    return "sync_index_bytes" in params or any(
-        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
-    )
-
-
-def _loaded_matches_materials_key(
-    loaded: list[MaterialParams],
-    key: tuple,
-) -> bool:
-    """Verify loaded MaterialParams content hashes match the exact archive bytes hashed in ``key``."""
-    archive_state = key[3] if len(key) >= 4 and isinstance(key[3], tuple) else ()
-    expected_hashes = [
-        entry[1]
-        for entry in archive_state
-        if isinstance(entry, tuple) and len(entry) == 2 and entry[0] == "content_hash"
-    ]
-    if len(loaded) != len(expected_hashes):
-        return False
-    for item, expected_hash in zip(loaded, expected_hashes):
-        if isinstance(item, MaterialParams):
-            actual_hash = (
-                item.export_identity.content_hash
-                if item.export_identity is not None
-                else None
-            )
-            if expected_hash is None or actual_hash != expected_hash:
-                return False
-    return True
-
-
-def _materials_key(
-    directory_names: list[str],
-    materials_dir: str | None,
-    *,
-    include_profile_snapshot: bool = True,
-) -> tuple:
-    """Build the memo key for a material-load request.
-    为一次耗材加载请求构建 memo 键，直接比较档案内容。
-    """
-    return (
-        str(materials_dir or ""),
-        tuple(directory_names),
-        bool(include_profile_snapshot),
-        _material_archive_state(directory_names, materials_dir),
-    )
+            states.append((path.stat().st_mtime_ns, params.stat().st_mtime_ns, digest))
+        except (OSError, ValueError, AttributeError, RecursionError):
+            states.append((None, None, None))
+    return str(root), tuple(directory_names), material_sync._material_sync_index_marker(root), tuple(states)
 
 
 def load_materials(
@@ -229,7 +104,6 @@ def load_materials(
     *,
     materials_dir: str | None = None,
     use_cache: bool = True,
-    include_profile_snapshot: bool = True,
 ) -> list[MaterialParams]:
     """Load material archives for the hot path (memoized).
     为热路径加载耗材档案（带 memo 缓存）。
@@ -246,8 +120,6 @@ def load_materials(
             (按用户选择顺序的耗材目录名)
         materials_dir: Optional materials root override. (可选耗材根目录覆盖)
         use_cache: Set ``False`` to bypass and refresh the memo. (是否使用缓存)
-        include_profile_snapshot: Set ``False`` to skip optional optical profile
-            snapshot parsing when 3MF metadata export is disabled or out of scope.
 
     Returns:
         list[MaterialParams]: Loaded material parameters in order. (按序的耗材参数)
@@ -257,33 +129,17 @@ def load_materials(
     from core.single_stage.material_files import PROJECT_MATERIALS_INDEX
 
     isolated = materials_dir and (Path(materials_dir) / PROJECT_MATERIALS_INDEX).is_file()
-    key = (
-        None
-        if isolated
-        else _materials_key(
-            directory_names,
-            materials_dir,
-            include_profile_snapshot=include_profile_snapshot,
-        )
-    )
-    sync_index_token = (
-        _sync_index_bytes_from_materials_key(key) if key is not None else None
-    )
-    sync_index_invalid = sync_index_token is _material_lut_synthesis._SYNC_INDEX_INVALID
-    if use_cache and key is not None and not sync_index_invalid:
+    key = None if isolated else _materials_key(directory_names, materials_dir)
+    if use_cache and key is not None:
         with _materials_lock:
             cached = _materials_memo.get(key)
         if cached is not None:
             return cached
 
     try:
-        load_fn = _material_lut_synthesis.load_multiple_materials
-        load_kwargs: dict[str, object] = {"materials_dir": materials_dir}
-        if not include_profile_snapshot:
-            load_kwargs["include_profile_snapshot"] = False
-        if key is not None and _loader_accepts_sync_index_bytes(load_fn):
-            load_kwargs["sync_index_bytes"] = sync_index_token
-        loaded = load_fn(directory_names, **load_kwargs)
+        loaded = _material_lut_synthesis.load_multiple_materials(
+            directory_names, materials_dir=materials_dir
+        )
     except FileNotFoundError as exc:
         raise MaterialArchiveUnavailableError(
             f"{exc} Select an available material or import a complete material archive."
@@ -291,16 +147,13 @@ def load_materials(
     except ValueError as exc:
         raise MaterialArchiveUnavailableError(str(exc)) from exc
 
-    if key is None or sync_index_invalid:
+    if key is None or any(
+        isinstance(item, MaterialParams) and item.content_hash != state[2]
+        for item, state in zip(loaded, key[3])
+    ):
         return loaded
-    post_key = _materials_key(
-        directory_names,
-        materials_dir,
-        include_profile_snapshot=include_profile_snapshot,
-    )
-    if post_key == key and _loaded_matches_materials_key(loaded, key):
-        with _materials_lock:
-            _materials_memo[key] = loaded
+    with _materials_lock:
+        _materials_memo[key] = loaded
     return loaded
 
 

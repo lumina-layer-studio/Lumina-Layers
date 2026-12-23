@@ -106,6 +106,10 @@ def check_backend_dependencies() -> list[str]:
     if issues:
         return issues
 
+    for name in ("trace_mask", "rasterize_touched", "project_plate"):
+        if not callable(getattr(modules["lumina_kernels"], name, None)):
+            issues.append(f"lumina-kernels: missing entry point {name}")
+
     adapter = modules["fatcat_metadata_neroued"]
     for name in ("apply_root_model_metadata", "apply_metadata_components"):
         if not callable(getattr(adapter, name, None)):

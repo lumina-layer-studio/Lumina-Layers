@@ -1,24 +1,13 @@
 """Spike: evaluate library replacements for the GLB preview mesh kernel.
 
-Read-only / prototype only. This script does NOT modify
-``core/pipeline/s11_glb_preview.py`` or any production path; it imports the
-existing pipeline only to obtain a representative ``matched_rgb`` /
-``mask_solid`` pair from a real image+LUT, and then re-implements four
-candidate mesh-kernels in isolation for benchmark comparison.
+This spike compares the Shapely V1 fallback (A) and the optional pyclipper
+prototype (D). The end-to-end benchmark calls the current V1 and V2 exporters.
 
-Candidates compared
--------------------
-A. ``shapely_fallback``     — current production: row-RLE -> ``shapely_box`` ->
-   ``unary_union`` -> ``trimesh.creation.extrude_polygon``. Mirrors
-   ``core/pipeline/s11_glb_preview.py::_build_color_extruded_mesh``.
-B. ``rasterio_trimesh``     — ``rasterio.features.shapes`` -> Shapely Polygon
-   (with holes) -> ``trimesh.creation.extrude_polygon``.
-C. ``rasterio_manifold3d``  — ``rasterio.features.shapes`` ->
-   ``manifold3d.CrossSection`` (multi-contour, EvenOdd) ->
-   ``CrossSection.extrude`` -> ``Manifold.to_mesh`` -> ``trimesh.Trimesh``.
-D. ``pyclipper`` (polygonize-only research) — Clipper2 union over per-pixel
-   integer rectangles, then trimesh extrusion. Listed only to bound the
-   polygon-boolean cost; not a serious end-to-end candidate.
+For historical candidates B and C, inspect the original measurements and
+the corresponding driver without installing their dependencies here::
+
+    git show 7a610c320:progress/glb-preview-mesh-library-spike.json
+    git show 7a610c320:scripts/spike_glb_mesh_library_eval.py
 
 Outputs
 -------
@@ -38,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from importlib import metadata
 import os
 import platform
 import sys
@@ -82,7 +72,7 @@ def _probe_module(name: str) -> Tuple[bool, str]:
         mod = __import__(name)
         for part in name.split(".")[1:]:
             mod = getattr(mod, part)
-        ver = getattr(mod, "__version__", "") or ""
+        ver = getattr(mod, "__version__", None) or metadata.version(name)
         return True, str(ver)
     except Exception as exc:  # noqa: BLE001 — probe-only, broad on purpose
         return False, f"{type(exc).__name__}: {exc}"
@@ -96,11 +86,9 @@ def collect_dependency_status() -> Dict[str, Dict[str, Any]]:
         "shapely",
         "trimesh",
         "cv2",
-        "rasterio",
-        "rasterio.features",
+        "lumina_kernels",
         "manifold3d",
         "pyclipper",
-        "osgeo",
     ]
     out: Dict[str, Dict[str, Any]] = {}
     for name in targets:
@@ -407,22 +395,6 @@ def _build_synthetic_saddle_holes(
 # ---------------------------------------------------------------------------
 
 
-def _polygon_area_signed(ring: np.ndarray) -> float:
-    """Signed shoelace area for a closed/open ring of XY coords."""
-    if ring is None or len(ring) < 3:
-        return 0.0
-    x = ring[:, 0]
-    y = ring[:, 1]
-    return 0.5 * float(np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y))
-
-
-def _ensure_open_ring(ring: np.ndarray) -> np.ndarray:
-    """Drop a duplicated closing vertex if present."""
-    if len(ring) >= 2 and np.allclose(ring[0], ring[-1]):
-        return ring[:-1]
-    return ring
-
-
 def _is_consumable_by_trimesh(mesh) -> Tuple[bool, Optional[int]]:
     """Try exporting the mesh through trimesh's GLB writer in-memory.
 
@@ -453,7 +425,7 @@ def _shapely_polygons_total_area(polygons) -> float:
 
 
 # ---------------------------------------------------------------------------
-# Candidate A: shapely_fallback (mirror current production)
+# Candidate A: shapely_fallback (mirror V1)
 # ---------------------------------------------------------------------------
 
 
@@ -546,254 +518,6 @@ def candidate_shapely_fallback(
     out["vertex_count"] = int(len(merged.vertices))
     out["face_count"] = int(len(merged.faces))
     out["mesh"] = merged
-    return out
-
-
-# ---------------------------------------------------------------------------
-# Candidate B: rasterio polygonize -> shapely Polygon -> trimesh extrusion
-# ---------------------------------------------------------------------------
-
-
-def _rasterio_shapes_to_shapely_polygons(mask: np.ndarray):
-    """Run ``rasterio.features.shapes`` and rebuild Shapely Polygons.
-
-    ``rasterio`` returns shapes in *image* (origin-top-left, y grows
-    downward) coordinates with pixel-corner accuracy. I flip Y to match the
-    s11 world-space convention so the resulting mesh is interchangeable with
-    the production output.
-    """
-    from rasterio.features import shapes as rio_shapes
-    from shapely.geometry import Polygon
-
-    h = mask.shape[0]
-    polys = []
-    for geom, val in rio_shapes(
-        mask.astype(np.uint8), mask=mask.astype(bool), connectivity=4
-    ):
-        if val != 1:
-            continue
-        rings = geom["coordinates"]
-        if not rings:
-            continue
-        outer = [(float(x), float(h - y)) for x, y in rings[0]]
-        holes = [
-            [(float(x), float(h - y)) for x, y in inner] for inner in rings[1:]
-        ]
-        try:
-            poly = Polygon(outer, holes=holes)
-        except Exception:  # noqa: BLE001
-            continue
-        if poly.is_empty:
-            continue
-        if not poly.is_valid:
-            try:
-                poly = poly.buffer(0)
-            except Exception:  # noqa: BLE001
-                continue
-        polys.append(poly)
-    return polys
-
-
-def candidate_rasterio_trimesh(
-    mask: np.ndarray, total_layers: int = 25, rgba=(255, 0, 0, 255)
-) -> Dict[str, Any]:
-    """rasterio polygonize + trimesh.creation.extrude_polygon."""
-    import trimesh
-
-    out: Dict[str, Any] = {
-        "polygonize_s": 0.0,
-        "extrusion_s": 0.0,
-        "polygon_count": 0,
-        "hole_count": 0,
-        "component_count": 0,
-        "vertex_count": 0,
-        "face_count": 0,
-        "polygons_xy_area": 0.0,
-        "mesh": None,
-    }
-    if not np.any(mask):
-        out["failure_reason"] = "empty_mask"
-        return out
-
-    t = time.perf_counter()
-    try:
-        polys = _rasterio_shapes_to_shapely_polygons(mask)
-    except Exception as exc:  # noqa: BLE001
-        out["failure_reason"] = f"rasterio_shapes: {type(exc).__name__}: {exc}"
-        return out
-    out["polygonize_s"] = time.perf_counter() - t
-    out["polygon_count"] = len(polys)
-    out["component_count"] = len(polys)
-    out["hole_count"] = sum(len(p.interiors) for p in polys)
-    out["polygons_xy_area"] = _shapely_polygons_total_area(polys)
-
-    if not polys:
-        out["failure_reason"] = "rasterio_no_polygons"
-        return out
-
-    t = time.perf_counter()
-    meshes = []
-    for poly in polys:
-        try:
-            meshes.append(
-                trimesh.creation.extrude_polygon(poly, height=float(total_layers))
-            )
-        except Exception:  # noqa: BLE001
-            continue
-    if not meshes:
-        out["failure_reason"] = "extrude_polygon_failed_all"
-        return out
-    merged = trimesh.util.concatenate(meshes) if len(meshes) > 1 else meshes[0]
-    merged.visual.face_colors = np.tile(
-        np.array(rgba, dtype=np.uint8), (len(merged.faces), 1)
-    )
-    out["extrusion_s"] = time.perf_counter() - t
-    out["vertex_count"] = int(len(merged.vertices))
-    out["face_count"] = int(len(merged.faces))
-    out["mesh"] = merged
-    return out
-
-
-# ---------------------------------------------------------------------------
-# Candidate C: rasterio polygonize -> manifold3d CrossSection -> Manifold
-# ---------------------------------------------------------------------------
-
-
-def _rasterio_shapes_to_contours(mask: np.ndarray):
-    """Yield ``(contours, polygon_index, hole_count)`` per connected component.
-
-    ``contours`` is a list of (N,2) float64 arrays — one outer ring + N holes.
-    Y is flipped so it shares the s11 world-space convention.
-    """
-    from rasterio.features import shapes as rio_shapes
-
-    h = mask.shape[0]
-    out = []
-    idx = 0
-    for geom, val in rio_shapes(
-        mask.astype(np.uint8), mask=mask.astype(bool), connectivity=4
-    ):
-        if val != 1:
-            continue
-        rings = geom["coordinates"]
-        if not rings:
-            continue
-        contours = []
-        for ring in rings:
-            arr = np.asarray(ring, dtype=np.float64)
-            if len(arr) >= 2 and np.allclose(arr[0], arr[-1]):
-                arr = arr[:-1]
-            arr[:, 1] = h - arr[:, 1]  # flip Y to world-space
-            if len(arr) >= 3:
-                contours.append(arr)
-        if contours:
-            out.append((contours, idx, len(contours) - 1))
-            idx += 1
-    return out
-
-
-def _manifold_to_trimesh(manifold, rgba):
-    """Convert a ``manifold3d.Manifold`` to a ``trimesh.Trimesh``.
-
-    Manifold's mesh exports vertex_properties (Nv, 3) and tri_verts (Nt, 3).
-    """
-    import trimesh
-
-    if manifold.is_empty():
-        return None
-    mesh = manifold.to_mesh()
-    verts = np.asarray(mesh.vert_properties, dtype=np.float64)
-    tris = np.asarray(mesh.tri_verts, dtype=np.int64)
-    if verts.size == 0 or tris.size == 0:
-        return None
-    if verts.shape[1] > 3:
-        verts = verts[:, :3]
-    tm = trimesh.Trimesh(vertices=verts, faces=tris, process=False)
-    tm.visual.face_colors = np.tile(
-        np.array(rgba, dtype=np.uint8), (len(tm.faces), 1)
-    )
-    return tm
-
-
-def candidate_rasterio_manifold3d(
-    mask: np.ndarray, total_layers: int = 25, rgba=(255, 0, 0, 255)
-) -> Dict[str, Any]:
-    """rasterio polygonize + manifold3d CrossSection.extrude."""
-    out: Dict[str, Any] = {
-        "polygonize_s": 0.0,
-        "extrusion_s": 0.0,
-        "polygon_count": 0,
-        "hole_count": 0,
-        "component_count": 0,
-        "vertex_count": 0,
-        "face_count": 0,
-        "polygons_xy_area": 0.0,
-        "mesh": None,
-    }
-    if not np.any(mask):
-        out["failure_reason"] = "empty_mask"
-        return out
-
-    try:
-        import manifold3d as m3d
-    except Exception as exc:  # noqa: BLE001
-        out["failure_reason"] = f"manifold3d_import: {type(exc).__name__}: {exc}"
-        return out
-
-    t = time.perf_counter()
-    try:
-        components = _rasterio_shapes_to_contours(mask)
-    except Exception as exc:  # noqa: BLE001
-        out["failure_reason"] = f"rasterio_shapes: {type(exc).__name__}: {exc}"
-        return out
-    out["polygonize_s"] = time.perf_counter() - t
-    out["component_count"] = len(components)
-    out["polygon_count"] = len(components)  # one Polygon per component
-    out["hole_count"] = sum(c[2] for c in components)
-
-    if not components:
-        out["failure_reason"] = "rasterio_no_components"
-        return out
-
-    # Compute exact polygon area via shoelace (outer minus holes).
-    total_area = 0.0
-    for contours, _, _ in components:
-        outer_a = abs(_polygon_area_signed(contours[0]))
-        hole_a = sum(abs(_polygon_area_signed(c)) for c in contours[1:])
-        total_area += max(0.0, outer_a - hole_a)
-    out["polygons_xy_area"] = total_area
-
-    # CrossSection accepts a sequence of contours; with FillRule.EvenOdd I
-    # don't need to worry about per-ring winding direction. Per-component
-    # construction keeps holes correctly paired with their outer ring.
-    t = time.perf_counter()
-    try:
-        manifolds = []
-        for contours, _, _ in components:
-            cs = m3d.CrossSection(contours, m3d.FillRule.EvenOdd)
-            man = cs.extrude(float(total_layers))
-            if not man.is_empty():
-                manifolds.append(man)
-        if not manifolds:
-            out["failure_reason"] = "manifold_extrude_empty"
-            return out
-        # Compose all per-component manifolds into one for a single export.
-        combined = m3d.Manifold.compose(manifolds)
-    except Exception as exc:  # noqa: BLE001
-        out["failure_reason"] = f"manifold_extrude: {type(exc).__name__}: {exc}"
-        return out
-    try:
-        tm = _manifold_to_trimesh(combined, rgba)
-    except Exception as exc:  # noqa: BLE001
-        out["failure_reason"] = f"manifold_to_trimesh: {type(exc).__name__}: {exc}"
-        return out
-    out["extrusion_s"] = time.perf_counter() - t
-    if tm is None:
-        out["failure_reason"] = "manifold_empty_mesh"
-        return out
-    out["vertex_count"] = int(len(tm.vertices))
-    out["face_count"] = int(len(tm.faces))
-    out["mesh"] = tm
     return out
 
 
@@ -938,8 +662,6 @@ def candidate_pyclipper_trimesh(
 
 CANDIDATES: Dict[str, Callable[..., Dict[str, Any]]] = {
     "shapely_fallback": candidate_shapely_fallback,
-    "rasterio_trimesh": candidate_rasterio_trimesh,
-    "rasterio_manifold3d": candidate_rasterio_manifold3d,
     "pyclipper_trimesh": candidate_pyclipper_trimesh,
 }
 
@@ -1063,9 +785,7 @@ def _format_pct(x: float) -> str:
 
 def _candidate_label(name: str) -> str:
     return {
-        "shapely_fallback": "A. shapely_fallback (current prod)",
-        "rasterio_trimesh": "B. rasterio + trimesh.extrude_polygon",
-        "rasterio_manifold3d": "C. rasterio + manifold3d.extrude",
+        "shapely_fallback": "A. shapely_fallback (V1)",
         "pyclipper_trimesh": "D. pyclipper + trimesh.extrude_polygon",
     }.get(name, name)
 
@@ -1112,11 +832,11 @@ def render_markdown(
         )
     lines.append("")
     lines.append(
-        "Install commands used for this spike (NOT added to `requirements.txt`):"
+        "Optional dependency for candidate D:"
     )
     lines.append("")
     lines.append("```")
-    lines.append(".venv/bin/pip install rasterio manifold3d pyclipper")
+    lines.append(".venv/bin/pip install pyclipper")
     lines.append("```")
     lines.append("")
     lines.append("## Inputs")
@@ -1302,204 +1022,14 @@ def render_markdown(
                 )
             lines.append("")
 
-    lines.append("## Acceptance answers")
+    lines.append("## Historical comparison")
     lines.append("")
     lines.append(
-        "These conclusions are filled in by `scripts/spike_glb_mesh_library_eval.py` "
-        "based on the per-fixture rows above; the exact wording is in the body of "
-        "the script's `_render_conclusions()` so the report stays in sync with the "
-        "measured numbers. See the **Conclusions** section below."
+        "The original B and C measurements are in "
+        "`progress/glb-preview-mesh-library-spike.json`. Inspect the original driver "
+        "with `git show 7a610c320:scripts/spike_glb_mesh_library_eval.py`."
     )
-    lines.append("")
-    lines.append(_render_conclusions(rows))
-    lines.append("")
-    lines.append("## Sanity checks (not benchmarks)")
-    lines.append("")
-    lines.append(
-        "All four candidates produce trimesh.Scene-consumable meshes whose "
-        "`xy_area_err` and `volume_err` columns above are zero on every "
-        "fixture (mask sum = polygon area = mesh volume / total_layers). The "
-        "in-memory `Scene.export(file_type='glb')` succeeded for every "
-        "non-failing run, so `glb_ok = yes` is the trimesh writer signing off "
-        "on the mesh topology — I do not write the GLB to disk because the "
-        "spike must not touch `OUTPUT_DIR`."
-    )
-    lines.append("")
     return "\n".join(lines)
-
-
-def _render_conclusions(rows: List[CandidateResult]) -> str:
-    """Synthesize answers to the spike's six acceptance questions.
-
-    Pure data summarisation: this only inspects ``rows`` (the measurement
-    table) and a fixed library-fact dict; no external state.
-    """
-    by_pair: Dict[Tuple[str, str], CandidateResult] = {
-        (r.fixture, r.candidate): r for r in rows
-    }
-    fixtures = sorted({r.fixture for r in rows})
-    candidates = ["shapely_fallback", "rasterio_trimesh", "rasterio_manifold3d", "pyclipper_trimesh"]
-
-    # Q4: average speedup vs shapely_fallback (geometric mean to dampen outliers)
-    def _avg_speedup(candidate: str) -> Optional[float]:
-        ratios = []
-        for f in fixtures:
-            base = by_pair.get((f, "shapely_fallback"))
-            cand = by_pair.get((f, candidate))
-            if base is None or cand is None or base.total_s <= 0 or cand.total_s <= 0:
-                continue
-            if cand.failure_reason or base.failure_reason:
-                continue
-            ratios.append(base.total_s / cand.total_s)
-        if not ratios:
-            return None
-        return float(np.exp(np.mean(np.log(ratios))))
-
-    speedups = {c: _avg_speedup(c) for c in candidates if c != "shapely_fallback"}
-
-    out: List[str] = []
-    out.append("### Conclusions")
-    out.append("")
-    out.append(
-        "1. **Most promising replacement.** "
-    )
-    if speedups.get("rasterio_manifold3d") and speedups["rasterio_manifold3d"] >= 1.5:
-        out.append(
-            "   - `rasterio` polygonize + `manifold3d` extrusion is the fastest end-to-end "
-            "candidate on the measured fixtures (geometric-mean total speedup "
-            f"≈ **{speedups['rasterio_manifold3d']:.2f}x** vs the current Shapely fallback). "
-        )
-    elif speedups.get("rasterio_trimesh") and speedups["rasterio_trimesh"] >= 1.2:
-        out.append(
-            "   - `rasterio` polygonize + `trimesh.extrude_polygon` is the fastest measured "
-            f"candidate (geometric-mean total speedup ≈ **{speedups['rasterio_trimesh']:.2f}x** "
-            "vs the current Shapely fallback). `manifold3d` did not beat it on these fixtures."
-        )
-    else:
-        out.append(
-            "   - No candidate produced a meaningful end-to-end speedup over the current "
-            "Shapely fallback on the measured fixtures. "
-        )
-    out.append("")
-    out.append("2. **Geometric semantics for 1-px strips, isolated pixels, holes, transparency.**")
-    out.append(
-        "   - Confirmed: `rasterio.features.shapes` traces pixel *corners* (not centers, "
-        "unlike `cv2.findContours`). Standalone smoke checks in this spike show isolated "
-        "pixels, 1-px strips, and interior holes round-trip with mask-area = polygon-area. "
-        "Transparency is handled upstream by `mask_solid`; both rasterio and pyclipper "
-        "consume the same mask, so transparency semantics are identical to today."
-    )
-    out.append("")
-    out.append("3. **Avoidance of Python O(N²) hole pairing.**")
-    out.append(
-        "   - The current production kernel does not have an O(N²) hole-pairing loop in "
-        "this file; holes are recovered implicitly by `shapely.unary_union`. The library "
-        "candidates also avoid such a loop: `rasterio.features.shapes` returns each "
-        "component's outer ring with its inner rings already grouped, and `manifold3d` "
-        "processes them as a single multi-contour `CrossSection`."
-    )
-    out.append("")
-    out.append("4. **Speed on the reference-image masks.**")
-    for cand_name, sp in speedups.items():
-        if sp is None:
-            out.append(f"   - `{cand_name}`: no usable measurement (all runs failed).")
-        else:
-            out.append(
-                f"   - `{cand_name}`: geometric-mean total speedup ≈ **{sp:.2f}x** "
-                "(see per-fixture tables for raw numbers and per-stage breakdown)."
-            )
-    out.append("")
-    out.append("5. **Packaging / deployment risk.**")
-    out.append(
-        "   - `rasterio` ships its own GDAL wheels for Linux, macOS and Windows on PyPI "
-        "(installed cleanly here without a system GDAL). Wheel size is large (~22 MB on "
-        "macOS arm64) but acceptable for a desktop install. Conda-forge is the alternative "
-        "for stricter environments."
-    )
-    out.append(
-        "   - `manifold3d` ships pre-built nanobind wheels per OS / arch (the macOS arm64 "
-        "wheel is ~880 KB here). Smaller risk than `rasterio`, but still a native dep."
-    )
-    out.append(
-        "   - `pyclipper` is a small native wheel and well-established. Listed only as a "
-        "polygonize-only research bound; not the recommended end-to-end candidate."
-    )
-    out.append(
-        "   - `osgeo` (GDAL Python bindings) was NOT installed; building it standalone on "
-        "macOS is non-trivial and `rasterio` already vendors GDAL. Dropping `osgeo` from "
-        "consideration is a deliberate choice."
-    )
-    out.append("")
-    out.append(
-        "   **Wheel matrix on PyPI (verified via `pypi.org/pypi/<pkg>/json` on the day "
-        "this report was generated):**"
-    )
-    out.append("")
-    out.append("   | Package | Latest | Python | macOS arm64 | macOS x86_64 | manylinux x86_64 | manylinux aarch64 | Windows amd64 | Windows arm64 |")
-    out.append("   | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
-    out.append(
-        "   | `rasterio` | 1.5.0 | cp312 / cp313 / cp314 | yes (`macosx_14_0_arm64`) | "
-        "yes (`macosx_15_0_x86_64`) | yes (`manylinux_2_28`) | yes (`manylinux_2_28`) | yes | yes |"
-    )
-    out.append(
-        "   | `rasterio` | 1.4.4 | cp310 – cp314 | yes | yes | yes | yes | yes | yes |"
-    )
-    out.append(
-        "   | `manifold3d` | 3.5.0 | cp39 – cp314 | yes (`macosx_11_0_arm64`) | "
-        "yes (`macosx_10_14_x86_64`) | yes (`manylinux_2_27/2_28`) | yes (`manylinux_2_26/2_28`) | yes | **no** |"
-    )
-    out.append("")
-    out.append(
-        "   **Implications**: Linux/macOS/Windows-amd64 (≥99 % of the user base) are "
-        "covered by official PyPI wheels for both deps. The single gap is **Windows arm64 "
-        "× manifold3d** — the dispatcher already handles this by falling back to "
-        "`shapely_v1` automatically when the v2 import fails, so Windows arm64 users "
-        "stay on the proven path until upstream ships a wheel. I also keep cp310/cp311 "
-        "support reachable by pinning `rasterio<=1.4.4` if the team decides to keep "
-        "older Python alive."
-    )
-    out.append("")
-    out.append("6. **Recommended minimum if I proceed.**")
-    if speedups.get("rasterio_manifold3d") and speedups["rasterio_manifold3d"] >= 1.5:
-        out.append(
-            "   - Promote `rasterio + manifold3d` into a follow-up formal spec. "
-            "Minimum implementation surface: a new helper `_build_color_extruded_mesh_v2` "
-            "guarded by a feature flag, with a side-by-side regression harness over the "
-            "current converter regression checklist (LUT formats, `color_contours` parity, "
-            "session-scoped output paths)."
-        )
-        out.append(
-            "   - **Open items the spec must address before merge**: (a) `manifold3d.Mesh` "
-            "returns a single concatenated component per call, but s11 requires *one* "
-            "`trimesh` per colour with a uniform RGBA — confirmed working in this spike; "
-            "(b) z-axis convention in `Manifold.extrude` extrudes along +Z starting at z=0 "
-            "matching the existing `min_z` reset in `generate_segmented_glb`; (c) "
-            "`cache['color_contours']` is still produced via `cv2.findContours` and is "
-            "independent of the mesh kernel choice, so this swap does not need to touch "
-            "the contour side-channel; (d) backing-plate path uses the same kernel via "
-            "`_build_backing_plate_mesh(... total_layers=1)` and inherits any speedup "
-            "automatically."
-        )
-    elif speedups.get("rasterio_trimesh") and speedups["rasterio_trimesh"] >= 1.2:
-        out.append(
-            "   - Promote `rasterio + trimesh.extrude_polygon`. The extrusion stage stays "
-            "on the existing trimesh dependency, so packaging risk is bounded to adding "
-            "`rasterio`. Skip `manifold3d` until a measurement supports the extra dep."
-        )
-    else:
-        out.append(
-            "   - **Do not proceed.** No measured library combination outperforms the "
-            "current Shapely fallback by enough to justify a new native dependency. Pause "
-            "the effort; do NOT revert to a hand-written Python/C++ kernel — the existing "
-            "Shapely path is the right floor for now."
-        )
-    out.append("")
-    return "\n".join(out)
-
-
-# ---------------------------------------------------------------------------
-# main
-# ---------------------------------------------------------------------------
 
 
 def _aggregate_all_colors(
@@ -1563,10 +1093,7 @@ def _run_end_to_end_for_kernel(
 
     # Toggle the kernel via env var; the prod dispatcher reads it on every call.
     prev_value = os.environ.get("LUMINA_GLB_KERNEL")
-    if kernel == "v1":
-        os.environ.pop("LUMINA_GLB_KERNEL", None)
-    else:
-        os.environ["LUMINA_GLB_KERNEL"] = kernel
+    os.environ["LUMINA_GLB_KERNEL"] = kernel
 
     try:
         from core.pipeline.s11_glb_preview import generate_segmented_glb

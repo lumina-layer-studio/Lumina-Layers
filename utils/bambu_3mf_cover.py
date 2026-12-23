@@ -42,7 +42,7 @@ __all__ = [
 
 
 class PlatePreviewRenderer:
-    """Bounded NumPy depth rasterizer for native top and object-picking images.
+    """Render top and object-picking images with the native depth rasterizer.
 
     The orthographic camera covers the printable bed, with +Y upward. Picking
     stores model_instance.identify_id in little-endian RGB, with alpha 255;
@@ -71,8 +71,18 @@ class PlatePreviewRenderer:
         identify_id: int, transform: list[float] | tuple[float, ...] | None = None,
     ) -> None:
         """Project actual triangles, preserving concavities, holes and occlusion."""
-        points = np.asarray(vertices, dtype=np.float64)
-        face_indices = np.asarray(faces)
+        from lumina_kernels import project_plate
+
+        # Merged plates can pair float64 positions with uint32 indices. Widen
+        # indices for the double-precision overload to preserve pixel coverage.
+        raw_points = np.asarray(vertices)
+        raw_faces = np.asarray(faces)
+        if raw_points.dtype == np.float32 and raw_faces.dtype == np.uint32:
+            points = np.ascontiguousarray(raw_points)
+            face_indices = np.ascontiguousarray(raw_faces)
+        else:
+            points = np.ascontiguousarray(raw_points, dtype=np.float64)
+            face_indices = np.ascontiguousarray(raw_faces, dtype=np.int64)
         for name, values in (("vertices", points), ("faces", face_indices)):
             if values.size and (values.ndim != 2 or values.shape[1] != 3):
                 raise ValueError(f"Preview {name} must have shape (N, 3)")
@@ -80,47 +90,18 @@ class PlatePreviewRenderer:
             return
         if not 0 <= identify_id <= 0xFFFFFF:
             raise ValueError("Native picking identify_id must fit in 24 bits")
-        if transform is not None:
-            matrix = np.asarray(transform, dtype=np.float64)
-            points = points @ matrix[:9].reshape(3, 3) + matrix[9:]
-        projected = points.copy()
-        projected[:, 0] = (points[:, 0] - self._center[0]) * self._scale + self.size / 2
-        projected[:, 1] = (self._center[1] - points[:, 1]) * self._scale + self.size / 2
-        triangles = projected[face_indices]
-        a, b, c = triangles[:, 0], triangles[:, 1], triangles[:, 2]
-        denominator = (b[:, 1] - c[:, 1]) * (a[:, 0] - c[:, 0]) + (c[:, 0] - b[:, 0]) * (a[:, 1] - c[:, 1])
-        lower = np.maximum(np.ceil(triangles[:, :, :2].min(axis=1) - .5), 0).astype(np.int64)
-        upper = np.minimum(np.floor(triangles[:, :, :2].max(axis=1) - .5), self.size - 1).astype(np.int64)
-        widths = np.maximum(upper - lower + 1, 0)
-        counts = widths[:, 0] * widths[:, 1]
-        active = (np.abs(denominator) > 1e-12) & (counts > 0)
-        triangles, denominator, lower, widths, counts = (
-            value[active] for value in (triangles, denominator, lower, widths, counts)
+        project_plate(
+            points,
+            face_indices,
+            color,
+            identify_id,
+            transform,
+            self._center,
+            self._scale,
+            self._depth,
+            self._top,
+            self._pick,
         )
-        cumulative = np.cumsum(counts)
-        pick_color = (identify_id & 255, (identify_id >> 8) & 255, (identify_id >> 16) & 255, 255)
-        start = 0
-        while start < len(triangles):
-            # At most one canvas worth of fragments per vectorized batch.
-            previous = int(cumulative[start - 1]) if start else 0
-            end = max(start + 1, int(np.searchsorted(cumulative, previous + self.size ** 2, side="right")))
-            n = counts[start:end]
-            indices = np.repeat(np.arange(start, end), n)
-            offsets = np.arange(int(n.sum())) - np.repeat(np.cumsum(n) - n, n)
-            x = lower[indices, 0] + offsets % widths[indices, 0]
-            y = lower[indices, 1] + offsets // widths[indices, 0]
-            a, b, c = triangles[indices, 0], triangles[indices, 1], triangles[indices, 2]
-            px, py = x + .5 - c[:, 0], y + .5 - c[:, 1]
-            wa = ((b[:, 1] - c[:, 1]) * px + (c[:, 0] - b[:, 0]) * py) / denominator[indices]
-            wb = ((c[:, 1] - a[:, 1]) * px + (a[:, 0] - c[:, 0]) * py) / denominator[indices]
-            inside = (wa >= -1e-9) & (wb >= -1e-9) & (wa + wb <= 1 + 1e-9)
-            pixels = (y * self.size + x)[inside]
-            z = (wa * a[:, 2] + wb * b[:, 2] + (1 - wa - wb) * c[:, 2])[inside]
-            np.maximum.at(self._depth, pixels, z)
-            visible = pixels[z >= self._depth[pixels]]
-            self._top[visible] = (*color, 255)
-            self._pick[visible] = pick_color
-            start = end
 
     def images(self) -> tuple[Image.Image, Image.Image]:
         """Return aligned RGBA images without introducing picking edge colors."""

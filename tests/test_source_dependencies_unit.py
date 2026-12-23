@@ -25,7 +25,7 @@ def runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         "--only-binary=fatcat-metadata,neroued-3mf,lumina-svg-core,neroued-vectorizer,lumina-kernels\n"
         "fastapi\nuvicorn\nnumpy\nPillow\npillow-heif>=0.18.0\nrawpy>=0.21.0\n"
         f"fatcat-metadata=={FATCAT_VERSION}\nneroued-3mf=={FATCAT_WRITER_VERSION}\n"
-        "lumina-svg-core==0.3.5\nneroued-vectorizer>=0.3.0\nlumina-kernels==0.1.0\n",
+        "lumina-svg-core==0.3.5\nneroued-vectorizer>=0.3.0\nlumina-kernels==0.1.1\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(source_dependencies, "REQUIREMENTS", requirements)
@@ -42,7 +42,7 @@ def runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         "fastapi": "0.115.0", "uvicorn": "0.35.0", "numpy": "2.2.0",
         "Pillow": "11.0.0", "fatcat-metadata": FATCAT_VERSION,
         "neroued-3mf": FATCAT_WRITER_VERSION, "lumina-svg-core": "0.3.5",
-        "neroued-vectorizer": "0.3.0", "lumina-kernels": "0.1.0",
+        "neroued-vectorizer": "0.3.0", "lumina-kernels": "0.1.1",
     }
 
     def version(name: str) -> str:
@@ -68,7 +68,9 @@ def runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         "neroued_3mf": SimpleNamespace(),
         "lumina_svg_core": SimpleNamespace(),
         "neroued_vectorizer": SimpleNamespace(),
-        "lumina_kernels": SimpleNamespace(),
+        "lumina_kernels": SimpleNamespace(
+            trace_mask=lambda: None, rasterize_touched=lambda: None, project_plate=lambda: None,
+        ),
     }
     original_import = importlib.import_module
 
@@ -82,6 +84,13 @@ def runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
 
     monkeypatch.setattr(importlib, "import_module", import_module)
     return source_dependencies, versions, modules
+
+
+@pytest.mark.parametrize("name", ["trace_mask", "rasterize_touched", "project_plate"])
+def test_missing_preview_kernel_reports_the_entry_point(runtime, name) -> None:
+    checker, _, modules = runtime
+    delattr(modules["lumina_kernels"], name)
+    assert checker.check_backend_dependencies() == [f"lumina-kernels: missing entry point {name}"]
 
 
 def test_optional_image_decoders_do_not_block_source_startup(runtime) -> None:

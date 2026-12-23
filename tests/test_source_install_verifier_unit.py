@@ -55,10 +55,10 @@ def test_clean_install_uses_frozen_lut_without_touching_user_library(
     monkeypatch.setattr(verify_source_install.subprocess, "run", lambda *args, **kwargs: None)
 
     def installed_distribution(name: str) -> SimpleNamespace:
-        if name in {"numba", "llvmlite"}:
+        if name in {"numba", "llvmlite", "rasterio"}:
             raise metadata.PackageNotFoundError(name)
         return SimpleNamespace(
-            version="0.1.0" if name == "lumina-kernels" else "test",
+            version="0.1.1" if name == "lumina-kernels" else "test",
             read_text=lambda filename: None,
         )
 

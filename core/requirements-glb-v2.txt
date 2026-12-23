@@ -1,4 +1,1 @@
-# Optional raster preview dependency. ``manifold3d`` is now a core runtime
-# dependency because final vector 3MF extrusion uses its exact indexed
-# triangulation to preserve slicer-visible contours.
-rasterio>=1.5.0
+# Compatibility path for desktop packaging. GLB V2 uses the runtime dependencies in requirements.txt.

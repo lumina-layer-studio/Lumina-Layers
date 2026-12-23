@@ -1,23 +1,11 @@
 """V2 mesh kernel unit tests for ``core/pipeline/s11_glb_preview.py``.
 
-Two independent test groups live here:
-
-* ``v2_helper`` — exercises ``_build_color_extruded_mesh_v2`` directly. These
-  tests SKIP when the optional dependencies (``rasterio.features``,
-  ``manifold3d``) are missing because they cannot be exercised without the
-  real native code. They cover the geometric contracts: empty mask, single
-  pixel, 1-px strip, hole, saddle / diagonal touch, RGBA face color.
-* ``dispatcher_fallback`` — exercises ``_build_color_extruded_mesh`` through
-  the dispatcher with monkeypatched flags. These ALWAYS run, even when v2
-  deps are missing, because the dispatcher itself is pure Python and the
-  fallback path it guards is the most important contract of this PR.
-
-Feature: glb-preview-mesh-kernel-optimization (v2)
+Exercise native geometry directly and simulate missing modules for the
+dispatcher fallback tests.
 """
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import struct
 from pathlib import Path
@@ -34,24 +22,6 @@ from core.pipeline import s11_glb_preview as s11
 # ---------------------------------------------------------------------------
 
 
-def _v2_deps_present() -> bool:
-    """Return True iff both ``rasterio.features`` and ``manifold3d`` import.
-
-    Uses ``importlib.util.find_spec`` which does NOT execute module code, so
-    we don't trigger any rasterio-on-import side effects (e.g. GDAL banner).
-    """
-    return bool(
-        importlib.util.find_spec("rasterio.features")
-        and importlib.util.find_spec("manifold3d")
-    )
-
-
-_V2_PRESENT = _v2_deps_present()
-_skip_no_v2 = pytest.mark.skipif(
-    not _V2_PRESENT,
-    reason="optional v2 deps (rasterio + manifold3d) not installed in this venv",
-)
-
 _RGBA = np.array([255, 0, 0, 255], dtype=np.uint8)
 _RGBA_GREEN = np.array([0, 255, 128, 200], dtype=np.uint8)
 
@@ -65,19 +35,14 @@ def _load_glb_json(path: Path) -> dict:
 
 
 @pytest.fixture
-def s11_caplog(caplog):
-    """Attach caplog.handler to the s11 structured logger.
+def s11_caplog(caplog, monkeypatch):
+    """Capture each warning once, even before application logging is configured."""
+    import logging
 
-    The lumina structured loggers have ``propagate=False`` (see
-    ``api/structured_logging.py`` ``configure_structured_logging``), so
-    pytest's default root caplog never sees their records. Tests that need
-    to assert on ``event=...`` extras MUST hook the named logger directly.
-    """
-    import logging as _logging
-
-    target = _logging.getLogger("lumina.core.pipeline.s11_glb_preview")
+    target = logging.getLogger("lumina.core.pipeline.s11_glb_preview")
+    monkeypatch.setattr(target, "propagate", False)
     target.addHandler(caplog.handler)
-    caplog.set_level(_logging.WARNING, logger=target.name)
+    caplog.set_level(logging.WARNING, logger=target.name)
     try:
         yield caplog
     finally:
@@ -97,7 +62,9 @@ def _reset_v2_import_cache(monkeypatch):
     monkeypatch.setattr(s11, "_V2_IMPORT_OK", None, raising=True)
     monkeypatch.setattr(s11, "_V2_IMPORT_ERROR", None, raising=True)
     monkeypatch.setattr(s11, "_V2_REQUESTED_UNAVAILABLE_LOGGED", False, raising=True)
+    s11._get_v2_mesh_kernel_modules.cache_clear()
     yield
+    s11._get_v2_mesh_kernel_modules.cache_clear()
 
 
 @pytest.fixture(autouse=True)
@@ -108,11 +75,10 @@ def _clear_kernel_env(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Group A: v2 helper geometric contracts (skip if deps missing)
+# Group A: v2 helper geometric contracts
 # ---------------------------------------------------------------------------
 
 
-@_skip_no_v2
 def test_v2_empty_mask_returns_none():
     """All-False mask must return None and not raise (R6.4)."""
     mask = np.zeros((8, 12), dtype=bool)
@@ -120,7 +86,6 @@ def test_v2_empty_mask_returns_none():
     assert out is None
 
 
-@_skip_no_v2
 def test_v2_single_pixel_emits_extrusion():
     """Isolated single True pixel produces an extruded box (R6.3)."""
     mask = np.zeros((10, 10), dtype=bool)
@@ -134,7 +99,6 @@ def test_v2_single_pixel_emits_extrusion():
     assert mesh.volume == pytest.approx(expected, rel=1e-6)
 
 
-@_skip_no_v2
 def test_v2_thin_1px_strip_preserved():
     """1-px strip must keep face_count >= 1 and exact area (R6.1, R11.2)."""
     mask = np.zeros((10, 30), dtype=bool)
@@ -146,7 +110,6 @@ def test_v2_thin_1px_strip_preserved():
     assert mesh.volume == pytest.approx(expected_volume, rel=1e-6)
 
 
-@_skip_no_v2
 def test_v2_interior_hole_preserved():
     """Interior 4-connectivity hole must remain unfilled (R6.2, R11.3)."""
     mask = np.zeros((20, 20), dtype=bool)
@@ -158,9 +121,8 @@ def test_v2_interior_hole_preserved():
     assert mesh.volume == pytest.approx(expected_volume, rel=1e-6)
 
 
-@_skip_no_v2
 def test_v2_saddle_diagonal_touch_does_not_collapse():
-    """Diagonally-touching pixels stay separate (rasterio connectivity=4)."""
+    """Diagonally-touching pixels stay separate (four-connectivity)."""
     mask = np.zeros((6, 6), dtype=bool)
     mask[1, 1] = True
     mask[2, 2] = True  # touches mask[1,1] only at the corner
@@ -170,7 +132,6 @@ def test_v2_saddle_diagonal_touch_does_not_collapse():
     assert mesh.volume == pytest.approx(expected_volume, rel=1e-6)
 
 
-@_skip_no_v2
 def test_v2_face_colors_match_rgba_input():
     """Every face SHALL be stamped with the input rgba (R3.3)."""
     mask = np.zeros((6, 6), dtype=bool)
@@ -181,7 +142,6 @@ def test_v2_face_colors_match_rgba_input():
     assert np.array_equal(mesh.visual.face_colors, expected)
 
 
-@_skip_no_v2
 def test_v2_can_skip_face_colors_for_material_only_export():
     """Material-only exporters can avoid allocating per-face preview colors."""
     mask = np.zeros((6, 6), dtype=bool)
@@ -198,16 +158,17 @@ def test_v2_can_skip_face_colors_for_material_only_export():
     assert not mesh.visual.defined
 
 
-@_skip_no_v2
-def test_v2_mesh_builder_caches_optional_imports(monkeypatch):
+def test_v2_mesh_builder_caches_native_imports(monkeypatch):
     """Repeated v2 mesh builds should not re-enter import machinery."""
     import builtins as _builtins
 
     s11._get_v2_mesh_kernel_modules.cache_clear()
     original_import = _builtins.__import__
-    import_counts = {"rasterio.features": 0, "manifold3d": 0}
+    import_counts = {"lumina_kernels": 0, "manifold3d": 0, "rasterio": 0}
 
     def counted_import(name, *args, **kwargs):
+        if name.startswith("rasterio."):
+            pytest.fail(f"unexpected import: {name}")
         if name in import_counts:
             import_counts[name] += 1
         return original_import(name, *args, **kwargs)
@@ -221,10 +182,9 @@ def test_v2_mesh_builder_caches_optional_imports(monkeypatch):
 
     assert first is not None
     assert second is not None
-    assert import_counts == {"rasterio.features": 1, "manifold3d": 1}
+    assert import_counts == {"lumina_kernels": 1, "manifold3d": 1, "rasterio": 0}
 
 
-@_skip_no_v2
 def test_v2_multiple_components_extrude_once_after_cross_section_compose(
     monkeypatch,
 ):
@@ -257,7 +217,6 @@ def test_v2_multiple_components_extrude_once_after_cross_section_compose(
     assert call_count["n"] == 1
 
 
-@_skip_no_v2
 def test_v2_multiple_components_can_compose_in_chunks(monkeypatch) -> None:
     import manifold3d as m3d  # type: ignore
 
@@ -359,7 +318,6 @@ def test_v2_spatial_vertex_sort_preserves_mesh_geometry() -> None:
     np.testing.assert_allclose(sorted_mesh.bounds, mesh.bounds)
 
 
-@_skip_no_v2
 def test_v2_segmented_glb_uses_material_color_without_color_attribute(
     monkeypatch,
     tmp_path: Path,
@@ -397,14 +355,12 @@ def test_v2_segmented_glb_uses_material_color_without_color_attribute(
     ]
 
 
-@_skip_no_v2
 def test_v2_invalid_mask_shape_returns_none():
     """1-D or 3-D mask is unsupported and must return None, not raise."""
     bad = np.zeros((3, 3, 3), dtype=bool)
     assert s11._build_color_extruded_mesh_v2(bad, height=3, total_layers=2, rgba=_RGBA) is None
 
 
-@_skip_no_v2
 def test_v2_volume_matches_v1_on_complex_mask():
     """v2 and v1 must agree on volume for an adversarial mask (R7.2 / R11.8 spirit)."""
     mask = np.zeros((24, 24), dtype=bool)
@@ -430,16 +386,13 @@ def test_v2_atomic_per_component_failure_aborts_color(
     to v1 producing the FULL mesh (volume / XY parity with v1, no partial
     geometry leak).
 
-    Mask has 3 disjoint blocks => 3 components in rasterio.features.shapes.
-    We monkeypatch ``manifold3d.CrossSection.extrude`` to fail on the
+    Mask has 3 disjoint blocks => 3 components in trace_mask.
+    I monkeypatch ``manifold3d.CrossSection.extrude`` to fail on the
     second call, simulating a single mid-loop component failure.
     """
-    if not _V2_PRESENT:
-        pytest.skip("optional v2 deps not installed")
-
     import manifold3d as m3d  # type: ignore
 
-    # 3 disjoint 4x4 blocks -> rasterio shapes returns 3 components.
+    # 3 disjoint 4x4 blocks -> trace_mask returns 3 components.
     mask = np.zeros((24, 24), dtype=bool)
     mask[2:6, 2:6] = True
     mask[2:6, 12:16] = True
@@ -524,7 +477,7 @@ def _simple_mask():
 def test_default_unset_resolves_to_v2(monkeypatch):
     """Empty env -> v2 path; v2 is the preview-performance baseline."""
     monkeypatch.delenv("LUMINA_GLB_KERNEL", raising=False)
-    assert s11._resolve_kernel_choice() == "rasterio_manifold3d"
+    assert s11._resolve_kernel_choice() == "native_v2"
 
 
 def test_default_unset_uses_v2_when_available(monkeypatch):
@@ -555,10 +508,10 @@ def test_v1_alias_resolves_to_shapely_v1(monkeypatch):
         assert s11._resolve_kernel_choice() == "shapely_v1", f"failed for {value!r}"
 
 
-def test_v2_alias_resolves_to_rasterio_manifold3d(monkeypatch):
-    for value in ("v2", "V2", "rasterio_manifold3d", "rasterio+manifold3d"):
+def test_v2_alias_resolves_to_native_v2(monkeypatch):
+    for value in ("v2", "V2", "native_v2", "rasterio_manifold3d", "rasterio+manifold3d"):
         monkeypatch.setenv("LUMINA_GLB_KERNEL", value)
-        assert s11._resolve_kernel_choice() == "rasterio_manifold3d", f"failed for {value!r}"
+        assert s11._resolve_kernel_choice() == "native_v2", f"failed for {value!r}"
 
 
 def test_auto_resolves_to_auto(monkeypatch):
@@ -578,7 +531,7 @@ def test_dispatcher_v2_unavailable_warns_and_falls_back(monkeypatch, s11_caplog)
     """LUMINA_GLB_KERNEL=v2 with missing deps SHALL fall back AND warn."""
     monkeypatch.setenv("LUMINA_GLB_KERNEL", "v2")
     monkeypatch.setattr(s11, "_V2_IMPORT_OK", False)
-    monkeypatch.setattr(s11, "_V2_IMPORT_ERROR", "ModuleNotFoundError: rasterio")
+    monkeypatch.setattr(s11, "_V2_IMPORT_ERROR", "ModuleNotFoundError: lumina_kernels")
 
     mesh = s11._build_color_extruded_mesh(_simple_mask(), height=8, total_layers=3, rgba=_RGBA)
     assert mesh is not None  # fell back to v1
@@ -606,7 +559,7 @@ def test_dispatcher_v2_unavailable_warning_latched_to_once_per_process(
     """
     monkeypatch.setenv("LUMINA_GLB_KERNEL", "v2")
     monkeypatch.setattr(s11, "_V2_IMPORT_OK", False)
-    monkeypatch.setattr(s11, "_V2_IMPORT_ERROR", "ModuleNotFoundError: rasterio")
+    monkeypatch.setattr(s11, "_V2_IMPORT_ERROR", "ModuleNotFoundError: lumina_kernels")
 
     # Simulate a 50-colour preview by calling the dispatcher 50 times with
     # different masks. Each call would, pre-latch, emit the WARNING.
@@ -639,23 +592,9 @@ def test_dispatcher_auto_unavailable_silent_fallback(monkeypatch, s11_caplog):
     monkeypatch.setattr(s11, "_V2_IMPORT_OK", None)  # force a real probe
     monkeypatch.setattr(s11, "_V2_IMPORT_ERROR", None)
 
-    # Simulate import failure by sabotaging __import__ so any internal
-    # ``import rasterio.features`` or ``import manifold3d`` raises.
     import sys
-    import builtins as _builtins
 
-    _orig_import = _builtins.__import__
-
-    def _force_import_fail(name, *args, **kwargs):
-        if name in {"rasterio", "rasterio.features", "manifold3d"}:
-            raise ModuleNotFoundError(f"forced: {name}")
-        return _orig_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(_builtins, "__import__", _force_import_fail)
-    # Ensure cached modules don't short-circuit __import__
-    for name in ("rasterio", "rasterio.features", "manifold3d"):
-        monkeypatch.delitem(sys.modules, name, raising=False)
-
+    monkeypatch.setitem(sys.modules, "lumina_kernels", None)
     mesh = s11._build_color_extruded_mesh(_simple_mask(), height=8, total_layers=3, rgba=_RGBA)
     assert mesh is not None  # fell back to v1
     events = [getattr(rec, "event", None) for rec in s11_caplog.records]
@@ -704,19 +643,8 @@ def test_v2_available_silent_does_not_warn_on_failure(monkeypatch, s11_caplog):
     monkeypatch.setattr(s11, "_V2_IMPORT_ERROR", None)
 
     import sys
-    import builtins as _builtins
 
-    _orig_import = _builtins.__import__
-
-    def _force_fail(name, *args, **kwargs):
-        if name in {"rasterio", "rasterio.features", "manifold3d"}:
-            raise ImportError(f"forced: {name}")
-        return _orig_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(_builtins, "__import__", _force_fail)
-    for name in ("rasterio", "rasterio.features", "manifold3d"):
-        monkeypatch.delitem(sys.modules, name, raising=False)
-
+    monkeypatch.setitem(sys.modules, "manifold3d", None)
     assert s11._v2_available(log_warning=False) is False
     events = [getattr(rec, "event", None) for rec in s11_caplog.records]
     assert "glb_kernel_v2_unavailable" not in events
@@ -728,19 +656,8 @@ def test_v2_available_default_does_warn_on_failure(monkeypatch, s11_caplog):
     monkeypatch.setattr(s11, "_V2_IMPORT_ERROR", None)
 
     import sys
-    import builtins as _builtins
 
-    _orig_import = _builtins.__import__
-
-    def _force_fail(name, *args, **kwargs):
-        if name in {"rasterio", "rasterio.features", "manifold3d"}:
-            raise ImportError(f"forced: {name}")
-        return _orig_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(_builtins, "__import__", _force_fail)
-    for name in ("rasterio", "rasterio.features", "manifold3d"):
-        monkeypatch.delitem(sys.modules, name, raising=False)
-
+    monkeypatch.setitem(sys.modules, "lumina_kernels", None)
     assert s11._v2_available() is False
     matching = [
         rec for rec in s11_caplog.records

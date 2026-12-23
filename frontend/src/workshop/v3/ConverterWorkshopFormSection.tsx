@@ -365,7 +365,11 @@ const ConverterWorkshopFormInner: React.FC = () => {
             />
           </label>
           <label className="flex flex-col gap-1 text-[var(--text-secondary)]">
-            <span>{isZh ? "挂孔直径" : "Hole diameter"} ({isZh ? "最大" : "max"} {maxHole} mm)</span>
+            <span>
+              {isZh
+                ? `挂孔直径 (最大 ${maxHole} mm)`
+                : `Hole diameter (max ${maxHole} mm)`}
+            </span>
             <input
               type="number"
               min={0}

@@ -581,7 +581,7 @@ export default function MaterialPickerDialog({
               <CalibrationThumbnail kind="materials" rgb={profile.estimated_rgb} display={profile.display} size="sm" />
               <span className="min-w-0 flex-1">
                 <LibraryCardIdentity {...identity} subtitle={[identity.brand, materialType, formatLayerHeightMm(profile.layer_height_mm)].filter(Boolean).join(" · ")}
-                  thumbnail={{ kind: "materials", rgb: profile.estimated_rgb, display: profile.display }} />
+                  thumbnail={{ kind: "materials", rgb: profile.estimated_rgb, display: profile.display }} showContributor={false} />
               </span>
             </span>
             <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
@@ -664,7 +664,7 @@ export default function MaterialPickerDialog({
           <CalibrationThumbnail kind="materials" rgb={summaryProfile.estimated_rgb} display={summaryProfile.display} size="sm" />
           <div className="min-w-0 flex-1">
             <LibraryCardIdentity {...identity} subtitle={[identity.brand, materialType, formatLayerHeightSummary(displayProfiles)].filter(Boolean).join(" · ")}
-              thumbnail={{ kind: "materials", rgb: summaryProfile.estimated_rgb, display: summaryProfile.display }} />
+              thumbnail={{ kind: "materials", rgb: summaryProfile.estimated_rgb, display: summaryProfile.display }} showContributor={false} />
           </div>
           <button
             type="button"

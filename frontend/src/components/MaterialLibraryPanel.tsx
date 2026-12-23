@@ -30,6 +30,9 @@ import type { SavedMaterialLibraryItem } from "../api/types";
 import { useI18n } from "../i18n/context";
 import { useSingleStageStore } from "../stores/singleStageStore";
 import { useWidgetStore } from "../stores/widgetStore";
+import { useResourceActivity } from "../hooks/useResourceActivity";
+import { useCommunityStore } from "../stores/communityStore";
+import { ResourceActivityActions } from "./ui/ResourceActivity";
 import { useResourceStore } from "../stores/resourceStore";
 
 import { normalizeResourceUrl } from "../utils/resourceUrl";
@@ -182,6 +185,17 @@ export default function MaterialLibraryPanel() {
   const listScrollRef = useRef<HTMLDivElement | null>(null);
   const [listScrolled, setListScrolled] = useState(false);
   const [materials, setMaterials] = useState<SavedMaterialLibraryItem[]>([]);
+  const references = useCommunityStore((state) => state.references.materials);
+  const referenceIds = useMemo(
+    () => materials
+      .map((item) => references[item.directory_name]?.resource_id)
+      .filter((id): id is string => Boolean(id)),
+    [materials, references],
+  );
+  useResourceActivity("materials", referenceIds, referenceIds.length > 0);
+  useEffect(() => {
+    if (materials.length > 0) void useCommunityStore.getState().loadReferences("materials");
+  }, [materials]);
   const identities = useMemo(() => new Map(materials.map((item) =>
     [item.directory_name, savedMaterialIdentity(item, lang, market)])), [materials, lang, market]);
   const [searchQuery, setSearchQuery] = useState("");
@@ -953,45 +967,69 @@ export default function MaterialLibraryPanel() {
                   const sourceTag =
                     item.sync_official || item.sync_channel === "official"
                       ? t("mat_gradient_library_card_official")
-                      : identity.contributor?.trim() ||
-                        (!item.sync_material_id &&
+                      : !identity.contributor &&
+                        !item.sync_material_id &&
                         (Boolean(item.stage_a_params_url) || (item.verification_count ?? 0) > 0)
-                          ? t("mat_gradient_library_card_self_calibrated")
-                          : null);
+                        ? t("mat_gradient_library_card_self_calibrated")
+                        : null;
                   const usageTotal = Number(item.usage_total ?? 0);
                   const usageTag =
                     usageTotal > 0
                       ? tRuntime("mat_gradient_library_card_used_count", { count: usageTotal })
                       : null;
                   const cardMeta = [codeTag, sourceTag, usageTag].filter(Boolean).join(" · ");
+                  const reference = references[item.directory_name];
+                  const isActive = selectionMode ? selected : detailDirectory === item.directory_name;
+                  const handleCardSelect = (trigger: HTMLButtonElement | null) => {
+                    if (selectionMode) {
+                      toggleMaterialSelection(item.directory_name);
+                    } else {
+                      detailTriggerRef.current = trigger;
+                      if (detailDirectory === item.directory_name) closeDetails();
+                      else setDetailDirectory(item.directory_name);
+                    }
+                  };
                   return (
-                    <button
-                      type="button"
+                    <article
                       key={item.directory_name}
-                      data-testid="material-library-item"
-                      aria-pressed={selectionMode ? selected : undefined}
-                      aria-expanded={!selectionMode ? detailDirectory === item.directory_name : undefined}
+                      data-active={isActive ? "true" : undefined}
                       onClick={(event) => {
-                        if (selectionMode) {
-                          toggleMaterialSelection(item.directory_name);
-                        } else {
-                          detailTriggerRef.current = event.currentTarget;
-                          if (detailDirectory === item.directory_name) closeDetails();
-                          else setDetailDirectory(item.directory_name);
+                        if (
+                          !(event.target instanceof Element) ||
+                          event.target.closest("button, a, input, select, textarea, [role=button]")
+                        ) {
+                          return;
                         }
+                        handleCardSelect(
+                          event.currentTarget.querySelector<HTMLButtonElement>("[data-testid='material-library-item']"),
+                        );
                       }}
-                      className={`${cardPadClass} material-library-card relative flex min-w-0 items-start gap-4 text-left transition-colors`}
+                      className={`${cardPadClass} material-library-card relative flex min-w-0 cursor-pointer flex-col transition-colors`}
                     >
-                      {selectionMode && <span aria-hidden="true" className={`flex h-5 w-5 shrink-0 items-center justify-center rounded border text-xs ${selected ? "border-blue-500 bg-blue-500 text-white" : "border-slate-300 dark:border-slate-600"}`}>{selected && <CheckIcon className="h-3.5 w-3.5" />}</span>}
-                      <CalibrationThumbnail kind="materials" rgb={item.estimated_rgb} display={item.display} />
-                      <span className="min-w-0 flex-1">
-                        <LibraryCardIdentity {...identity}
-                          subtitle={[identity.brand, item.material_type?.trim(), layerHeightLabel].filter(Boolean).join(" · ")}
-                          thumbnail={{ kind: "materials", rgb: item.estimated_rgb, display: item.display }} />
-                        {cardMeta && <span data-testid="material-library-card-meta" className="material-library-card-meta mt-1 block truncate text-xs tabular-nums">{cardMeta}</span>}
-                        {(materialDuplicateCounts.get(getMaterialIdentityKey(item)) ?? 0) > 1 && <span data-testid="material-library-duplicate-badge" className="material-library-card-meta mt-1 block text-[11px] tabular-nums">{formatCreatedAt(item.updated_at || item.created_at)}</span>}
-                      </span>
-                    </button>
+                      <button
+                        type="button"
+                        data-testid="material-library-item"
+                        aria-pressed={selectionMode ? selected : undefined}
+                        aria-expanded={!selectionMode ? detailDirectory === item.directory_name : undefined}
+                        onClick={(event) => handleCardSelect(event.currentTarget)}
+                        className="flex w-full min-w-0 flex-1 items-start gap-4 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                      >
+                        {selectionMode && <span aria-hidden="true" className={`flex h-5 w-5 shrink-0 items-center justify-center rounded border text-xs ${selected ? "border-blue-500 bg-blue-500 text-white" : "border-slate-300 dark:border-slate-600"}`}>{selected && <CheckIcon className="h-3.5 w-3.5" />}</span>}
+                        <CalibrationThumbnail kind="materials" rgb={item.estimated_rgb} display={item.display} />
+                        <span className="min-w-0 flex-1">
+                          <LibraryCardIdentity {...identity}
+                            subtitle={[identity.brand, item.material_type?.trim(), layerHeightLabel].filter(Boolean).join(" · ")}
+                            thumbnail={{ kind: "materials", rgb: item.estimated_rgb, display: item.display }} />
+                          {cardMeta && <span data-testid="material-library-card-meta" className="material-library-card-meta mt-1 block truncate text-xs tabular-nums">{cardMeta}</span>}
+                          {(materialDuplicateCounts.get(getMaterialIdentityKey(item)) ?? 0) > 1 && <span data-testid="material-library-duplicate-badge" className="material-library-card-meta mt-1 block text-[11px] tabular-nums">{formatCreatedAt(item.updated_at || item.created_at)}</span>}
+                        </span>
+                      </button>
+                      {reference && (
+                        <div className="mt-auto pt-3">
+                          <ResourceActivityActions kind="materials" resource={reference} />
+                        </div>
+                      )}
+                    </article>
                   );
                 })}
                   </div>

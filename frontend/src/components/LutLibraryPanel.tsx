@@ -23,6 +23,9 @@ import { useI18n } from "../i18n/context";
 import { tRuntime } from "../i18n/runtime";
 import { useLutDetailsStore } from "../stores/lutDetailsStore";
 import { useWidgetStore } from "../stores/widgetStore";
+import { useResourceActivity } from "../hooks/useResourceActivity";
+import { useCommunityStore } from "../stores/communityStore";
+import { ResourceActivityActions } from "./ui/ResourceActivity";
 import { useResourceStore } from "../stores/resourceStore";
 import Button from "./ui/Button";
 import MaterialArchiveGuide from "./ui/MaterialArchiveGuide";
@@ -115,6 +118,17 @@ export default function LutLibraryPanel() {
   }, [refreshCatalog]);
 
   const allItems = useMemo(() => flattenCatalog(catalog), [catalog]);
+  const references = useCommunityStore((state) => state.references.luts);
+  const referenceIds = useMemo(
+    () => allItems
+      .map((item) => references[item.name]?.resource_id)
+      .filter((id): id is string => Boolean(id)),
+    [allItems, references],
+  );
+  useResourceActivity("luts", referenceIds, referenceIds.length > 0);
+  useEffect(() => {
+    if (allItems.length > 0) void useCommunityStore.getState().loadReferences("luts");
+  }, [allItems]);
   const identities = useMemo(() => new Map(allItems.map((item) =>
     [item.path, localLutIdentity(item.manufacturer, item.name, lang, item.display, market)])), [allItems, lang, market]);
   const groupBrands = useMemo(() => new Map(groupItems(allItems, t("lut_library_unknown")).map((group) => [
@@ -279,16 +293,52 @@ export default function LutLibraryPanel() {
                         const identity = identities.get(item.path)!;
                         const thumbnail = { kind: "luts" as const, name: item.name, mode: item.color_mode, display: item.display };
                         const metric = resourceColorMode(item.color_mode, lang) || undefined;
-                        return <button key={item.path} type="button" data-testid="lut-library-card" aria-expanded={selectedPath === item.path}
-                        onClick={(event) => { triggerRef.current = event.currentTarget; if (selectedPath === item.path) closeDetails(); else setSelectedPath(item.path); }}
-                        className={`${cardPadClass} material-library-card flex min-w-0 flex-col items-stretch gap-3 text-left transition-colors`}>
-                        <span className="flex min-w-0 items-start gap-3.5">
-                          <CalibrationThumbnail {...thumbnail} />
-                          <LibraryCardIdentity {...identity} subtitle={[identity.brand, item.material_type || identity.materialType].filter(Boolean).join(" · ")}
-                            thumbnail={thumbnail} localVersion={item.local_version} showMeta={false} />
-                        </span>
-                        <LibraryCardPalette thumbnail={thumbnail} metric={metric} />
-                      </button>; })}
+                        const reference = references[item.name];
+                        const isExpandedCard = selectedPath === item.path;
+                        const handleCardToggle = (trigger: HTMLButtonElement | null) => {
+                          triggerRef.current = trigger;
+                          if (selectedPath === item.path) closeDetails();
+                          else setSelectedPath(item.path);
+                        };
+                        return (
+                          <article
+                            key={item.path}
+                            data-active={isExpandedCard ? "true" : undefined}
+                            onClick={(event) => {
+                              if (
+                                !(event.target instanceof Element) ||
+                                event.target.closest("button, a, input, select, textarea, [role=button]")
+                              ) {
+                                return;
+                              }
+                              handleCardToggle(
+                                event.currentTarget.querySelector<HTMLButtonElement>("[data-testid='lut-library-card']"),
+                              );
+                            }}
+                            className={`${cardPadClass} material-library-card flex min-w-0 cursor-pointer flex-col transition-colors`}
+                          >
+                            <button
+                              type="button"
+                              data-testid="lut-library-card"
+                              aria-expanded={isExpandedCard}
+                              onClick={(event) => handleCardToggle(event.currentTarget)}
+                              className="flex w-full min-w-0 flex-1 flex-col items-stretch gap-3 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                            >
+                              <span className="flex min-w-0 items-start gap-3.5">
+                                <CalibrationThumbnail {...thumbnail} />
+                                <LibraryCardIdentity {...identity} subtitle={[identity.brand, item.material_type || identity.materialType].filter(Boolean).join(" · ")}
+                                  thumbnail={thumbnail} localVersion={item.local_version} showMeta={false} />
+                              </span>
+                              <LibraryCardPalette thumbnail={thumbnail} metric={metric} />
+                            </button>
+                            {reference && (
+                              <div className="mt-auto pt-3">
+                                <ResourceActivityActions kind="luts" resource={reference} />
+                              </div>
+                            )}
+                          </article>
+                        );
+                      })}
                     </div>}
                   </SortableLibraryBrand>)}
                 </div>

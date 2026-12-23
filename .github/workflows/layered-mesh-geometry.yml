@@ -42,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-24.04","windows-2022","macos-15"]' || '["ubuntu-24.04","windows-2022"]') }}
+        runner: [ubuntu-24.04, windows-2022, macos-15]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     env:

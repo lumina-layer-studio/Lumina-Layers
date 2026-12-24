@@ -18,7 +18,6 @@ import {
   collectBugReportSourceFiles,
 } from "../utils/bugReportContext";
 import { loadPersistedLogs } from "../utils/clientLog";
-import { isUnsafeVisibleErrorText } from "../utils/visibleErrorText";
 import { useActionHistoryStore } from "../stores/actionHistoryStore";
 import Button from "./ui/Button";
 import Checkbox from "./ui/Checkbox";
@@ -49,10 +48,6 @@ function scheduleIdle(callback: () => void): void {
     }
   }
   setTimeout(callback, 0);
-}
-
-function isGenericStatusCodeMessage(message: string): boolean {
-  return isUnsafeVisibleErrorText(message);
 }
 
 /**
@@ -153,10 +148,7 @@ function CompactContextSummary({
               const fallbackMessage = apiStatusCodeToVisibleMessage(
                 typeof status === "number" ? status : null,
               );
-              const primaryMessage =
-                message && !isGenericStatusCodeMessage(message)
-                  ? message
-                  : fallbackMessage;
+              const primaryMessage = message || fallbackMessage;
               const primaryText = primaryMessage || entry.label;
               return (
                 <li key={`${entry.timestamp}-${idx}`}>

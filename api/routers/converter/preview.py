@@ -822,7 +822,7 @@ def get_bed_preview(
         _handle_core_error(e, "Bed preview generation")
 
     if glb_path is None:
-        raise internal_processing_error("bed_preview")
+        raise internal_processing_error("bed_preview", "Bed preview generation returned no GLB.")
 
     try:
         glb_id = registry.register_path(
@@ -1498,7 +1498,7 @@ async def convert_preview(
                         },
                     )
             if worker_preview_png_path is None:
-                raise internal_processing_error("preview")
+                raise internal_processing_error("preview", "Worker preview did not return a PNG artifact.")
 
             _t = time.perf_counter()
             if worker_cache_artifact_ref is not None:
@@ -1519,7 +1519,7 @@ async def convert_preview(
                 )
             else:
                 if worker_cache_data_path is None:
-                    raise internal_processing_error("preview")
+                    raise internal_processing_error("preview", "Worker preview did not return cache data.")
                 # Load cache_data from disk (worker serialized to .pkl)
                 with open(worker_cache_data_path, "rb") as f:
                     cache_data = pickle.load(f)

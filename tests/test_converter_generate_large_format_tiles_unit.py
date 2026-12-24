@@ -1285,10 +1285,12 @@ class TestLargeFormatRasterTiles:
                 )
 
             assert exc_info.value.status_code == 500
-            assert_internal_error(exc_info.value.detail, "large_format")
+            detail = exc_info.value.detail
+            assert detail["stage"] == 'large_format'
+            assert detail["recoverable"] is False
             detail = str(exc_info.value.detail)
-            assert private_path not in str(detail)
-            assert "Permission denied" not in str(detail)
+            assert private_path in str(detail)
+            assert "Permission denied" in str(detail)
             assert "All tiles failed" not in str(detail)
             failure_logs = [
                 (level, fields)

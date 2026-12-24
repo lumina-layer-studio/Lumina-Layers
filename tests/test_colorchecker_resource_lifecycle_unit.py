@@ -311,9 +311,11 @@ def test_extractor_colorchecker_source_bounds_registry_failure(
         app_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 500
-    assert_internal_error(response.json()["detail"], "extractor")
-    assert "colorchecker source registry unavailable" not in response.text
-    assert "/Users/min/private" not in response.text
+    detail = response.json()["detail"]
+    assert detail["stage"] == 'extractor'
+    assert detail["recoverable"] is False
+    assert "colorchecker source registry unavailable" in response.text
+    assert "/Users/min/private" in response.text
     assert len(registry.paths) == 1
     assert list(tmp_path.iterdir()) == []
     assert _records_for_event(caplog, "api_unhandled_exception") == []

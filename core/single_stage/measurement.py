@@ -4,23 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from math import isfinite
-from pathlib import PureWindowsPath
-import re
 from typing import Annotated, Any, Literal
-
-_HTTP_URL_RE = re.compile(r"https?://[^\s'\"()\[\]]+", re.IGNORECASE)
-_LOCAL_PATH_RE = re.compile(
-    r"(^|[\s'\"(\[=:])((?:/[^\s'\")\]])|~/|file:|[A-Za-z]:[\\/]|\\\\[^\s'\"()\[\]\\]+\\|\.\./|\.\.\\)"
-)
-
-
-def contains_local_path(text: str) -> bool:
-    scrubbed = _HTTP_URL_RE.sub(" ", text)
-    return bool(
-        scrubbed.startswith(("/", "~/", "file:", "../", "..\\"))
-        or PureWindowsPath(scrubbed).drive
-        or _LOCAL_PATH_RE.search(scrubbed)
-    )
 
 
 def _validate_vector(values: Any, label: str, *, positive: bool = False) -> int:
@@ -85,9 +69,6 @@ class BackingSnapshot(BackingVersion):
 
     def public_fields(self) -> dict[str, Any]:
         optics = self.optics.model_dump(include=set(Optics.model_fields), exclude_none=True)
-        ref = optics.get("response_curve_ref")
-        if isinstance(ref, str) and contains_local_path(ref):
-            optics.pop("response_curve_ref", None)
         return {
             "id": self.id, "revision": self.revision, "side": self.side,
             "thickness_mm": self.thickness_mm, "reflectance_ratio": self.reflectance_ratio,

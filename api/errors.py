@@ -95,10 +95,10 @@ def preview_session_expired(message: str = "Preview data has expired. Run previe
     })
 
 
-def internal_processing_error(stage: str) -> HTTPException:
+def internal_processing_error(stage: str, message: str | None = None) -> HTTPException:
     return HTTPException(500, detail={
         "code": "internal_processing_error", "stage": stage,
-        "message": "Processing failed. Use the request ID to locate the error.",
+        "message": message or "Processing failed. Use the request ID to locate the error.",
         "recoverable": False,
     })
 
@@ -108,7 +108,8 @@ def resource_error(exc: BaseException, stage: str) -> HTTPException | None:
     if is_allocation_error(exc):
         return HTTPException(507, detail={
             "code": "processing_out_of_memory", "stage": stage, "recoverable": True,
-            "message": "Reduce the target size or pixel density, or close other programs and retry.",
+            "message": "Reduce the target size or pixel density, or close other programs and retry. "
+                       f"{str(exc).strip()}".strip(),
         })
     if stage == "material_sync":
         if isinstance(exc, (httpx.HTTPStatusError, HTTPError)):
@@ -125,12 +126,12 @@ def resource_error(exc: BaseException, stage: str) -> HTTPException | None:
     if isinstance(exc, TimeoutError):
         return HTTPException(504, detail={
             "code": "processing_timeout", "stage": stage, "recoverable": True,
-            "message": "Processing timed out. Retry with a smaller input.",
+            "message": f"Processing timed out. Retry with a smaller input. {str(exc).strip()}".strip(),
         })
     if isinstance(exc, BrokenProcessPool):
         return HTTPException(503, detail={
             "code": "processing_worker_unavailable", "stage": stage, "recoverable": True,
-            "message": "The processing worker stopped. Retry the operation.",
+            "message": f"The processing worker stopped. Retry the operation. {str(exc).strip()}".strip(),
         })
     if not isinstance(exc, OSError):
         return None
@@ -144,7 +145,10 @@ def resource_error(exc: BaseException, stage: str) -> HTTPException | None:
     else:
         return None
     return HTTPException(status, detail={
-        "code": code, "stage": stage, "message": message, "recoverable": True,
+        "code": code,
+        "stage": stage,
+        "message": f"{message} {str(exc).strip()}".strip(),
+        "recoverable": True,
     })
 
 
@@ -336,4 +340,4 @@ def to_http_exception(exc: Exception, context: str) -> HTTPException:
             "code": exc.error_type, "recoverable": True,
             "message": "A required processing component is unavailable. Restart the application and retry, or repair the installation.",
         })
-    return internal_processing_error(context)
+    return internal_processing_error(context, str(exc).strip() or None)

@@ -305,7 +305,7 @@ def test_api_footprint_failure_keeps_successful_download_after_session_close(
     partial = client.post("/api/convert/batch", data=data, files=files)
     assert partial.status_code == 200, partial.text
     assert [item["status"] for item in partial.json()["results"]] == ["failed", "success"]
-    assert "injected" not in partial.text
+    assert "injected" in partial.text
     download_url = partial.json()["download_url"]
     downloaded = client.get(download_url)
     assert downloaded.status_code == 200

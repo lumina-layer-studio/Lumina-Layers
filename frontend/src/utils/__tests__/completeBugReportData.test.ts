@@ -116,7 +116,7 @@ it("keeps original server error details visible", () => {
   expect(apiErrorToVisibleMessage({ response: { status: 500, data: { detail } } })).toBe(detail);
 });
 
-it("exports complete log content without redaction or nested truncation", () => {
+it("exports complete log content without truncation", () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true }));
   const details = {

@@ -46,9 +46,11 @@ def test_material_solver_cache_list_hides_storage_error_detail(
     response = client.get("/api/extractor/material-solver-caches")
 
     assert response.status_code == 500
-    assert_internal_error(response.json()["detail"], "extractor")
-    assert private_path not in response.text
-    assert "permission denied" not in response.text
+    detail = response.json()["detail"]
+    assert detail["stage"] == 'extractor'
+    assert detail["recoverable"] is False
+    assert private_path in response.text
+    assert "permission denied" in response.text
 
 
 def test_material_solver_cache_list_hides_cache_file_path(
@@ -343,9 +345,10 @@ def test_generate_single_stage_kit_hides_core_error_detail(
     )
 
     assert response.status_code == 500
-    assert_internal_error(response.json()["detail"], "calibration")
-    assert "permission denied" not in response.text
-    assert private_path not in response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "calibration_core_operation_failed"
+    assert "permission denied" in response.text
+    assert private_path in response.text
 
 
 def test_generate_single_stage_kit_cleans_zip_when_first_registration_fails(

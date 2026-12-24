@@ -976,16 +976,16 @@ def build_report(
     case: ProfileCase,
     runs: list[dict[str, Any]],
 ) -> dict[str, object]:
-    """Build a report that excludes private absolute input/material paths.
+    """Build a complete JSON-serializable performance report.
 
-    构建不包含私有输入绝对路径和耗材目录名的报告。
+    构建完整且可序列化的性能报告。
 
     Args:
         case: Profile case metadata. 性能分析案例元数据。
         runs: Raw per-run measurements. 每轮原始测量结果。
 
     Returns:
-        Sanitized, JSON-serializable report. 已脱敏且可序列化的报告。
+        JSON-serializable report. 可序列化的报告。
 
     Raises:
         ValueError: If measured semantic snapshots differ between runs.
@@ -1042,6 +1042,7 @@ def build_report(
             for key in _THREAD_ENVIRONMENT_KEYS
         },
         "input": {
+            "path": str(case.input_path),
             "name": case.input_path.name,
             "sha256": _sha256_file(case.input_path),
             "kind": case.kind,
@@ -1050,6 +1051,7 @@ def build_report(
         },
         "materials": {
             "count": case.material_count,
+            "names": MATERIAL_PALETTES[case.material_count],
             "palette_sha256": hashlib.sha256(
                 "\n".join(MATERIAL_PALETTES[case.material_count]).encode("utf-8")
             ).hexdigest(),

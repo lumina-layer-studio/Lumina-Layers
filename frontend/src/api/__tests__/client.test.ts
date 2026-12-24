@@ -28,13 +28,12 @@ const jsonHeaders = {
 };
 
 describe("apiClient", () => {
-  it.each(["zh", "en"] as const)("localizes core dependencies without exposing module names in %s", language => {
+  it.each(["zh", "en"] as const)("preserves core dependency details in %s", language => {
     useSettingsStore.setState({ language });
     const message = apiErrorToVisibleMessage({ isAxiosError: true, response: {
       status: 502, data: { detail: { code: "core_dependency_error", message: "_lumina_svg_compensation", recoverable: true } },
     } });
-    expect(message).not.toContain("_lumina_svg_compensation");
-    expect(message).toContain(language === "zh" ? "组件" : "component");
+    expect(message).toContain("_lumina_svg_compensation");
   });
   it("keeps an interrupted fetch resource recoverable after its message is localized", () => {
     expect(extractApiErrorMeta(Object.assign(new Error("连接中断"), { response: { status: null } })))

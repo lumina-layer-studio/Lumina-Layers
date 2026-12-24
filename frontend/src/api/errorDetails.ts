@@ -110,7 +110,6 @@ const STRUCTURED_DETAIL_TRANSLATION_KEYS: ReadonlyMap<string, string> = new Map(
   ["preview_session_expired", "api_error_preview_expired"],
   ["processing_timeout", "api_error_processing_timeout"],
   ["processing_worker_unavailable", "api_error_worker_unavailable"],
-  ["core_dependency_error", "api_error_core_dependency"],
   ["processing_out_of_memory", "api_error_out_of_memory"],
   ["insufficient_storage", "api_error_storage_full"],
   ["file_permission_denied", "api_error_file_permission"],
@@ -246,6 +245,9 @@ function extractReadableDetail(data: unknown): string | null {
       return tRuntime(`project_material_${detailCode}`);
     }
     if (detailCode === "internal_processing_error") {
+      if (typeof detail.message === "string" && detail.message.trim()) {
+        return detail.message.trim();
+      }
       const stage = typeof detail.stage === "string" && ERROR_STAGES.has(detail.stage) ? detail.stage : "api";
       return tRuntime("api_error_internal_stage", { stage: tRuntime(`api_stage_${stage}`) });
     }

@@ -657,8 +657,8 @@ export const translations: Record<string, TranslationEntry> = {
     en: "Submit a bug ticket? It includes this error and your recent actions to help the developer find the cause.",
   },
   error_ticket_prompt_local: {
-    zh: "可以在 GitHub 提交问题，也可以先下载脱敏诊断包。应用不会自动上传。",
-    en: "Report this on GitHub or download a redacted diagnostics ZIP first. Nothing is uploaded automatically.",
+    zh: "可以在 GitHub 提交问题，也可以先下载完整诊断包。应用不会自动上传。",
+    en: "Report this on GitHub or download the complete diagnostics ZIP first. Nothing is uploaded automatically.",
   },
   error_ticket_prompt_submit: { zh: "提交工单", en: "Submit ticket" },
   error_ticket_prompt_dismiss: { zh: "暂不", en: "Not now" },
@@ -1965,11 +1965,11 @@ export const translations: Record<string, TranslationEntry> = {
     en: "Search GitHub Issues for similar reports. When opening an issue, describe the steps to reproduce it, what you expected and what happened.",
   },
   bug_report_issue_privacy: {
-    zh: "反馈上传已关闭。可在本地生成脱敏诊断包，只包含版本、当前页面、近期操作类型和 HTTP 状态码。Issue 公开可见，请检查后再自行附上 ZIP。",
-    en: "Uploads are disabled. The optional local ZIP contains only the version, current tab, recent action types and HTTP status codes. Issues are public. Review the ZIP before attaching it yourself.",
+    zh: "反馈上传已关闭。可在本地生成完整诊断包，包含版本、当前页面、近期操作、设置、错误详情和会话上下文。Issue 公开可见，请检查后再自行附上 ZIP。",
+    en: "Uploads are disabled. The optional local ZIP contains the version, current tab, recent operations, settings, error details and session context. Issues are public. Review the ZIP before attaching it yourself.",
   },
   bug_report_issue_preview: { zh: "预览诊断包内容", en: "Preview diagnostics" },
-  bug_report_issue_download: { zh: "下载脱敏诊断包", en: "Download redacted ZIP" },
+  bug_report_issue_download: { zh: "下载完整诊断包", en: "Download complete ZIP" },
   bug_report_issue_open: { zh: "前往 GitHub Issues", en: "Open GitHub Issues" },
   bug_report_issue_download_failed: {
     zh: "下载失败，请重试或从预览中复制诊断信息。",

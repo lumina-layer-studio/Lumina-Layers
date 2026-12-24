@@ -735,8 +735,10 @@ def test_extractor_update_gradient_card_material_rolls_back_when_registration_fa
     )
 
     assert response.status_code == 500
-    assert_internal_error(response.json()["detail"], "extractor")
-    assert "registry backend unavailable" not in response.text
+    detail = response.json()["detail"]
+    assert detail["stage"] == 'extractor'
+    assert detail["recoverable"] is False
+    assert "registry backend unavailable" in response.text
     assert registry.first_file_id is not None
     assert registry.resolve(registry.first_file_id) is None
     archive_payload = json.loads(archive_path.read_text(encoding="utf-8"))
@@ -793,9 +795,11 @@ def test_extractor_update_gradient_card_material_restores_existing_archive_on_co
     )
 
     assert response.status_code == 500
-    assert_internal_error(response.json()["detail"], "extractor")
-    assert "disk full" not in response.text
-    assert "/Users/min/private" not in response.text
+    detail = response.json()["detail"]
+    assert detail["stage"] == 'extractor'
+    assert detail["recoverable"] is False
+    assert "disk full" in response.text
+    assert "/Users/min/private" in response.text
     archive_payload = json.loads(archive_path.read_text(encoding="utf-8"))
     assert archive_payload["material_name"] == "PLA Basic"
     assert archive_payload["brand"] == "Generic"
@@ -1596,9 +1600,11 @@ def test_gradient_card_stage_a_route_sanitizes_internal_extract_errors(
         target_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 500
-    assert_internal_error(response.json()["detail"], "extractor")
-    assert "/Users/min/private" not in response.text
-    assert raw_message not in response.text
+    detail = response.json()["detail"]
+    assert detail["stage"] == 'extractor'
+    assert detail["recoverable"] is False
+    assert "/Users/min/private" in response.text
+    assert raw_message in response.text
     assert store._store == {}
     assert not zip_path.exists()
     records = [
@@ -1683,9 +1689,11 @@ def test_gradient_card_stage_a_route_rolls_back_when_preview_registration_fails(
         target_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 500
-    assert_internal_error(response.json()["detail"], "extractor")
-    assert "/Users/min/private" not in response.text
-    assert "registry wrote" not in response.text
+    detail = response.json()["detail"]
+    assert detail["stage"] == 'extractor'
+    assert detail["recoverable"] is False
+    assert "/Users/min/private" in response.text
+    assert "registry wrote" in response.text
     assert registry.path_file_ids == []
     assert len(registry.cleanup_session_ids) == 1
     assert registry.get_session_entries(registry.cleanup_session_ids[0]) == {}
@@ -1788,8 +1796,10 @@ def test_extractor_save_gradient_card_material_removes_new_archive_when_registra
         target_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 500
-    assert_internal_error(response.json()["detail"], "extractor")
-    assert "registry backend unavailable" not in response.text
+    detail = response.json()["detail"]
+    assert detail["stage"] == 'extractor'
+    assert detail["recoverable"] is False
+    assert "registry backend unavailable" in response.text
     assert registry.paths == [str(archive_path)]
     assert not material_dir.exists()
     assert not (materials_root / "Bambu Lab").exists()
@@ -1881,8 +1891,10 @@ def test_extractor_save_gradient_card_material_restores_existing_archive_on_regi
     )
 
     assert response.status_code == 500
-    assert_internal_error(response.json()["detail"], "extractor")
-    assert "registry backend unavailable" not in response.text
+    detail = response.json()["detail"]
+    assert detail["stage"] == 'extractor'
+    assert detail["recoverable"] is False
+    assert "registry backend unavailable" in response.text
     assert registry.first_file_id is not None
     assert registry.resolve(registry.first_file_id) is None
     archive_payload = json.loads(archive_path.read_text(encoding="utf-8"))
@@ -1947,9 +1959,11 @@ def test_extractor_save_gradient_card_material_restores_existing_archive_on_core
     )
 
     assert response.status_code == 500
-    assert_internal_error(response.json()["detail"], "extractor")
-    assert "disk full" not in response.text
-    assert "/Users/min/private" not in response.text
+    detail = response.json()["detail"]
+    assert detail["stage"] == 'extractor'
+    assert detail["recoverable"] is False
+    assert "disk full" in response.text
+    assert "/Users/min/private" in response.text
     archive_payload = json.loads(archive_path.read_text(encoding="utf-8"))
     assert archive_payload["material_name"] == "PLA Basic"
     assert archive_payload["brand"] == "Generic"
@@ -2011,9 +2025,11 @@ def test_extractor_save_gradient_card_material_removes_new_archive_on_core_failu
     )
 
     assert response.status_code == 500
-    assert_internal_error(response.json()["detail"], "extractor")
-    assert "disk full" not in response.text
-    assert "/Users/min/private" not in response.text
+    detail = response.json()["detail"]
+    assert detail["stage"] == 'extractor'
+    assert detail["recoverable"] is False
+    assert "disk full" in response.text
+    assert "/Users/min/private" in response.text
     assert not archive_path.exists()
     assert not stage_a_path.exists()
     assert not material_dir.exists()

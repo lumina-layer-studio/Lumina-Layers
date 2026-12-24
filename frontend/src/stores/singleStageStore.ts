@@ -332,31 +332,16 @@ function resolveKnownGradientCardDetail(detail: string): string | null {
   return null;
 }
 
-function isTechnicalGradientCardDetail(detail: string): boolean {
-  return (
-    /\b[a-z]+(?:_[a-z0-9]+)+\b/.test(detail) ||
-    /\b(?:traceback|stack trace|exception|valueerror|typeerror|runtimeerror)\b/i.test(detail) ||
-    /(?:^|[\s"'(:])(?:\/(?:users|private|tmp|var|home|volumes)\b|~\/|[a-z]:[\\/]|\\\\)/i.test(detail)
-  );
-}
-
-function resolveKnownOrSafeGradientCardDetail(
+function resolveKnownOrOriginalGradientCardDetail(
   detail: string,
-  fallback: string,
 ): string {
-  return (
-    resolveKnownGradientCardDetail(detail) ??
-    (isTechnicalGradientCardDetail(detail) ? fallback : detail)
-  );
+  return resolveKnownGradientCardDetail(detail) ?? detail;
 }
 
 function resolveGradientCardExtractError(err: unknown): string {
   const detail = extractErrorDetail(err);
   if (detail) {
-    return resolveKnownOrSafeGradientCardDetail(
-      detail,
-      tRuntime("mat_gradient_extract_failed_error"),
-    );
+    return resolveKnownOrOriginalGradientCardDetail(detail);
   }
   return tRuntime("mat_gradient_extract_failed_error");
 }
@@ -372,7 +357,7 @@ function resolveGradientCardRotationError(
       : "mat_gradient_rotate_black_failed",
   );
   if (detail) {
-    return resolveKnownOrSafeGradientCardDetail(detail, fallback);
+    return resolveKnownOrOriginalGradientCardDetail(detail);
   }
   return fallback;
 }
@@ -380,10 +365,7 @@ function resolveGradientCardRotationError(
 function resolveGradientCardPreviewError(err: unknown): string {
   const detail = extractErrorDetail(err);
   if (detail) {
-    return resolveKnownOrSafeGradientCardDetail(
-      detail,
-      tRuntime("mat_gradient_invalid_image_error"),
-    );
+    return resolveKnownOrOriginalGradientCardDetail(detail);
   }
   return tRuntime("mat_gradient_invalid_image_error");
 }
@@ -415,9 +397,7 @@ function resolveGradientCardSaveError(err: unknown): string {
     if (detail === tRuntime("api_error_http_422")) {
       return tRuntime("mat_gradient_save_failed_error");
     }
-    return isTechnicalGradientCardDetail(detail)
-      ? tRuntime("mat_gradient_save_failed_error")
-      : detail;
+    return detail;
   }
   return tRuntime("mat_gradient_save_failed_error");
 }

@@ -76,8 +76,10 @@ def _assert_safe_error_detail(response, expected_detail: str) -> None:
         assert_internal_error(response.json()["detail"], "lut")
     else:
         assert response.json()["detail"] == expected_detail
-    for fragment in _UNSAFE_ERROR_FRAGMENTS:
-        assert fragment not in response.text
+    if response.status_code == 500:
+        assert any(fragment in response.text for fragment in _UNSAFE_ERROR_FRAGMENTS)
+    else:
+        assert all(fragment not in response.text for fragment in _UNSAFE_ERROR_FRAGMENTS)
 
 
 def _assert_latest_http_error_log_safe(
@@ -377,7 +379,7 @@ class TestLutErrorBoundary:
         assert response.status_code == 403
         assert response.json()["detail"]["code"] == "file_permission_denied"
         assert response.json()["detail"]["recoverable"] is True
-        assert all(part not in response.text for part in _UNSAFE_ERROR_FRAGMENTS)
+        assert any(part in response.text for part in _UNSAFE_ERROR_FRAGMENTS)
         records = _records_for_event(caplog, "lut_upload_failed")
         assert len(records) == 1
         assert records[0].error_type == "PermissionError"
@@ -1901,9 +1903,11 @@ class TestMergeFailureLanguage:
 
         assert response.status_code == 500
         detail = response.json()["detail"]
-        assert_internal_error(detail, "lut")
-        assert "/example/private/primary.json" not in str(detail)
-        assert "corrupt stack data" not in str(detail)
+        detail = response.json()["detail"]
+        assert detail["stage"] == 'lut'
+        assert detail["recoverable"] is False
+        assert "/example/private/primary.json" in str(detail)
+        assert "corrupt stack data" in str(detail)
 
 
 # =========================================================================
@@ -2109,9 +2113,11 @@ class TestCompareFailureLanguage:
 
         assert response.status_code == 500
         detail = response.json()["detail"]
-        assert_internal_error(detail, "lut")
-        assert "/example/private/a.json" not in str(detail)
-        assert "invalid JSON" not in str(detail)
+        detail = response.json()["detail"]
+        assert detail["stage"] == 'lut'
+        assert detail["recoverable"] is False
+        assert "/example/private/a.json" in str(detail)
+        assert "invalid JSON" in str(detail)
 
 
 # =========================================================================

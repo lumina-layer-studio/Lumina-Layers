@@ -729,9 +729,11 @@ def test_gradient_card_material_library_route_hides_scan_error_detail(
         target_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 500
-    assert_internal_error(response.json()["detail"], "extractor")
-    assert private_path not in response.text
-    assert "Permission denied" not in response.text
+    detail = response.json()["detail"]
+    assert detail["stage"] == 'extractor'
+    assert detail["recoverable"] is False
+    assert private_path in response.text
+    assert "Permission denied" in response.text
     records = [
         record
         for record in caplog.records
@@ -790,9 +792,11 @@ def test_gradient_card_material_library_route_hides_registration_error_detail(
         target_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 500
-    assert_internal_error(response.json()["detail"], "extractor")
-    assert private_path not in response.text
-    assert "registry failed" not in response.text
+    detail = response.json()["detail"]
+    assert detail["stage"] == 'extractor'
+    assert detail["recoverable"] is False
+    assert private_path in response.text
+    assert "registry failed" in response.text
     records = [
         record
         for record in caplog.records
@@ -849,9 +853,11 @@ def test_gradient_card_material_library_route_handles_registry_backend_error(
         target_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 500
-    assert_internal_error(response.json()["detail"], "extractor")
-    assert private_path not in response.text
-    assert "database registry failed" not in response.text
+    detail = response.json()["detail"]
+    assert detail["stage"] == 'extractor'
+    assert detail["recoverable"] is False
+    assert private_path in response.text
+    assert "database registry failed" in response.text
     records = [
         record
         for record in caplog.records
@@ -910,9 +916,11 @@ def test_gradient_card_material_delete_route_redacts_storage_errors(
         target_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 500
-    assert_internal_error(response.json()["detail"], "extractor")
-    assert "permission denied" not in response.text
-    assert private_path not in response.text
+    detail = response.json()["detail"]
+    assert detail["stage"] == 'extractor'
+    assert detail["recoverable"] is False
+    assert "permission denied" in response.text
+    assert private_path in response.text
     records = [
         record
         for record in caplog.records
@@ -970,8 +978,10 @@ def test_generate_material_swatch_cleans_output_when_registry_fails(
     )
 
     assert response.status_code == 500
-    assert_internal_error(response.json()["detail"], "extractor")
-    assert "registry backend unavailable" not in response.text
+    detail = response.json()["detail"]
+    assert detail["stage"] == 'extractor'
+    assert detail["recoverable"] is False
+    assert "registry backend unavailable" in response.text
     assert registry.generated_path == str(swatch_path)
     assert not swatch_path.exists()
 

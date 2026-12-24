@@ -781,7 +781,7 @@ async def submit_bug_report(
                 "path": str(feedback_root),
             },
         )
-        raise HTTPException(status_code=500, detail="Internal error storing report") from exc
+        raise HTTPException(status_code=500, detail=f"Internal error storing report: {exc}") from exc
 
     preferred_session_id = _preferred_session_id(request.context)
 
@@ -798,7 +798,7 @@ async def submit_bug_report(
                 "session_id": preferred_session_id,
             },
         )
-        raise HTTPException(status_code=500, detail="Internal error storing report") from exc
+        raise HTTPException(status_code=500, detail=f"Internal error storing report: {exc}") from exc
 
     ticket_dir = ticket_dir_for(feedback_root, ticket_id, now)
 
@@ -893,7 +893,7 @@ async def submit_bug_report(
                 "session_id": preferred_session_id,
             },
         )
-        raise HTTPException(status_code=500, detail="Internal error storing report") from exc
+        raise HTTPException(status_code=500, detail=f"Internal error storing report: {exc}") from exc
 
     # Screenshot landing — already validated by early check above.
     if request.screenshot_data_url:

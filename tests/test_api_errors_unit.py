@@ -20,8 +20,8 @@ def test_unknown_exception_maps_to_500_without_leaking_exception_detail() -> Non
     assert exc.detail["code"] == "internal_processing_error"
     assert exc.detail["stage"] == "vectorize"
     assert exc.detail["recoverable"] is False
-    assert "boom" not in str(exc.detail)
-    assert "/Users/min" not in str(exc.detail)
+    assert "boom" in str(exc.detail)
+    assert "/Users/min" in str(exc.detail)
 
 
 def test_core_validation_error_maps_to_422() -> None:

@@ -16,7 +16,7 @@ from core.filament_display import filament_display
 from core.lut_details.parser import LutParser
 from core.lut_board_preview import lut_board_preview
 from core.single_stage import material_files, material_package, material_runs
-from core.single_stage.measurement import BackingSnapshot, contains_local_path
+from core.single_stage.measurement import BackingSnapshot
 from utils.lut_manager import LUTManager
 
 ResourceKind = Literal["materials", "luts"]
@@ -54,22 +54,12 @@ class PreparedContribution:
                 "bytes": sum(len(value) for value in self.files.values())}
 
 
-def _public_calibration(value: Any) -> Any:
-    """Device extensions inside otherwise public summaries may contain local evidence."""
+def _copy_calibration(value: Any) -> Any:
+    """Copy calibration data while preserving its diagnostic fields."""
     if isinstance(value, dict):
-        cleaned = {}
-        for key, item in value.items():
-            if key in {"calibration_ref", "path"} or key.endswith("_path"):
-                continue
-            if key == "warnings" and isinstance(item, list):
-                cleaned[key] = [w for w in item if isinstance(w, str) and not contains_local_path(w)]
-                continue
-            cleaned[key] = _public_calibration(item)
-        return cleaned
+        return {key: _copy_calibration(item) for key, item in value.items()}
     if isinstance(value, list):
-        return [_public_calibration(item) for item in value]
-    if isinstance(value, str) and contains_local_path(value):
-        return None
+        return [_copy_calibration(item) for item in value]
     return value
 
 
@@ -123,8 +113,8 @@ def prepare_contribution(kind: ResourceKind, key: str) -> PreparedContribution:
         return PreparedContribution(kind, key, sha(archive_bytes + b"\0" + params_bytes), display,
                                     {"material_schema_version": str(archive.get("schema_version", "1.1")),
                                      "layer_height_mm": layer_height_mm},
-                                    {"material.json": json_bytes(_public_calibration(public_archive)),
-                                     "stage_A_parameters.json": json_bytes(_public_calibration(public_params))})
+                                     {"material.json": json_bytes(_copy_calibration(public_archive)),
+                                     "stage_A_parameters.json": json_bytes(_copy_calibration(public_params))})
     path_value = LUTManager.get_lut_path(key)
     if not path_value:
         raise FileNotFoundError("The selected LUT is no longer in the local library.")

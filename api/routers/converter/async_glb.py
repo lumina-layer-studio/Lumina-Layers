@@ -172,7 +172,9 @@ def glb_status_exception(cache: dict, job_token: str | None) -> HTTPException:
     # A URL in an error snapshot failed registry validation. Older sessions
     # can also carry the cache-unavailable message without a structured error.
     unavailable = state.get("glb_url") or state.get("glb_error") == _GLB_CACHE_UNAVAILABLE_MESSAGE
-    mapped = preview_session_expired() if unavailable else internal_processing_error("preview_3d")
+    mapped = preview_session_expired() if unavailable else internal_processing_error(
+        "preview_3d", str(state.get("glb_error") or "3D preview job failed.")
+    )
     return HTTPException(mapped.status_code, detail={**mapped.detail, "job_token": job_token})
 
 

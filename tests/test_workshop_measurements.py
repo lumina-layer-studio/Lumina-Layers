@@ -295,8 +295,9 @@ def test_immutable_versions_zip_reuse_conflict_and_public_optics(client, tmp_pat
     library._write_material_json(path, archive)
     files = prepare_contribution("materials", key).files
     assert json.loads(files["material.json"])["backing_snapshot"]["white"]["reflectance_ratio"][0] == 1.75
-    for private in (b"calibration_ref", b"secret", b"/tmp/file", b"private.device"):
-        assert private not in b"".join(files.values())
+    for preserved in (b"calibration_ref", b"secret", b"/tmp/file"):
+        assert preserved in b"".join(files.values())
+    assert b"private.device" not in b"".join(files.values())
 
 
 def test_legacy_save_refit_and_recipe_validation_are_independent(client, tmp_path):
@@ -408,14 +409,14 @@ def test_r1_audit_regressions(client, tmp_path, monkeypatch):
     bad_sub["fitted"]["parameters"]["substrates"][1]["C0"] = [-0.1, 0.0, 0.0]
     assert client.post("measurements", json=bad_sub).status_code == 422
 
-    # R1 P1-6: key=path and key:../path in warnings are stripped.
+    # R1 P1-6: warning text, including local paths, is preserved.
     arch_path_kv = directory / "material.json"
     arch_kv = json.loads(arch_path_kv.read_text())
     arch_kv["fit_summary"]["warnings"] = ["file=/Users/example/private.icc", "path:../private/local.json", "ok warning"]
     library._write_material_json(arch_path_kv, arch_kv)
     prep_kv = prepare_contribution("materials", r5["directory_name"])
     mat_kv = prep_kv.files["material.json"]
-    assert b"/Users/example/private.icc" not in mat_kv and b"../private/local.json" not in mat_kv and b"ok warning" in mat_kv
+    assert b"/Users/example/private.icc" in mat_kv and b"../private/local.json" in mat_kv and b"ok warning" in mat_kv
 
     # P1-3: Numerically equal replays (1 vs 1.0, 0.0 vs -0.0) are duplicate_stored (200), not conflict (409).
     num1 = capture("num-eq", observations=[{"reflectance_ratio": [1, 0.0, 0.5, 0.2]}])
@@ -467,7 +468,7 @@ def test_r1_audit_regressions(client, tmp_path, monkeypatch):
         library.import_saved_stage_a_material_archives(archive_path=with_b_exp.archive_path, materials_dir=str(dest))
     assert not list((dest / "_sync" / "measurements" / "imported_backings").glob("*.json"))
 
-    # P1-6: Public contribution strips embedded paths in warnings, ../ paths, and dict layer_height_mm.
+    # P1-6: Public contribution preserves embedded paths and diagnostic fields.
     from core.resource_contribution import contribution_package
     arch_path = b_dir / "material.json"
     arch = json.loads(arch_path.read_text())
@@ -478,10 +479,10 @@ def test_r1_audit_regressions(client, tmp_path, monkeypatch):
     prep = prepare_contribution("materials", res_b["directory_name"])
     assert prep.compatibility["layer_height_mm"] is None
     zip_bytes, _, _ = contribution_package(prep, prep.display, "tester")
-    assert b"/Users/example/profile" not in zip_bytes
-    assert b"../private/measurement.json" not in zip_bytes
-    assert b"secret-lh" not in zip_bytes
-    assert b"/etc/passwd" not in zip_bytes
+    assert b"/Users/example/profile" in zip_bytes
+    assert b"../private/measurement.json" in zip_bytes
+    assert b"secret-lh" in zip_bytes
+    assert b"/etc/passwd" in zip_bytes
     assert b"normal warning" in zip_bytes
 
     # R3 P1 Window A: Torn m8+200 rollback recovers full m7+200 pair before unrelated inbox or retry.
@@ -551,7 +552,7 @@ def test_r1_audit_regressions(client, tmp_path, monkeypatch):
         "optics": {"unit": "reflectance_ratio", "channel_kind": "bands", "geometry": "45/0",
                    "response_curve_ref": None},
     }
-    from core.single_stage.measurement import BackingSnapshot, contains_local_path
+    from core.single_stage.measurement import BackingSnapshot
     pub_a = BackingSnapshot.model_validate(https_snap_a).public_fields()
     assert pub_a["optics"]["response_curve_ref"] == "https://example.com/a.csv"
     pub_b_null = BackingSnapshot.model_validate(https_snap_b).public_fields()
@@ -559,8 +560,10 @@ def test_r1_audit_regressions(client, tmp_path, monkeypatch):
         **https_snap_b, "optics": {"unit": "reflectance_ratio", "channel_kind": "bands", "geometry": "45/0"},
     }).public_fields()
     assert pub_b_null == pub_b_omitted
-    assert contains_local_path(r"file=\\fileserver\private\curve.csv")
-    assert not contains_local_path("https://example.com/a.csv")
+    local_ref = r"file=\\fileserver\private\curve.csv"
+    assert BackingSnapshot.model_validate({
+        **https_snap_a, "optics": {**https_snap_a["optics"], "response_curve_ref": local_ref},
+    }).public_fields()["optics"]["response_curve_ref"] == local_ref
     ms.import_backings(tmp_path, {"backing_snapshot": {"white": https_snap_a, "black": https_snap_b}})
     # Same version with omitted null ref succeeds; changing https a.csv -> b.csv conflicts.
     ms.import_backings(tmp_path, {"backing_snapshot": {"white": https_snap_a, "black": pub_b_omitted}})

@@ -276,7 +276,7 @@ describe("BugReportModal", () => {
     expect(summary.queryByText(/\/convert\/generate/)).not.toBeInTheDocument();
   });
 
-  it("replaces generic status-code API errors in the context summary", () => {
+  it("preserves status-code API errors in the context summary", () => {
     vi.mocked(collectBugReportContext).mockReturnValueOnce(createBugReportContext({
       recent_client_logs: [
         {
@@ -299,16 +299,11 @@ describe("BugReportModal", () => {
 
     const summary = within(screen.getByTestId("bug-report-context-summary"));
     expect(
-      summary.getByText("此操作需要可用额度或付款状态后才能继续。"),
+      summary.getByText("Request failed with status code 402"),
     ).toBeInTheDocument();
-    expect(summary.queryByText("402 · /api/quota/check")).not.toBeInTheDocument();
-    expect(summary.queryByText(/\/api\/quota\/check/)).not.toBeInTheDocument();
-    expect(
-      summary.queryByText("Request failed with status code 402"),
-    ).not.toBeInTheDocument();
   });
 
-  it("replaces transport-prefixed API errors in the context summary", () => {
+  it("preserves transport-prefixed API errors in the context summary", () => {
     vi.mocked(collectBugReportContext).mockReturnValueOnce(createBugReportContext({
       recent_client_logs: [
         {
@@ -331,10 +326,8 @@ describe("BugReportModal", () => {
 
     const summary = within(screen.getByTestId("bug-report-context-summary"));
     expect(
-      summary.getByText("服务器发生内部错误。请稍后重试；如果问题持续，请提交反馈。"),
+      summary.getByText("AxiosError: Request failed with status code 500 at /convert/generate"),
     ).toBeInTheDocument();
-    expect(summary.queryByText(/AxiosError/)).not.toBeInTheDocument();
-    expect(summary.queryByText(/\/convert\/generate/)).not.toBeInTheDocument();
   });
 
   it("submits the built payload and shows a success toast", async () => {

@@ -217,7 +217,7 @@ def test_thread_failure_always_publishes_terminal_status(tmp_path, monkeypatch, 
     assert body["detail"]["job_token"] == token
     assert body["detail"]["request_id"]
     assert body["detail"]["recoverable"] is (status != 500)
-    assert "private" not in json.dumps(body)
+    assert "private mesh" in json.dumps(body)
 
 
 def _native_vector_cache(sid: str, tmp_path: Path) -> dict:
@@ -921,7 +921,7 @@ class TestGlbStatusLifecycle:
             "#ff0000": [[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]]
         }
 
-    def test_worker_exception_status_uses_safe_public_error(
+    def test_worker_exception_status_preserves_original_error(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
@@ -953,9 +953,8 @@ class TestGlbStatusLifecycle:
             assert final["code"] == "internal_processing_error"
             assert final["stage"] == "preview_3d"
             assert final["job_token"]
-            assert private_path not in final["message"]
-            assert "OSError" not in final["message"]
-            assert "permission denied" not in final["message"]
+            assert private_path in final["message"]
+            assert "permission denied" in final["message"]
 
             failure_records = [
                 record

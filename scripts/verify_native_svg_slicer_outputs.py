@@ -44,12 +44,6 @@ _AUXILIARY_FEATURE_TOKENS = (
     "support",
     "wipe tower",
 )
-_POSIX_ABSOLUTE_PATH_RE = re.compile(
-    r"(^|[\s\"'=(])(/[^\s\"'<>]+)", re.MULTILINE
-)
-_WINDOWS_ABSOLUTE_PATH_RE = re.compile(
-    r"(^|[\s\"'=(])([A-Za-z]:\\[^\s\"'<>]+)", re.MULTILINE
-)
 
 
 def _sha256_file(path: Path) -> str:
@@ -523,17 +517,6 @@ def _portable_command_hint(
     ]
 
 
-def _portable_diagnostic_tail(value: str) -> str:
-    """Redact machine-local absolute paths from committed evidence."""
-
-    sanitized = _WINDOWS_ABSOLUTE_PATH_RE.sub(
-        lambda match: match.group(1) + "<absolute-path>", value
-    )
-    return _POSIX_ABSOLUTE_PATH_RE.sub(
-        lambda match: match.group(1) + "<absolute-path>", sanitized
-    )
-
-
 def _validate_slicer(
     slicer_name: str,
     executable: Path | None,
@@ -579,7 +562,7 @@ def _validate_slicer(
                 {
                     "status": "failed",
                     "reason": type(exc).__name__,
-                    "error": _portable_diagnostic_tail(str(exc)),
+                    "error": str(exc),
                     "command": command_hint,
                     "output_directory": f"run-{run_index + 1}",
                 }
@@ -618,8 +601,8 @@ def _validate_slicer(
                 "output_directory": f"run-{run_index + 1}",
                 "exit_code": return_code,
                 "duration_seconds": round(duration, 6),
-                "stdout_tail": _portable_diagnostic_tail(stdout[-4000:]),
-                "stderr_tail": _portable_diagnostic_tail(stderr[-4000:]),
+                "stdout_tail": stdout[-4000:],
+                "stderr_tail": stderr[-4000:],
                 "toolpath_files": payload_paths,
                 "toolpath": toolpath,
                 "missing_expected_tool_ids": missing_expected_tool_ids,

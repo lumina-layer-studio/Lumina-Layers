@@ -1,36 +1,17 @@
 import { useState } from "react";
 import { strToU8, zipSync } from "fflate";
 import { useI18n } from "../i18n/context";
-import { useActionHistoryStore } from "../stores/actionHistoryStore";
-import { TAB_WIDGET_MAP, useWidgetStore } from "../stores/widgetStore";
-import { ACTION_TYPES } from "../types/actionHistory";
 import { downloadBlob } from "../utils/downloadBlob";
+import { collectBugReportContext } from "../utils/bugReportContext";
 import Button from "./ui/Button";
 import DisclosureSummary from "./ui/DisclosureSummary";
 import ResourceDialog from "./ui/ResourceDialog";
 import { StatusBanner, wellPadClass } from "./ui/panelPrimitives";
 
-declare const __LUMINA_VERSION__: string | undefined;
-
-// Only project known values into the public attachment. Persisted history can
-// contain arbitrary snapshots, paths, identifiers and server error messages.
+// Keep the local, user-triggered archive complete. It is never uploaded
+// automatically, so paths, settings, workflow state and error details remain intact.
 function issueDiagnostics(): string {
-  const tab = useWidgetStore.getState().activeTab;
-  const actions = useActionHistoryStore.getState().history.slice(-20)
-    .filter(({ action_type }) => ACTION_TYPES.includes(action_type))
-    .map(({ action_type, error }) => {
-      const code = error?.status_code;
-      return {
-        action_type,
-        status_code: typeof code === "number" && Number.isInteger(code) && code >= 100 && code <= 599
-          ? code : undefined,
-      };
-    });
-  return JSON.stringify({
-    app_version: typeof __LUMINA_VERSION__ === "string" ? __LUMINA_VERSION__ : "unknown",
-    active_tab: Object.hasOwn(TAB_WIDGET_MAP, tab) ? tab : null,
-    actions,
-  }, null, 2);
+  return JSON.stringify(collectBugReportContext(), null, 2);
 }
 
 export function IssueFeedback() {

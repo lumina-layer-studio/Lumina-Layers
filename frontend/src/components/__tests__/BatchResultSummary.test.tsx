@@ -115,16 +115,15 @@ describe("BatchResultSummary", () => {
       expect(screen.getByText(/Invalid dimensions/)).toBeInTheDocument();
     });
 
-    it("hides raw local paths from failed file details", () => {
+    it("shows raw local paths and error details from failed file details", () => {
       const { container } = render(<BatchResultSummary result={rawFailureResult} />);
       const text = container.textContent ?? "";
       expect(text).toContain("private.png");
-      expect(text).toContain("这个文件无法转换。请重新上传该文件，或查看服务端日志了解详情。");
-      expect(text).not.toContain("/Users/min/private");
-      expect(text).not.toContain("Permission denied");
+      expect(text).toContain("/Users/min/private");
+      expect(text).toContain("Permission denied");
     });
 
-    it("hides internal route and transport errors from failed file details", () => {
+    it("shows internal route and transport errors from failed file details", () => {
       const result: BatchResponse = {
         status: "failed",
         message: "all failed",
@@ -165,15 +164,14 @@ describe("BatchResultSummary", () => {
       for (const filename of ["api.png", "route.png", "localhost.png", "axios.png", "network.png"]) {
         expect(text).toContain(filename);
       }
-      expect(text.match(/这个文件无法转换。请重新上传该文件，或查看服务端日志了解详情。/g)).toHaveLength(5);
-      expect(text).not.toContain("/api/convert/preview");
-      expect(text).not.toContain("/convert/preview");
-      expect(text).not.toContain("http://localhost:8000");
-      expect(text).not.toContain("AxiosError");
-      expect(text).not.toContain("ERR_NETWORK");
+      expect(text).toContain("No preview cache. Call POST /api/convert/preview first.");
+      expect(text).toContain("No preview cache. Call POST /convert/preview first.");
+      expect(text).toContain("fetch failed for http://localhost:8000/api/files/model.3mf");
+      expect(text).toContain("AxiosError: Request failed with status code 500");
+      expect(text).toContain("ERR_NETWORK while downloading preview");
     });
 
-    it("hides generic non-error HTTP status text from failed file details", () => {
+    it("shows generic HTTP status text from failed file details", () => {
       const result: BatchResponse = {
         status: "failed",
         message: "all failed",
@@ -198,9 +196,8 @@ describe("BatchResultSummary", () => {
       const text = container.textContent ?? "";
       expect(text).toContain("redirected.png");
       expect(text).toContain("cached.png");
-      expect(text.match(/这个文件无法转换。请重新上传该文件，或查看服务端日志了解详情。/g)).toHaveLength(2);
-      expect(text).not.toContain("Request failed with status code 302");
-      expect(text).not.toContain("HTTP 304");
+      expect(text).toContain("Request failed with status code 302");
+      expect(text).toContain("HTTP 304");
     });
 
     it("keeps safe business errors visible in failed file details", () => {

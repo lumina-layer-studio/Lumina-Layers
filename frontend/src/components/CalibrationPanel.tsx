@@ -9,6 +9,7 @@ import Dropdown from "./ui/Dropdown";
 import Slider from "./ui/Slider";
 import Switch from "./ui/Switch";
 import SlicerSelector from "./sections/SlicerSelector";
+import LutMaterialProfileGuide from "./ui/LutMaterialProfileGuide";
 import { useWorkspaceMode } from "../hooks/useWorkspaceMode";
 import {
   StatusBanner,
@@ -71,6 +72,7 @@ export default function CalibrationPanel() {
       data-testid="calibration-panel"
       className={`${resolvePanelSurfaceClass(workspace.mode)} flex flex-col gap-5`}
     >
+      <LutMaterialProfileGuide />
       <div className="grid min-h-0 gap-5 lg:grid-cols-[minmax(16rem,22rem)_minmax(0,1fr)] lg:items-stretch">
         <div className={desktopPrimaryColumnClass}>
           <section className={`${resolveSectionCardClass(workspace.mode)} flex flex-col gap-4`}>

@@ -446,14 +446,26 @@ def _materialize_native_layer_meshes(
         _log.debug("Native build_layer_meshes fallback: %s", exc)
         return None
 
+    z_planes_f32 = np.asarray(z_planes, dtype=np.float32)
+    z_f32_to_f64 = {float(zf): float(zd) for zf, zd in zip(z_planes_f32, z_planes, strict=True)}
     slot_by_idx = {int(s.slot_index): s for s in result.slots}
     out: dict[str, dict[str, Any]] = {}
     for slot_idx, (name, data) in enumerate(items):
         slot_mesh = slot_by_idx.get(slot_idx)
         if slot_mesh is None or slot_mesh.face_count == 0:
             continue
+        vertices = np.array(slot_mesh.vertices, dtype=np.float64, copy=True)
+        if vertices.size:
+            raw_z = slot_mesh.vertices[:, 2]
+            z_idx = np.searchsorted(z_planes_f32, raw_z)
+            z_idx = np.clip(z_idx, 0, len(z_planes_f32) - 1)
+            matched = z_planes_f32[z_idx] == raw_z
+            if np.all(matched):
+                vertices[:, 2] = z_planes[z_idx]
+            else:
+                vertices[:, 2] = [z_f32_to_f64.get(float(v), float(v)) for v in raw_z]
         mesh = trimesh.Trimesh(
-            vertices=np.array(slot_mesh.vertices, dtype=np.float32, copy=True),
+            vertices=vertices,
             faces=np.array(slot_mesh.faces, dtype=np.uint32, copy=True),
             process=False,
         )

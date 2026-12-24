@@ -46,7 +46,7 @@ def test_uv_dependency_manifest_matches_pip_requirements() -> None:
     for path, expected, include_paths in (
         ("requirements.txt", runtime, set()),
         ("requirements-dev.txt", runtime | set(map(Requirement, groups["dev"])),
-         {"requirements.txt", "core/requirements-glb-v2.txt"}),
+         {"requirements.txt"}),
         ("api/requirements-postgres.txt", set(map(Requirement, groups["postgres"])), set()),
     ):
         includes: set[Path] = set()

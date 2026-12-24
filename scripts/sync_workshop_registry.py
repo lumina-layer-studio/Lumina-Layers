@@ -17,10 +17,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from core.workshop.registry_client import (
     MAX_REGISTRY_BYTES,
-    MAX_SIGNATURE_METADATA_BYTES,
-    load_registry_keys,
     parse_registry_index,
-    verify_registry_signature,
 )
 
 
@@ -99,44 +96,21 @@ def _download(url: str, output: Path, maximum: int) -> None:
 def sync_registry_snapshot(
     *,
     index_source: Path,
-    signature_source: Path,
-    keys_path: Path,
     index_output: Path,
-    signature_output: Path,
+    signature_source: Path | None = None,
+    keys_path: Path | None = None,
+    signature_output: Path | None = None,
 ) -> None:
-    """Verify and atomically copy exact Registry index and signature bytes.
+    """Validate and atomically copy Registry index JSON bytes."""
 
-    验证并原子复制 Registry 索引与签名的精确字节。
-
-    Args:
-        index_source: Signed Registry index file. 已签名索引文件。
-        signature_source: Detached signature metadata. 分离签名元数据。
-        keys_path: App-owned trusted key set. 应用持有的可信密钥集合。
-        index_output: Bundled index destination. 内置索引目标。
-        signature_output: Bundled signature destination. 内置签名目标。
-
-    Raises:
-        ValueError: If an input file is malformed.
-            输入文件格式错误时抛出。
-        WorkshopRegistryError: If signature or index verification fails.
-            签名或索引验证失败时抛出。
-    """
-
+    del signature_source, keys_path, signature_output
     index_bytes = _read_bounded(
         index_source,
         MAX_REGISTRY_BYTES,
         label="Registry index source",
     )
-    signature_bytes = _read_bounded(
-        signature_source,
-        MAX_SIGNATURE_METADATA_BYTES,
-        label="Registry signature source",
-    )
-    keys = load_registry_keys(keys_path)
-    verify_registry_signature(index_bytes, signature_bytes, keys)
     parse_registry_index(index_bytes)
     _atomic_write(index_output, index_bytes)
-    _atomic_write(signature_output, signature_bytes)
 
 
 def main() -> int:
@@ -163,34 +137,16 @@ def main() -> int:
         default=Path("assets/workshop-registry/registry-v1.sig"),
     )
     arguments = parser.parse_args()
-    local_pair = (
-        arguments.index_file is not None
-        and arguments.signature_file is not None
-        and arguments.index_url is None
-        and arguments.signature_url is None
-    )
-    remote_pair = (
-        arguments.index_url is not None
-        and arguments.signature_url is not None
-        and arguments.index_file is None
-        and arguments.signature_file is None
-    )
-    if not local_pair and not remote_pair:
-        parser.error(
-            "provide exactly one complete local or remote Registry pair"
-        )
+    local_mode = arguments.index_file is not None and arguments.index_url is None
+    remote_mode = arguments.index_url is not None and arguments.index_file is None
+    if not local_mode and not remote_mode:
+        parser.error("provide either --index-file or --index-url")
 
-    if local_pair:
-        index_source = arguments.index_file
-        signature_source = arguments.signature_file
-        assert index_source is not None
-        assert signature_source is not None
+    if local_mode:
+        assert arguments.index_file is not None
         sync_registry_snapshot(
-            index_source=index_source,
-            signature_source=signature_source,
-            keys_path=arguments.keys,
+            index_source=arguments.index_file,
             index_output=arguments.index_output,
-            signature_output=arguments.signature_output,
         )
         return 0
 
@@ -199,30 +155,19 @@ def main() -> int:
     ) as temporary_directory:
         directory = Path(temporary_directory)
         index_source = directory / "registry-v1.json"
-        signature_source = directory / "registry-v1.sig"
         assert arguments.index_url is not None
-        assert arguments.signature_url is not None
         try:
             _download(
                 arguments.index_url,
                 index_source,
                 MAX_REGISTRY_BYTES,
             )
-            _download(
-                arguments.signature_url,
-                signature_source,
-                MAX_SIGNATURE_METADATA_BYTES,
-            )
             sync_registry_snapshot(
                 index_source=index_source,
-                signature_source=signature_source,
-                keys_path=arguments.keys,
                 index_output=arguments.index_output,
-                signature_output=arguments.signature_output,
             )
         except Exception:
             index_source.unlink(missing_ok=True)
-            signature_source.unlink(missing_ok=True)
             raise
     return 0
 

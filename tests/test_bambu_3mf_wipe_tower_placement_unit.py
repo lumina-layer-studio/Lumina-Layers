@@ -605,6 +605,29 @@ def test_a1_mini_uses_vertical_strip_for_tall_model(
     assert settings[wall_key] == rectangular_wall
 
 
+@pytest.mark.parametrize("printer", ["a1", "a1-mini", "p2s", "p3c", "h3c"])
+def test_bambu_four_colour_export_keeps_system_process_and_overrides(printer: str) -> None:
+    nozzle = "0.2" if printer == "a1-mini" else "0.4"
+    writer = BambuStudio3MFWriter(
+        "system-process.3mf", printer_id=f"bambu-{printer}", slicer="BambuStudio", nozzle_size=nozzle,
+    )
+    width, depth = (207, 230) if printer == "p2s" else (60, 80)
+    _add_material_boxes(writer, width=width, depth=depth, height=0.72)
+    project = _project_settings(writer)
+
+    assert project["print_settings_id"] == project["default_print_profile"]
+    scopes = project["different_settings_to_system"]
+    assert len(scopes) == 6
+    keys = scopes[0].split(";")
+    assert len(keys) == len(set(keys))
+    assert ("initial_layer_infill_line_width" in keys) == (nozzle == "0.4")
+    assert "prime_tower_brim_width" not in keys
+    if printer == "p2s":
+        assert project["prime_tower_width"] == "21"
+        assert project["wipe_tower_x"] == ["230"]
+        assert {"prime_tower_width", "enable_prime_tower", "wipe_tower_x", "wipe_tower_y"} <= set(keys)
+
+
 def test_a1_mini_adapted_strip_keeps_visible_physical_edge_clearance() -> None:
     writer = BambuStudio3MFWriter(
         "a1-mini-real-wide.3mf",

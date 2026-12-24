@@ -204,7 +204,7 @@ class TestBatchMergeFlow:
         assert body["status"] == "ok"
         assert body["download_url"] is not None
         assert body["download_url"].startswith("/api/files/")
-        assert body["threemf_disk_path"] is None
+        assert body["threemf_disk_path"] is not None
         assert body["preview_3d_url"] is not None
         assert body["preview_3d_url"].startswith("/api/files/")
         assert body["preview_items"] == [
@@ -525,7 +525,7 @@ class TestBatchMergeFlow:
         assert body["status"] == "ok"
         assert body["download_url"] is not None
         assert body["download_url"].startswith("/api/files/")
-        assert body["threemf_disk_path"] is None
+        assert body["threemf_disk_path"] is not None
         assert body["preview_3d_url"] is not None
         assert body["preview_3d_url"].startswith("/api/files/")
         assert len(body["preview_items"]) == 1
@@ -725,7 +725,7 @@ class TestBatchMergeFlow:
 
         # download_url and preview_3d_url are present
         assert body["download_url"] is not None
-        assert body["threemf_disk_path"] is None
+        assert body["threemf_disk_path"] is not None
         assert body["preview_3d_url"] is not None
         assert len(body["preview_items"]) == 3
         assert [item["filename"] for item in body["preview_items"]] == [

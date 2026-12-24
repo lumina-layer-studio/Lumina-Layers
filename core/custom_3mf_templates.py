@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import os
 from pathlib import Path
 import tempfile
@@ -123,6 +124,7 @@ def import_template_stream(stream: BinaryIO, name: str, *, slicer_hint: str | No
         "printer_model": result["printer_model"], "slicer": result["selected_slicer"],
         "nozzle_diameter": result["nozzle_diameter"], "filament_count": result["filament_count"],
         "source_slicer": result["source_slicer"], "source_version": result["source_version"],
+        "print_process": extract_print_process(settings, nozzle_diameter=result["nozzle_diameter"]),
     }
     from core.template_material_mapping import prepare_template_for_export
     from utils.fatcat_metadata import read_project_material_slots, select_user_template_metadata_target
@@ -150,7 +152,13 @@ def list_templates() -> list[dict[str, Any]]:
     for path in sorted(_root().glob("*.json")):
         try:
             document = json.loads(path.read_text(encoding="utf-8"))
-            result.append(document["metadata"])
+            metadata = dict(document["metadata"])
+            settings = document.get("settings")
+            metadata["print_process"] = extract_print_process(
+                settings if isinstance(settings, dict) else {},
+                nozzle_diameter=metadata.get("nozzle_diameter"),
+            )
+            result.append(metadata)
         except (OSError, ValueError, KeyError, TypeError):
             continue
     return result
@@ -169,6 +177,92 @@ def load_template(template_id: str) -> dict[str, Any]:
         raise InvalidSavedTemplateError(
             "The saved 3MF template is damaged. Import the original template again."
         ) from error
+
+
+def _first_setting_value(raw: object) -> object:
+    if isinstance(raw, (list, tuple)):
+        return raw[0] if raw else None
+    return raw
+
+
+def _template_nozzle_mm(settings: Mapping[str, Any], nozzle_diameter: object) -> float:
+    raw = _first_setting_value(settings.get("nozzle_diameter"))
+    if raw is None:
+        raw = _first_setting_value(nozzle_diameter)
+    if raw is None:
+        return 0.4
+    text = str(raw).strip().lower().removesuffix("mm").strip()
+    try:
+        parsed = float(text)
+    except (TypeError, ValueError):
+        return 0.4
+    if not math.isfinite(parsed) or parsed <= 0.0:
+        return 0.4
+    return parsed
+
+
+def _parse_percent_setting(raw: object) -> float | None:
+    value = _first_setting_value(raw)
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    had_percent = text.endswith("%")
+    if had_percent:
+        text = text[:-1].strip()
+    try:
+        parsed = float(text)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(parsed) or parsed <= 0.0:
+        return None
+    if not had_percent and parsed <= 1.0:
+        parsed *= 100.0
+    return round(parsed, 3)
+
+
+def _parse_length_mm_setting(raw: object, nozzle_mm: float) -> float | None:
+    value = _first_setting_value(raw)
+    if value is None:
+        return None
+    text = str(value).strip().lower()
+    if not text:
+        return None
+    try:
+        if text.endswith("%"):
+            pct = float(text[:-1].strip())
+            if not math.isfinite(pct) or pct <= 0.0:
+                return None
+            return round(nozzle_mm * pct / 100.0, 4)
+        parsed = float(text.removesuffix("mm").strip())
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(parsed) or parsed <= 0.0:
+        return None
+    return round(parsed, 4)
+
+
+def extract_print_process(
+    settings: Mapping[str, Any] | None,
+    *,
+    nozzle_diameter: object = None,
+) -> dict[str, Any]:
+    """Parse optional first-layer process knobs from saved or imported template settings."""
+    data = settings if isinstance(settings, Mapping) else {}
+    nozzle_mm = _template_nozzle_mm(data, nozzle_diameter)
+    wall_raw = _first_setting_value(data.get("wall_generator"))
+    wall_text = str(wall_raw or "arachne").strip().lower()
+    wall_generator = "classic" if wall_text in {"classic", "classicwall", "classic_wall"} else "arachne"
+    initial_width = _parse_length_mm_setting(data.get("initial_layer_line_width"), nozzle_mm)
+    if initial_width is None:
+        initial_width = _parse_length_mm_setting(data.get("line_width"), nozzle_mm)
+    return {
+        "wall_generator": wall_generator,
+        "initial_layer_line_width_mm": initial_width,
+        "min_feature_size_pct": _parse_percent_setting(data.get("min_feature_size")),
+        "min_bead_width_pct": _parse_percent_setting(data.get("min_bead_width")),
+    }
 
 
 def _settings_with_source(settings: Mapping[str, Any], metadata: Mapping[str, Any]) -> dict[str, Any]:

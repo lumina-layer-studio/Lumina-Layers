@@ -70,6 +70,8 @@ export function computeObjectPreviewSignature(
       enabled: effective.enable_outline,
       widthMm: effective.outline_width,
       throughBacking: object.outline.throughBacking === true,
+      innerEnabled: object.outline.innerEnabled ?? effective.enable_outline,
+      innerWidthMm: object.outline.innerWidthMm ?? effective.outline_width,
     },
     effectiveParams: effective,
     ...(dimsAffectPreview
@@ -126,6 +128,8 @@ export interface PlateObjectPreviewEntry {
   structureMode: string;
   enableOutline: boolean;
   outlineWidth: number;
+  enableInnerOutline?: boolean;
+  innerOutlineWidth?: number;
   outlineThroughBacking?: boolean;
   enableCoating: boolean;
   coatingHeightMm: number;
@@ -586,6 +590,8 @@ export function syncActiveObjectPreviewFromConverter(
     structureMode: converterState.structure_mode,
     enableOutline: converterState.enable_outline,
     outlineWidth: converterState.outline_width,
+    enableInnerOutline: converterState.enable_inner_outline,
+    innerOutlineWidth: converterState.inner_outline_width,
     outlineThroughBacking: extendOutlineThroughBacking(converterState),
     enableCoating: converterState.enable_coating,
     coatingHeightMm: converterState.coating_height_mm,
@@ -890,6 +896,8 @@ async function previewIsolatedPlateObject(params: {
     structureMode: objectState.structure_mode,
     enableOutline: objectState.enable_outline,
     outlineWidth: objectState.outline_width,
+    enableInnerOutline: objectState.enable_inner_outline,
+    innerOutlineWidth: objectState.inner_outline_width,
     outlineThroughBacking: extendOutlineThroughBacking(objectState),
     enableCoating: objectState.enable_coating,
     coatingHeightMm: objectState.coating_height_mm,
@@ -1104,6 +1112,9 @@ export async function runWholePlatePreview(options: RunPlatePreviewOptions): Pro
         structureMode: doc.plate.converterSettings?.geometry?.structure_mode ?? "Double-sided",
         enableOutline: peer.outline.enabled,
         outlineWidth: peer.outline.widthMm,
+        enableInnerOutline: peer.outline.innerEnabled ?? peer.outline.enabled,
+        innerOutlineWidth: peer.outline.innerWidthMm ?? peer.outline.widthMm,
+        outlineThroughBacking: peer.outline.throughBacking === true,
         enableCoating: Boolean(doc.plate.converterSettings?.coating?.enable_coating),
         coatingHeightMm: doc.plate.converterSettings?.coating?.coating_height_mm ?? 0.08,
         enableRelief: Boolean(features?.relief?.enable_relief),

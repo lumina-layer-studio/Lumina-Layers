@@ -55,18 +55,14 @@ Six files under `assets/native_sources/ChromaPrint3D/data/` come from
 2025 neroued. The model pack `model_packs/bambulab_pla.msgpack` is an unmodified
 copy from `e0fd5402c47de674b054c0e832af320e9ca3f342`; the five JSON files are
 unmodified copies from `72faa6f76d2ee852299a35fb1f3d9ac2a5472039`. Their complete
-[Apache license](native/lumina-svg-core/THIRD_PARTY_LICENSES/ChromaPrint3D.txt)
+[Apache license](assets/native_sources/ChromaPrint3D/LICENSE)
 is retained. No upstream NOTICE file was present at those inspected revisions.
 
-The legacy local native SVG module and its source dependencies keep the
-independent licenses and notices in
-`native/lumina-svg-core/THIRD_PARTY_NOTICES.md`. The optional local GEOS build
-keeps its LGPL terms and modification notice in
+The optional local GEOS build keeps its LGPL terms and modification notice in
 `native/geos_buffer_fast/NOTICE.md`.
 
 Installed `lumina-svg-core`, FatCat and native writer packages carry their
-own licenses and source notices; the legacy local source module is not the
-installed `lumina-svg-core==0.3.5` distribution.
+own licenses and source notices.
 
 ## HDR environment
 

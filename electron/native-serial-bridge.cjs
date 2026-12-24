@@ -9,7 +9,7 @@ const {
 } = require("./serial-worker-client.cjs");
 
 const LEASE_EVENT_CHANNEL_PREFIX = "workshop-serial-lease:";
-const MAX_HANDOFF_BUFFER_BYTES = 8192;
+const MAX_HANDOFF_BUFFER_BYTES = 256 * 1024;
 const DEFAULT_SELECTION_TTL_MS = 30_000;
 const OWNER_ID_PATTERN = /^[a-zA-Z0-9._:@/#-]{1,128}$/;
 
@@ -312,12 +312,7 @@ function createNativeSerialBridge({
     const frame = event.senderFrame;
     const frameUrl = frame?.url;
     watchSender(event.sender);
-
-    try {
-      const listed = await listPorts();
-      if (!listed.ok) {
-        return { status: "error", error: listed.error };
-      }
+    const waitInvalid = () => {
       if (pendingSelection.cancelledByRevocation) {
         return { status: "error", error: "serial_owner_unauthorized" };
       }
@@ -329,6 +324,16 @@ function createNativeSerialBridge({
       ) {
         return { status: "cancelled" };
       }
+      return null;
+    };
+
+    try {
+      const listed = await listPorts();
+      if (!listed.ok) {
+        return { status: "error", error: listed.error };
+      }
+      const listedInvalid = waitInvalid();
+      if (listedInvalid) return listedInvalid;
 
       const pickerItems = listed.ports.map((item) => {
         const endpointKey = normalizeEndpointKey(item.path, platform);
@@ -346,17 +351,8 @@ function createNativeSerialBridge({
       });
 
       const picked = await pickPort(event, pickerItems, controller.signal);
-      if (pendingSelection.cancelledByRevocation) {
-        return { status: "error", error: "serial_owner_unauthorized" };
-      }
-      if (
-        controller.signal.aborted
-        || !isTrustedIpcSender(event)
-        || event.senderFrame !== frame
-        || frame?.url !== frameUrl
-      ) {
-        return { status: "cancelled" };
-      }
+      const pickedInvalid = waitInvalid();
+      if (pickedInvalid) return pickedInvalid;
 
       if (picked && typeof picked === "object") {
         if (picked.status === "no_ports") {
@@ -391,17 +387,11 @@ function createNativeSerialBridge({
       if (!postPickAuth.ok) {
         return { status: "error", error: postPickAuth.error };
       }
-      if (pendingSelection.cancelledByRevocation || !isOwnerStillActiveSync(event, ownerInstanceId)) {
+      if (!isOwnerStillActiveSync(event, ownerInstanceId)) {
         return { status: "error", error: "serial_owner_unauthorized" };
       }
-      if (
-        controller.signal.aborted
-        || !isTrustedIpcSender(event)
-        || event.senderFrame !== frame
-        || frame?.url !== frameUrl
-      ) {
-        return { status: "cancelled" };
-      }
+      const authorizedInvalid = waitInvalid();
+      if (authorizedInvalid) return authorizedInvalid;
 
       const chosen = listed.ports.find((item) => item.path === selectedPath);
       if (!chosen) {
@@ -507,23 +497,21 @@ function createNativeSerialBridge({
     lease.worker = null;
 
     lease.releasePromise = (async () => {
-      let closeAcked = false;
-      let termResult = { exited: true, faulted: false };
+      let termResult;
       try {
         if (worker) {
           try {
             if (!worker.stopping && !worker.terminated) {
               await worker.request("close");
-              closeAcked = true;
             }
           } catch {
-            closeAcked = false;
+            // Termination still releases the port if graceful close fails.
           } finally {
             termResult = await worker.terminate(reason);
           }
         }
       } finally {
-        const portActuallyReleased = !worker || closeAcked || termResult?.exited === true || worker.exited === true;
+        const portActuallyReleased = !worker || worker.exited;
         if (portActuallyReleased) {
           lease.faulted = false;
           lease.released = true;
@@ -531,7 +519,7 @@ function createNativeSerialBridge({
             leasesByEndpoint.delete(lease.endpointKey);
           }
         } else {
-          // Worker ignored close AND did not exit after kill(): hold the endpoint lock
+          // A close ACK alone cannot release the endpoint. Hold the lock
           // in faulted state until the OS process actually emits `exit`.
           lease.openState = "faulted";
           lease.faulted = true;
@@ -946,6 +934,29 @@ function createNativeSerialBridge({
  * main process), the host mints a random webContents-bound `ownerInstanceId`
  * rather than trusting a renderer-supplied ID.
  */
+function evaluateInstalledSerialPluginOwner(catalog, { moduleId, version } = {}) {
+  if (!catalog || typeof catalog !== "object") {
+    return { ok: false, error: "catalog_unavailable" };
+  }
+  const inst = catalog.installed?.[moduleId];
+  if (!inst || !inst.enabled || inst.version !== version) {
+    return { ok: false, error: "serial_owner_not_active" };
+  }
+  const declaredCaps = [];
+  for (const field of [inst.required_capabilities, inst.optional_capabilities]) {
+    if (!Array.isArray(field)) continue;
+    for (const cap of field) {
+      if (typeof cap === "string" && !declaredCaps.includes(cap)) {
+        declaredCaps.push(cap);
+      }
+    }
+  }
+  if (!declaredCaps.includes("serial")) {
+    return { ok: false, error: "serial_capability_not_declared" };
+  }
+  return { ok: true, grantedCapabilities: declaredCaps };
+}
+
 function createHostSerialOwnerAuthorizer({
   probeOwnerId = "host.hardware-probe",
   verifyPluginOwner = null,
@@ -1183,6 +1194,7 @@ module.exports = {
   buildEndpointFingerprint,
   formatSafePortLabel,
   createNativeSerialBridge,
+  evaluateInstalledSerialPluginOwner,
   createHostSerialOwnerAuthorizer,
   createNativeSerialPortPicker,
 };

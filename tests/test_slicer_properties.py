@@ -330,7 +330,7 @@ def test_registry_match_produces_correct_display_name(
 
 # =========================================================================
 # Feature: slicer-launch-integration
-# Property 1: GenerateResponse hides server-local 3MF disk paths
+# Property 1: GenerateResponse preserves server-local 3MF disk paths
 # **Validates: Requirements 1.1, 7.1, 7.2**
 # =========================================================================
 
@@ -343,10 +343,10 @@ _nonempty_path_strategy = st.text(min_size=1).filter(lambda s: s.strip() != "")
 
 @given(path=_nonempty_path_strategy)
 @settings(max_examples=200)
-def test_generate_response_redacts_threemf_disk_path(path: str) -> None:
-    """Property 1: Public GenerateResponse must not expose server-local paths.
+def test_generate_response_preserves_threemf_disk_path(path: str) -> None:
+    """Property 1: the local desktop response preserves the generated path.
 
-    Feature: slicer-launch-integration, Property 1: GenerateResponse hides disk paths
+    Feature: slicer-launch-integration, Property 1: GenerateResponse preserves disk paths
     **Validates: Requirements 1.1, 7.1, 7.2**
     """
     resp = GenerateResponse(
@@ -357,7 +357,7 @@ def test_generate_response_redacts_threemf_disk_path(path: str) -> None:
         threemf_disk_path=path,
     )
 
-    assert resp.threemf_disk_path is None
+    assert resp.threemf_disk_path == path
 
 
 def test_generate_response_threemf_disk_path_none_when_omitted() -> None:

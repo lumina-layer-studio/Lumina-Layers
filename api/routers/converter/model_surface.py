@@ -12,7 +12,6 @@ import uuid
 
 import anyio
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
-import trimesh
 
 from api.dependencies import get_file_registry
 from api.file_registry import FileRegistry
@@ -28,7 +27,7 @@ from api.structured_logging import get_logger
 from config import TEMP_DIR
 from core.model_surface.artwork import render_surface_artwork
 from core.model_surface.cleanup import _mesh_geometry_fingerprint
-from core.model_surface.footprint import build_surface_footprint
+from core.model_surface.footprint import build_surface_footprint, grouped_surface_candidate
 from core.model_surface.loader import load_model_surface_mesh
 from core.model_surface.selection import (
     MIN_SELECTABLE_SURFACE_AREA_MM2,
@@ -547,6 +546,7 @@ def select_model_surface(
             )
             if candidate is None:
                 raise ModelSurfaceError("Selected surface candidate is unavailable.")
+            candidate = grouped_surface_candidate(candidate, candidates)
             selection = replace(
                 _selection_from_candidate(candidate),
                 seed_mode="candidate",

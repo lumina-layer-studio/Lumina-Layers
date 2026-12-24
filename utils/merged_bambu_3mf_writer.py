@@ -1507,6 +1507,9 @@ class MergedSlicer3MFWriter:
         project_result = self._compose_project(items, assemblies, metadata_target, source_materials)
         final_project = json.loads(project_result["project_settings_json"])
         resolved_slicer = normalize_slicer_software_id(metadata_target.slicer_id)
+        from core.machine_process_overlay import disable_bambu_mixed_color_sublayer
+
+        disable_bambu_mixed_color_sublayer(final_project, resolved_slicer)
         complete_anycubic_purge_volumes(final_project, resolved_slicer)
         layout_settings = {**DEFAULT_EXPORT_SETTINGS, **final_project}
         if build_transforms is not None and resolved_slicer == "OrcaSlicer":
@@ -2127,6 +2130,8 @@ class MergedSlicer3MFWriter:
         document = builder.build()
         options = n3mf.WriteOptions()
         options.vertex_precision = 9
+        options.compression = n3mf.WriteOptions.Compression.Auto
+        options.deflate_level = 1
         options.compact_xml = True
         from utils.threemf_io import write_3mf_document
 

@@ -13,6 +13,7 @@ import {
   rasterizeMeshToGrid,
   rasterizeMeshesToGrid,
   dilateGrid,
+  expandOutlineGrid,
   createRingMask,
   greedyRectMerge,
   extrudeRectangles,
@@ -27,6 +28,26 @@ import {
 import { translations } from "../i18n/translations";
 import { materializePositionAttributeForGeometryBake } from "../utils/threeQuantizedGeometry";
 import { createPreviewSpace } from "../utils/previewSpace";
+
+describe("independent outline preview", () => {
+  it("keeps islands and holes intact when only the exterior grows", () => {
+    const grid = new Uint8Array(13 * 13);
+    const at = (x: number, y: number) => 13 * y + x;
+    for (let i = 3; i <= 9; i++) {
+      grid[at(i, 3)] = grid[at(i, 9)] = grid[at(3, i)] = grid[at(9, i)] = 1;
+    }
+    grid[at(6, 6)] = 1;
+    const outer = expandOutlineGrid(grid, 13, 13, 2, 0);
+    const inner = expandOutlineGrid(grid, 13, 13, 0, 1);
+    const both = expandOutlineGrid(grid, 13, 13, 2, 1);
+    expect(outer[at(1, 6)]).toBe(1);
+    expect(outer[at(5, 6)]).toBe(0);
+    expect(inner[at(2, 6)]).toBe(0);
+    expect(inner[at(5, 6)]).toBe(1);
+    expect(both).toEqual(outer.map((v, i) => v | inner[i]));
+    expect(grid[at(5, 6)]).toBe(0);
+  });
+});
 
 // ========== Helpers ==========
 
@@ -861,8 +882,8 @@ describe("i18n translations", () => {
     expect(translations["outline_enable"].zh).toBe("启用外轮廓");
   });
 
-  it('outline_width.zh === "外轮廓厚度"', () => {
-    expect(translations["outline_width"].zh).toBe("外轮廓厚度");
+  it('outline_width.zh === "外轮廓宽度"', () => {
+    expect(translations["outline_width"].zh).toBe("外轮廓宽度");
   });
 
   it('widget.outlineSettings.zh === "外轮廓设置"', () => {

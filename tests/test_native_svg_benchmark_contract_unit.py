@@ -19,16 +19,16 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 MANIFEST_PATH = REPO_ROOT / "progress" / "native-svg-synthetic-benchmark.json"
 SUPPORTED_FIXTURE_PATH = (
     REPO_ROOT
-    / "native"
-    / "lumina-svg-core"
-    / "benchmarks"
+    / "tests"
+    / "fixtures"
+    / "native_svg"
     / "supported_scale_fixture.svg"
 )
 ALPHA_FIXTURE_PATH = (
     REPO_ROOT
-    / "native"
-    / "lumina-svg-core"
-    / "benchmarks"
+    / "tests"
+    / "fixtures"
+    / "native_svg"
     / "alpha_compositing_fixture.svg"
 )
 LUT_PATH = (
@@ -106,7 +106,7 @@ def test_complete_vector_analysis_benchmark_contract() -> None:
     fixture = manifest["fixture"]
     fixture_bytes = SUPPORTED_FIXTURE_PATH.read_bytes()
     assert fixture["path"] == (
-        "native/lumina-svg-core/benchmarks/supported_scale_fixture.svg"
+        "tests/fixtures/native_svg/supported_scale_fixture.svg"
     )
     assert fixture["classification"] == "owned_synthetic_scale"
     assert fixture["byte_size"] == len(fixture_bytes)
@@ -214,7 +214,7 @@ def test_complete_vector_analysis_benchmark_contract() -> None:
     alpha = manifest["alpha_compositing"]
     assert alpha["fixture"] == {
         "path": (
-            "native/lumina-svg-core/benchmarks/"
+            "tests/fixtures/native_svg/"
             "alpha_compositing_fixture.svg"
         ),
         "classification": "alpha_compositing",

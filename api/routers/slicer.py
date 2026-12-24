@@ -377,12 +377,34 @@ def _log_slicer_launch_failed(
 
 
 def _to_slicer_info(slicer: DetectedSlicer) -> SlicerInfo:
-    """Build public slicer metadata without exposing local executable paths."""
+    """Build slicer metadata for the local desktop client."""
     return SlicerInfo(
         id=slicer.id,
         display_name=slicer.display_name,
+        exe_path=slicer.exe_path,
         source=slicer.source,
     )
+
+
+def install_library_preview(
+    registry: FileRegistry, store: LibraryStore, file_id: str | None, delivery: DeliveryRecordResult,
+) -> None:
+    """Best effort only, after committing the independently verified print artifact."""
+    if not file_id:
+        return
+    try:
+        entry = registry.get_entry(file_id)
+        if not entry or entry["content_sha256"] != delivery.sha256 or not entry.get("library_preview"):
+            return
+        path, key, digest = entry["library_preview"]
+        with registry.read_lease(path, expected_key=key, expected_sha256=digest) as preview:
+            store.install_preview(delivery, preview.fd, digest)
+    except Exception:
+        log.warning("Could not install library preview for %s", delivery.asset_id, exc_info=True)
+        try:
+            store.mark_preview_failed(delivery)
+        except Exception:
+            log.warning("Could not persist preview status for %s", delivery.asset_id, exc_info=True)
 
 
 def _safe_update_dispatch_state(
@@ -543,6 +565,7 @@ def launch_slicer_endpoint(
                     source_fd=lease.fd if lease is not None else None,
                     expected_source_sha256=lease.content_sha256 if lease is not None else expected_sha256,
                 )
+                install_library_preview(registry, library_store, file_id, delivery)
                 delivery_payload = delivery.to_dict()
             except LibrarySourceReplacedError:
                 return JSONResponse(
@@ -611,7 +634,7 @@ def launch_slicer_endpoint(
                     status_code=500,
                     content=SlicerLaunchResponse(
                         status="error",
-                        message=SLICER_LAUNCH_LIBRARY_SAVE_FAILED_MESSAGE,
+                        message=f"{SLICER_LAUNCH_LIBRARY_SAVE_FAILED_MESSAGE} {exc}",
                     ).model_dump(),
                 )
 
@@ -731,7 +754,7 @@ def launch_slicer_endpoint(
                 status_code=500,
                 content=SlicerLaunchResponse(
                     status="error",
-                    message=SLICER_LAUNCH_COPY_FAILED_MESSAGE,
+                    message=f"{SLICER_LAUNCH_COPY_FAILED_MESSAGE} {exc}",
                     library_delivery=delivery_payload,
                 ).model_dump(),
             )
@@ -758,7 +781,7 @@ def launch_slicer_endpoint(
                 content={
                     **SlicerLaunchResponse(
                         status="error",
-                        message=SLICER_LAUNCH_COPY_FAILED_MESSAGE,
+                        message=f"{SLICER_LAUNCH_COPY_FAILED_MESSAGE} {exc}",
                         library_delivery=delivery_payload,
                     ).model_dump(),
                     "code": "library_object_conflict",
@@ -784,7 +807,7 @@ def launch_slicer_endpoint(
             status_code=500,
             content=SlicerLaunchResponse(
                 status="error",
-                message=SLICER_LAUNCH_FAILED_MESSAGE,
+                message=f"{SLICER_LAUNCH_FAILED_MESSAGE} {exc}",
                 library_delivery=delivery_payload,
             ).model_dump(),
         )
@@ -815,7 +838,7 @@ def launch_slicer_endpoint(
             status_code=500,
             content=SlicerLaunchResponse(
                 status="error",
-                message=SLICER_LAUNCH_FAILED_MESSAGE,
+                message=f"{SLICER_LAUNCH_FAILED_MESSAGE} {message}",
                 library_delivery=delivery_payload,
             ).model_dump(),
         )

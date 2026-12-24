@@ -6,11 +6,7 @@ import { useProjectSessionStore } from "../../stores/projectSessionStore";
 import { activateForkedProjectCopy, reopenPreservedProject, useProjectUi } from "../../project/controller";
 import type { JsonValue, ProjectSnapshot, WorkflowDocument } from "../../project/types";
 import type { WorkshopFormSelection } from "./workflowTypes";
-import {
-  BUILTIN_FRAME_FORM_ID,
-  BUILTIN_FRAME_PROVIDER_ID,
-  DEFAULT_FRAME_PARAMS,
-} from "./builtin/frameReferencePlugin";
+import { tRuntime } from "../../i18n/runtime";
 import { ensureWorkshopV3Bootstrapped } from "./bootstrap";
 import { workshopV3Registry } from "./registry";
 import { V3PluginErrorBoundary } from "./V3PluginErrorBoundary";
@@ -30,7 +26,6 @@ const ConverterWorkshopFormInner: React.FC = () => {
   const workshopForm = useConverterStore((s) => s.workshopForm);
   const setWorkshopForm = (next: typeof workshopForm) =>
     useConverterStore.setState({ workshopForm: next });
-  const palette = useConverterStore((s) => s.palette);
   const activeSnapshot = useProjectSessionStore((s) => s.snapshot);
   const preservedSnapshots = useProjectSessionStore((s) => s.preservedSnapshots);
   const projectSessionStatus = useProjectSessionStore((s) => s.status);
@@ -43,12 +38,7 @@ const ConverterWorkshopFormInner: React.FC = () => {
     preservedSnapshots[activeSnapshot.project.sourceProjectId]
       ? activeSnapshot.project.sourceProjectId
       : null;
-  const [duplicatedCopyNotice, setDuplicatedCopyNotice] = useState<{
-    copyId: string;
-    preservedForm: WorkshopFormSelection;
-    originalProjectId: string | null;
-    forkedSnapshot: ProjectSnapshot;
-  } | null>(null);
+  const [flatCopy, setFlatCopy] = useState<ProjectSnapshot | null>(null);
 
   useEffect(() => {
     ensureWorkshopV3Bootstrapped();
@@ -57,21 +47,12 @@ const ConverterWorkshopFormInner: React.FC = () => {
   useSyncExternalStore(subscribeRegistry, getRegistrySnapshot, getRegistrySnapshot);
 
   const formContributions = workshopV3Registry.listBySlot("converter.form");
-  const controlContributions = workshopV3Registry.listBySlot("converter.controls");
   const controlConflicts = workshopV3Registry.detectControlConflicts();
-  const exportGuard = evaluateWorkshopFormExportGuard(workshopForm);
+  const hasForms = formContributions.length > 0 || workshopForm !== null;
+  const showSection = hasForms || controlConflicts.length > 0;
+  if (!showSection && !preservedSourceProjectId) return null;
 
-  const isFrameActive = workshopForm?.formId === BUILTIN_FRAME_FORM_ID;
-  const borderWidthMm = Number(workshopForm?.params.borderWidthMm ?? DEFAULT_FRAME_PARAMS.borderWidthMm);
-  const backplateThicknessMm = Number(
-    workshopForm?.params.backplateThicknessMm ?? DEFAULT_FRAME_PARAMS.backplateThicknessMm,
-  );
-  const hangingHoleDiameterMm = Number(
-    workshopForm?.params.hangingHoleDiameterMm ?? DEFAULT_FRAME_PARAMS.hangingHoleDiameterMm,
-  );
-  const frameSlotIndex = Number(
-    workshopForm?.params.frameSlotIndex ?? DEFAULT_FRAME_PARAMS.frameSlotIndex,
-  );
+  const exportGuard = evaluateWorkshopFormExportGuard(workshopForm);
 
   const selectFlat = () => setWorkshopForm(null);
 
@@ -180,17 +161,12 @@ const ConverterWorkshopFormInner: React.FC = () => {
     } catch {
       // Best-effort snapshot persistence in environments without sessionStorage.
     }
-    setDuplicatedCopyNotice({ copyId, preservedForm, originalProjectId, forkedSnapshot });
+    setFlatCopy(forkedSnapshot);
   };
 
   const openDuplicatedFlatCopy = () => {
-    if (!duplicatedCopyNotice || projectOperationBusy) return;
-    // Switch through the project controller to the independent forked flat project snapshot:
-    // unbinds any original file handle (entry = null), assigns independent flat-copy name,
-    // increments runtimeEpoch, and clears converter workshopForm while keeping original intact.
-    const activated = activateForkedProjectCopy(duplicatedCopyNotice.forkedSnapshot);
-    if (activated) {
-      setDuplicatedCopyNotice(null);
+    if (flatCopy && !projectOperationBusy && activateForkedProjectCopy(flatCopy)) {
+      setFlatCopy(null);
     }
   };
 
@@ -223,81 +199,59 @@ const ConverterWorkshopFormInner: React.FC = () => {
     });
   };
 
-  const updateFrameParam = (key: string, value: number) => {
-    if (!workshopForm) return;
-    setWorkshopForm({
-      ...workshopForm,
-      params: { ...workshopForm.params, [key]: value },
-    });
-  };
+  const originalNotice = preservedSourceProjectId ? (
+    <div
+      role="status"
+      className="rounded-[8px] border border-[var(--surface-card-outline)] bg-[var(--surface-card)] p-2.5 text-xs flex flex-wrap items-center justify-between gap-2"
+    >
+      <span className="text-[var(--text-secondary)]">
+        {isZh
+          ? "当前为独立基础平面副本（已脱离原项目保存目标），原项目已完整保留。"
+          : "Editing independent flat copy (detached from original save target); original project is preserved."}
+      </span>
+      <Button
+        variant="secondary"
+        size="sm"
+        disabled={projectOperationBusy}
+        onClick={handleReopenPreservedOriginal}
+        label={isZh ? "重新打开保留的原项目" : "Reopen Preserved Original Project"}
+      />
+    </div>
+  ) : null;
+  if (!showSection) return originalNotice;
 
-  const handleBorderChange = (e: React.ChangeEvent<HTMLInputElement>) =>
-    updateFrameParam("borderWidthMm", Number(e.target.value));
-  const handleBackplateChange = (e: React.ChangeEvent<HTMLInputElement>) =>
-    updateFrameParam("backplateThicknessMm", Number(e.target.value));
-  const handleHoleChange = (e: React.ChangeEvent<HTMLInputElement>) =>
-    updateFrameParam("hangingHoleDiameterMm", Number(e.target.value));
-  const handleSlotChange = (e: React.ChangeEvent<HTMLInputElement>) =>
-    updateFrameParam("frameSlotIndex", Number(e.target.value));
-
+  const title = tRuntime("workshop.form.title");
   return (
     <section
-      aria-label={isZh ? "工坊创作形态" : "Workshop Creative Form"}
+      aria-label={title}
       className="mt-3 rounded-[10px] border border-[var(--surface-card-outline)] bg-[var(--surface-well)] p-3 space-y-2.5"
     >
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-semibold text-[var(--text-primary)]">
-          {isZh ? "创作形态（工坊 v3）" : "Creative Form (Workshop v3)"}
-        </span>
-        <span className="text-[11px] text-[var(--text-secondary)]">
-          {workshopForm
-            ? workshopForm.formId
-            : isZh ? "基础平面" : "Flat Base"}
-        </span>
-      </div>
-
-      <div className="flex flex-wrap gap-1.5">
-        <Button
-          variant={!workshopForm ? "primary" : "secondary"}
-          size="sm"
-          onClick={selectFlat}
-          label={isZh ? "基础平面" : "Flat Base"}
-        />
-        {formContributions.map((item) => {
-          const active = workshopForm?.formId === item.qualifiedId;
-          const handlePickForm = () => selectForm(item.qualifiedId);
-          const localizedLabel = item.titleByLocale?.[isZh ? "zh" : "en"] ?? item.title;
-          return (
-            <Button
-              key={item.qualifiedId}
-              variant={active ? "primary" : "secondary"}
-              size="sm"
-              onClick={handlePickForm}
-              label={localizedLabel}
-            />
-          );
-        })}
-      </div>
-
-      {preservedSourceProjectId ? (
-        <div
-          role="status"
-          className="rounded-[8px] border border-[var(--surface-card-outline)] bg-[var(--surface-card)] p-2.5 text-xs flex flex-wrap items-center justify-between gap-2"
-        >
-          <span className="text-[var(--text-secondary)]">
-            {isZh
-              ? "当前为独立基础平面副本（已脱离原项目保存目标），原项目已完整保留。"
-              : "Editing independent flat copy (detached from original save target); original project is preserved."}
-          </span>
+      <div className="text-xs font-semibold text-[var(--text-primary)]">{title}</div>
+      {originalNotice}
+      {hasForms && exportGuard.allowed && (
+        <div className="flex flex-wrap gap-1.5">
           <Button
-            variant="secondary"
+            variant={!workshopForm ? "primary" : "secondary"}
             size="sm"
-            disabled={projectOperationBusy}
-            onClick={handleReopenPreservedOriginal}
-            label={isZh ? "重新打开保留的原项目" : "Reopen Preserved Original Project"}
+            onClick={selectFlat}
+            label={isZh ? "基础平面" : "Flat Base"}
           />
+          {formContributions.map((item) => {
+            const active = workshopForm?.formId === item.qualifiedId;
+            const handlePickForm = () => selectForm(item.qualifiedId);
+            const localizedLabel = item.titleByLocale?.[isZh ? "zh" : "en"] ?? item.title;
+            return (
+              <Button
+                key={item.qualifiedId}
+                variant={active ? "primary" : "secondary"}
+                size="sm"
+                onClick={handlePickForm}
+                label={localizedLabel}
+              />
+            );
+          })}
         </div>
-      ) : null}
+      )}
 
       {!exportGuard.allowed ? (
         <div
@@ -312,7 +266,7 @@ const ConverterWorkshopFormInner: React.FC = () => {
               onClick={duplicateAsFlatProject}
               label={isZh ? "复制为基础平面项目" : "Duplicate as Flat Project"}
             />
-            {duplicatedCopyNotice ? (
+            {flatCopy ? (
               <Button
                 variant="primary"
                 size="sm"
@@ -322,77 +276,13 @@ const ConverterWorkshopFormInner: React.FC = () => {
               />
             ) : null}
           </div>
-          {duplicatedCopyNotice ? (
+          {flatCopy ? (
             <p className="text-[11px] text-[var(--text-secondary)]" role="status">
               {isZh
-                ? `已创建基础平面副本（${duplicatedCopyNotice.copyId}），原项目形态（${duplicatedCopyNotice.preservedForm.formId}）已保留。`
-                : `Created flat copy (${duplicatedCopyNotice.copyId}); original form (${duplicatedCopyNotice.preservedForm.formId}) preserved.`}
+                ? "已创建基础平面副本，原项目已保留。"
+                : "Flat copy created. The original project is preserved."}
             </p>
           ) : null}
-        </div>
-      ) : null}
-
-      {isFrameActive && (
-        workshopForm?.providerId === BUILTIN_FRAME_PROVIDER_ID
-        || workshopForm?.providerId === "mounted-frame-v1"
-      ) ? (
-        <div className="grid grid-cols-2 gap-2 text-xs">
-          <label className="flex flex-col gap-1 text-[var(--text-secondary)]">
-            <span>{isZh ? "边宽 (mm)" : "Border (mm)"}</span>
-            <input
-              type="number"
-              min={2}
-              max={30}
-              step={1}
-              value={borderWidthMm}
-              onChange={handleBorderChange}
-              className="rounded border border-[var(--surface-card-outline)] bg-[var(--surface-card)] px-2 py-1 text-xs text-[var(--text-primary)]"
-            />
-          </label>
-          <label className="flex flex-col gap-1 text-[var(--text-secondary)]">
-            <span>{isZh ? "背板厚度 (mm)" : "Backplate (mm)"}</span>
-            <input
-              type="number"
-              min={0.8}
-              max={5}
-              step={0.2}
-              value={backplateThicknessMm}
-              onChange={handleBackplateChange}
-              className="rounded border border-[var(--surface-card-outline)] bg-[var(--surface-card)] px-2 py-1 text-xs text-[var(--text-primary)]"
-            />
-          </label>
-          <label className="flex flex-col gap-1 text-[var(--text-secondary)]">
-            <span>{isZh ? "挂孔直径 (mm)" : "Hole Dia (mm)"}</span>
-            <input
-              type="number"
-              min={0}
-              max={10}
-              step={0.5}
-              value={hangingHoleDiameterMm}
-              onChange={handleHoleChange}
-              className="rounded border border-[var(--surface-card-outline)] bg-[var(--surface-card)] px-2 py-1 text-xs text-[var(--text-primary)]"
-            />
-          </label>
-          <label className="flex flex-col gap-1 text-[var(--text-secondary)]">
-            <span>{isZh ? "画框槽位" : "Frame Slot"}</span>
-            <input
-              type="number"
-              min={0}
-              max={Math.max(0, (palette?.length || 4) - 1)}
-              step={1}
-              value={frameSlotIndex}
-              onChange={handleSlotChange}
-              className="rounded border border-[var(--surface-card-outline)] bg-[var(--surface-card)] px-2 py-1 text-xs text-[var(--text-primary)]"
-            />
-          </label>
-        </div>
-      ) : null}
-
-      {controlContributions.length > 0 ? (
-        <div className="text-[11px] text-[var(--text-secondary)]">
-          {isZh
-            ? `已注册附加控件：${controlContributions.map((c) => c.titleByLocale?.zh ?? c.title).join("、")}`
-            : `Controls: ${controlContributions.map((c) => c.titleByLocale?.en ?? c.title).join(", ")}`}
         </div>
       ) : null}
 

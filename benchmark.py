@@ -144,7 +144,7 @@ def _pick_latest_lut():
 
 LUT_PATH = _pick_latest_lut()
 SVG_PATH = _pick_first_existing([
-    os.path.join(_ROOT, "native", "lumina-svg-core", "benchmarks", "supported_scale_fixture.svg"),
+    os.path.join(_ROOT, "tests", "fixtures", "native_svg", "supported_scale_fixture.svg"),
 ])
 HIFI_PATH = _pick_first_existing([
     os.path.join(_ROOT, "test_images", "LUT_Stress_Test_HD.png"),

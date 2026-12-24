@@ -19,11 +19,16 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Sequence
+from typing import Any, Iterator, Sequence
 from urllib.parse import urljoin, urlsplit
 
 from api.structured_logging import get_logger
 from core.filament_display import catalog_thumbnail_metadata
+from core.material_registry import (
+    _filter_material_registry_catalog,
+    _paginate_material_registry_catalog,
+    _normalize_material_registry_query,
+)
 from core.errors import (
     CoreError, MaterialRegistryNetworkError, MaterialRegistryPackageError,
     MaterialRegistryProxyError, MaterialRegistryTimeoutError, MaterialSyncBusyError,
@@ -155,57 +160,19 @@ def _material_registry_catalog_is_locally_converged(
     *,
     target_root: Path,
     catalog_entries: Sequence[dict[str, Any]],
-    index: dict[str, Any] | None = None,
 ) -> bool:
-    if index is None:
-        index = material_sync._load_material_sync_index(target_root, strict=True)
-    installed_map = index.get("installed")
-    revisions_map = index.get("revisions")
     for entry in catalog_entries:
-        material_id = str(entry.get("material_id") or "").strip()
-        revision_id = str(entry.get("revision_id") or "").strip()
-        content_hash = str(entry.get("content_hash") or "").strip()
-        if not material_id or not revision_id or not content_hash:
+        if not all(
+            str(entry.get(field) or "").strip()
+            for field in ("material_id", "revision_id", "content_hash")
+        ):
             return False
         if material_sync._installed_material_bundle_revision_path(
             target_root=target_root,
             package=entry,
             include_revision_history=True,
-            index=index,
         ) is None:
             return False
-        required_denials = material_sync._extract_explicit_denial_policy(entry)
-        if required_denials:
-            inst_entry = (
-                installed_map.get(material_id)
-                if isinstance(installed_map, dict)
-                else None
-            )
-            mat_revs = (
-                revisions_map.get(material_id)
-                if isinstance(revisions_map, dict)
-                else None
-            )
-            rev_entry = (
-                mat_revs.get(revision_id)
-                if isinstance(mat_revs, dict)
-                else None
-            )
-            if not material_sync._entry_satisfies_explicit_denials(
-                rev_entry,
-                required_denials,
-            ):
-                return False
-            if not isinstance(inst_entry, dict):
-                return False
-            if (
-                str(inst_entry.get("revision_id") or "").strip() == revision_id
-                and not material_sync._entry_satisfies_explicit_denials(
-                    inst_entry,
-                    required_denials,
-                )
-            ):
-                return False
     return True
 
 
@@ -556,89 +523,6 @@ def _normalize_material_registry_catalog_pagination(
     return normalized_limit, normalized_offset
 
 
-def _page_material_registry_catalog_entries(
-    entries: list[dict[str, Any]],
-    *,
-    limit: int | None,
-    offset: int,
-) -> list[dict[str, Any]]:
-    if limit is None:
-        return entries[offset:]
-    return entries[offset : offset + limit]
-
-
-def _page_material_registry_catalog(
-    catalog: dict[str, Any],
-    *,
-    limit: int | None,
-    offset: int,
-) -> dict[str, Any]:
-    raw_entries = catalog.get("materials")
-    entries = raw_entries if isinstance(raw_entries, list) else []
-    paged_entries = _page_material_registry_catalog_entries(
-        entries,
-        limit=limit,
-        offset=offset,
-    )
-    payload = dict(catalog)
-    payload["count"] = len(paged_entries)
-    payload["total_count"] = int(catalog.get("total_count") or len(entries))
-    payload["offset"] = offset
-    payload["limit"] = limit
-    payload["materials"] = paged_entries
-    return material_files._json_clone(payload)
-
-
-def _normalize_material_registry_catalog_query(query: str | None = None) -> str:
-    return " ".join(str(query or "").casefold().split())
-
-
-def _material_registry_catalog_entry_matches_query(
-    entry: dict[str, Any],
-    query: str,
-) -> bool:
-    if not query:
-        return True
-    searchable_values: list[str] = [
-        str(entry.get("material_id") or ""),
-        str(entry.get("revision_id") or ""),
-        str(entry.get("content_hash") or ""),
-        str(entry.get("channel") or ""),
-        str(entry.get("visibility") or ""),
-        str(entry.get("local_directory") or ""),
-    ]
-    for key in ("display", "compatibility"):
-        value = entry.get(key)
-        if isinstance(value, dict):
-            searchable_values.append(json.dumps(value, ensure_ascii=False, sort_keys=True))
-    haystack = " ".join(searchable_values).casefold()
-    return all(token in haystack for token in query.split())
-
-
-def _filter_material_registry_catalog(
-    catalog: dict[str, Any],
-    *,
-    query: str,
-) -> dict[str, Any]:
-    if not query:
-        return material_files._json_clone(catalog)
-    raw_entries = catalog.get("materials")
-    entries = raw_entries if isinstance(raw_entries, list) else []
-    filtered_entries = [
-        entry
-        for entry in entries
-        if isinstance(entry, dict)
-        and _material_registry_catalog_entry_matches_query(entry, query)
-    ]
-    payload = dict(catalog)
-    payload["materials"] = filtered_entries
-    payload["count"] = len(filtered_entries)
-    payload["total_count"] = len(filtered_entries)
-    payload["offset"] = 0
-    payload["limit"] = None
-    return material_files._json_clone(payload)
-
-
 def _cached_material_registry_remote_catalog(
     *,
     registry_url: str,
@@ -748,7 +632,7 @@ def list_material_registry_catalog(
         limit=limit,
         offset=offset,
     )
-    normalized_query = _normalize_material_registry_catalog_query(query)
+    normalized_query = _normalize_material_registry_query(query)
     auth_token = str(
         token
         if token is not None
@@ -777,7 +661,7 @@ def list_material_registry_catalog(
                 query=normalized_query,
             )
             if cached_full_catalog is not None:
-                return _page_material_registry_catalog(
+                return _paginate_material_registry_catalog(
                     cached_full_catalog,
                     limit=normalized_limit,
                     offset=normalized_offset,
@@ -827,7 +711,7 @@ def list_material_registry_catalog(
         full_catalog = {"schema_version": payload.get("schema_version", "1.0") if isinstance(payload, dict) else "1.0",
                         "channels": normalized_channels, "materials": entries, "count": len(entries),
                         "total_count": len(entries), "offset": 0, "limit": None}
-        page = _page_material_registry_catalog(_filter_material_registry_catalog(full_catalog, query=normalized_query),
+        page = _paginate_material_registry_catalog(_filter_material_registry_catalog(full_catalog, query=normalized_query),
                                                limit=normalized_limit, offset=normalized_offset)
         return httpx.Response(200, json=page, headers=full_response.headers, request=full_response.request)
 
@@ -936,37 +820,15 @@ def list_material_registry_catalog(
             query=normalized_query,
             payload=filtered_full_catalog,
         )
-    return _page_material_registry_catalog(
+    return _paginate_material_registry_catalog(
         filtered_full_catalog,
         limit=normalized_limit,
         offset=normalized_offset,
     )
 
 
-class _InstallFlightState:
-    """In-flight single-package install state with monotonically aggregated policy."""
-
-    __slots__ = ("digest", "future", "policy")
-
-    def __init__(self, digest: str, future: Future, policy: dict[str, Any]) -> None:
-        self.digest = digest
-        self.future = future
-        self.policy = policy
-
-
-def _normalize_install_request_policy(
-    policy: Mapping[str, Any] | None,
-    channel: str | None,
-) -> dict[str, Any]:
-    normalized = material_sync._extract_profile_export_policy(policy)
-    cleaned_channel = str(channel or "").strip().lower()
-    if cleaned_channel and "channel" not in normalized:
-        normalized["channel"] = cleaned_channel
-    return normalized
-
-
 _INSTALL_FLIGHTS_LOCK = threading.Lock()
-_INSTALL_FLIGHTS: dict[tuple[str, str, str], _InstallFlightState] = {}
+_INSTALL_FLIGHTS: dict[tuple[str, str, str], tuple[str, Future]] = {}
 
 
 def install_material_registry_package(
@@ -982,94 +844,39 @@ def install_material_registry_package(
     transport: Any = None,
     display: dict[str, Any] | None = None,
     channel: str | None = None,
-    policy: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Join identical in-flight installs without holding the library lock."""
-    target_root = Path(materials_dir or material_files.MATERIALS_DIR)
-    cleaned_material_id = str(material_id).strip()
-    cleaned_revision_id = str(revision_id).strip()
-    key = (
-        os.path.normcase(str(target_root.resolve())),
-        cleaned_material_id,
-        cleaned_revision_id,
-    )
+    key = (os.path.normcase(str(Path(materials_dir or material_files.MATERIALS_DIR).resolve())),
+           str(material_id).strip(), str(revision_id).strip())
     digest = _sha256_hex_from_catalog(package_sha256)
-    request_policy = _normalize_install_request_policy(policy, channel)
     with _INSTALL_FLIGHTS_LOCK:
         existing = _INSTALL_FLIGHTS.get(key)
         if existing is not None:
-            if existing.digest != digest:
+            previous_digest, future = existing
+            if previous_digest != digest:
                 raise MaterialRegistryPackageError()
-            if request_policy:
-                existing.policy = material_sync._merge_profile_export_policy_monotonic(
-                    existing.policy,
-                    request_policy,
-                )
-            flight = existing
             leader = False
         else:
-            flight = _InstallFlightState(
-                digest=digest,
-                future=Future(),
-                policy=dict(request_policy),
-            )
-            _INSTALL_FLIGHTS[key] = flight
+            future = Future()
+            _INSTALL_FLIGHTS[key] = (digest, future)
             leader = True
     if not leader:
-        result = copy.deepcopy(flight.future.result())
-        with _INSTALL_FLIGHTS_LOCK:
-            follower_policy = material_sync._merge_profile_export_policy_monotonic(
-                flight.policy,
-                request_policy,
-            )
-        if follower_policy and cleaned_material_id and cleaned_revision_id:
-            with material_sync._MaterialSyncRefreshFileLock(target_root):
-                material_sync._sync_installed_revision_policy(
-                    target_root=target_root,
-                    package={
-                        "material_id": cleaned_material_id,
-                        "revision_id": cleaned_revision_id,
-                        **follower_policy,
-                    },
-                )
-        return result
+        return copy.deepcopy(future.result())
     try:
-        applied_policy: dict[str, Any] = {}
         result = _install_material_registry_package(
             package_url=package_url, package_sha256=package_sha256,
             material_id=material_id, revision_id=revision_id, registry_url=registry_url,
             token=token, materials_dir=materials_dir, timeout_s=timeout_s,
-            transport=transport, display=display, channel=channel, policy=policy,
-            _flight=flight, _applied_policy_out=applied_policy,
+            transport=transport, display=display, channel=channel,
         )
-        with _INSTALL_FLIGHTS_LOCK:
-            if _INSTALL_FLIGHTS.get(key) is flight:
-                _INSTALL_FLIGHTS.pop(key, None)
-            final_policy = dict(flight.policy)
-        if (
-            final_policy
-            and final_policy != applied_policy
-            and cleaned_material_id
-            and cleaned_revision_id
-        ):
-            with material_sync._MaterialSyncRefreshFileLock(target_root):
-                material_sync._sync_installed_revision_policy(
-                    target_root=target_root,
-                    package={
-                        "material_id": cleaned_material_id,
-                        "revision_id": cleaned_revision_id,
-                        **final_policy,
-                    },
-                )
-        flight.future.set_result(result)
+        future.set_result(result)
         return copy.deepcopy(result)
     except BaseException as exc:
-        flight.future.set_exception(exc)
+        future.set_exception(exc)
         raise
     finally:
         with _INSTALL_FLIGHTS_LOCK:
-            if _INSTALL_FLIGHTS.get(key) is flight:
-                _INSTALL_FLIGHTS.pop(key, None)
+            _INSTALL_FLIGHTS.pop(key, None)
 
 
 def _install_material_registry_package(
@@ -1085,9 +892,6 @@ def _install_material_registry_package(
     transport: Any = None,
     display: dict[str, Any] | None = None,
     channel: str | None = None,
-    policy: Mapping[str, Any] | None = None,
-    _flight: _InstallFlightState | None = None,
-    _applied_policy_out: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Install one selected Registry package into the local material library.
     将用户选择的单个 Registry 耗材包安装到本地耗材库。
@@ -1153,19 +957,9 @@ def _install_material_registry_package(
             selected_revision_id=revision_id, materials_dir=str(target_root),
         ) as prepared:
             with material_sync._MaterialSyncRefreshFileLock(target_root):
-                effective_policy: Mapping[str, Any] | None = policy
-                if _flight is not None:
-                    with _INSTALL_FLIGHTS_LOCK:
-                        effective_policy = dict(_flight.policy)
-                    if _applied_policy_out is not None:
-                        _applied_policy_out.clear()
-                        _applied_policy_out.update(effective_policy)
                 import_result = prepared.install(
                     materials_dir=str(target_root), selected_display=display,
                     selected_channel=channel,
-                    selected_policy=effective_policy,
-                    verified_public_catalog=True,
-                    verified_package_sha256=expected_package_sha256,
                 )
     except (ValueError, TypeError, FileNotFoundError) as exc:
         raise MaterialRegistryPackageError() from exc
@@ -1292,8 +1086,7 @@ def refresh_material_sync_from_registry(
                     )
                 with material_sync._MaterialSyncRefreshFileLock(target_root):
                     post_response_state_hash = material_sync._material_sync_local_state_descriptor(
-                        target_root,
-                        strict=True,
+                        target_root
                     )
                     if post_response_state_hash == pre_request_state_hash:
                         response_etag = material_sync._normalize_material_registry_etag(
@@ -1314,23 +1107,6 @@ def refresh_material_sync_from_registry(
                             == normalized_channels
                             else None
                         )
-                        resolved_304_etag = response_etag or conditional_etag
-
-                        def _resolve_304_catalog_validator(
-                            current_index: dict[str, Any],
-                        ) -> dict[str, Any] | None:
-                            current_state_hash = material_sync._material_sync_local_state_descriptor(
-                                target_root,
-                                index=current_index,
-                            )
-                            if current_state_hash != pre_request_state_hash:
-                                return None
-                            return {
-                                "etag": resolved_304_etag,
-                                "local_state_hash": pre_request_state_hash,
-                                "checked_count": checked_count,
-                            }
-
                         material_sync._record_material_registry_refresh(
                             target_root=target_root,
                             registry_url=normalized_registry_url,
@@ -1340,8 +1116,11 @@ def refresh_material_sync_from_registry(
                             installed_count=0,
                             skipped_count=checked_count,
                             failed_count=0,
-                            catalog_validator=None,
-                            validate_catalog_validator=_resolve_304_catalog_validator,
+                            catalog_validator={
+                                "etag": response_etag or conditional_etag,
+                                "local_state_hash": pre_request_state_hash,
+                                "checked_count": checked_count,
+                            },
                         )
                         return {
                             "registry_url": normalized_registry_url,
@@ -1425,10 +1204,6 @@ def refresh_material_sync_from_registry(
             try:
                 with material_sync._MaterialSyncRefreshFileLock(target_root):
                     if _material_install_state(target_root, material_id) != initial_state:
-                        material_sync._sync_installed_revision_policy(
-                            target_root=target_root,
-                            package=entry,
-                        )
                         skipped_count += 1
                         continue
                     # Reuse the discovery snapshot. Adoption revalidates the
@@ -1450,11 +1225,6 @@ def refresh_material_sync_from_registry(
                         include_revision_history=True,
                     )
                     if installed_path is not None:
-                        material_sync._sync_installed_revision_policy(
-                            target_root=target_root,
-                            package=entry,
-                            material_dir=installed_path,
-                        )
                         if (
                             material_id in unlinked_material_ids
                             and material_id not in ambiguous_material_ids
@@ -1507,10 +1277,6 @@ def refresh_material_sync_from_registry(
                     ) as prepared:
                         with material_sync._MaterialSyncRefreshFileLock(target_root):
                             if _material_install_state(target_root, material_id) != initial_state:
-                                material_sync._sync_installed_revision_policy(
-                                    target_root=target_root,
-                                    package=entry,
-                                )
                                 skipped_count += 1
                                 continue
                             import_result = prepared.install(
@@ -1520,9 +1286,6 @@ def refresh_material_sync_from_registry(
                                     entry.get("calibration_provenance"),
                                 ),
                                 selected_channel=entry.get("channel"),
-                                selected_policy=material_sync._extract_profile_export_policy(entry),
-                                verified_public_catalog=True,
-                                verified_package_sha256=expected_package_sha256,
                             )
                 finally:
                     temp_package_path.unlink(missing_ok=True)
@@ -1561,28 +1324,30 @@ def refresh_material_sync_from_registry(
             if isinstance(catalog_payload, dict)
             else None
         )
-
-        def _resolve_200_catalog_validator(
-            current_index: dict[str, Any],
-        ) -> dict[str, Any] | None:
-            if catalog_etag is None or failed_count != 0:
-                return None
-            if not _material_registry_catalog_is_locally_converged(
+        local_state_hash = material_sync._material_sync_local_state_descriptor(target_root)
+        catalog_is_converged = (
+            failed_count == 0
+            and _material_registry_catalog_is_locally_converged(
                 target_root=target_root,
                 catalog_entries=catalog_entries,
-                index=current_index,
-            ):
-                return None
-            local_state_hash = material_sync._material_sync_local_state_descriptor(
-                target_root,
-                index=current_index,
             )
-            return {
+        )
+        verified_state_hash = (
+            material_sync._material_sync_local_state_descriptor(target_root)
+            if catalog_is_converged
+            else None
+        )
+        catalog_validator = (
+            {
                 "etag": catalog_etag,
                 "local_state_hash": local_state_hash,
                 "checked_count": checked_count,
             }
-
+            if catalog_etag is not None
+            and catalog_is_converged
+            and verified_state_hash == local_state_hash
+            else None
+        )
         material_sync._record_material_registry_refresh(
             target_root=target_root,
             registry_url=normalized_registry_url,
@@ -1592,8 +1357,7 @@ def refresh_material_sync_from_registry(
             installed_count=installed_count,
             skipped_count=skipped_count,
             failed_count=failed_count,
-            catalog_validator=None,
-            validate_catalog_validator=_resolve_200_catalog_validator,
+            catalog_validator=catalog_validator,
         )
     return {
         "registry_url": normalized_registry_url,

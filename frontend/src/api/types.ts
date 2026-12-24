@@ -98,6 +98,8 @@ export type ConvertPreviewRequest = ConvertSourceSelection & {
   enable_outline?: boolean;
   outline_through_backing?: boolean;
   outline_width?: number;
+  enable_inner_outline?: boolean;
+  inner_outline_width?: number;
   svg_pixels_per_mm?: number;
   svg_hole_compensation_enabled?: boolean;
   svg_hole_max_area_mm2?: number;
@@ -195,6 +197,8 @@ export type ConvertGenerateRequest = ConvertPreviewRequest & {
   enable_outline: boolean;
   outline_width: number;
   outline_through_backing?: boolean;
+  enable_inner_outline?: boolean;
+  inner_outline_width?: number;
   enable_cloisonne: boolean;
   cloisonne_wire_map_invert?: boolean;
   cloisonne_wire_source?: CloisonneWireSource;
@@ -1245,6 +1249,7 @@ export interface SavedMaterialVerificationHistoryItem {
 }
 
 export interface SavedMaterialLibraryItem {
+  backing_ref?: import("../workshop/v3/hostApi").BackingRef | null;
   material_name: string;
   display?: Record<string, unknown> | null;
   directory_name: string;
@@ -2215,6 +2220,8 @@ export interface BatchConvertParams {
   enable_outline?: boolean;
   outline_through_backing?: boolean;
   outline_width?: number;
+  enable_inner_outline?: boolean;
+  inner_outline_width?: number;
   backing_output?: BackingOutput;
   svg_hole_compensation_enabled?: boolean;
   svg_hole_max_area_mm2?: number;
@@ -2679,6 +2686,7 @@ export interface UserSettings {
   enable_witty_loading: boolean;
   enable_completion_notifications: boolean;
   enable_smooth_vector_preview: boolean;
+  enable_print_resolution_preview?: boolean;
   preserve_upload_filename_for_3mf: boolean;
   printer_model: string;
   slicer_software: string;

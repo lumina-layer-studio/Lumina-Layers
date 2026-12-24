@@ -82,6 +82,7 @@ export interface InteractiveModelViewerProps {
   spacerThick?: number;    // 底板厚度 (mm)，默认 1.2
   structureMode?: string;  // "Double-sided" | "Single-sided"
   enableOutline?: boolean;   // 是否启用外轮廓预览，默认 false
+  innerOutlineWidth?: number;
   outlineWidth?: number;     // 外轮廓厚度 (mm)，默认 2.0
   outlineThroughBacking?: boolean;
   separateBacking?: boolean; // 是否启用分离底板，默认 false
@@ -719,6 +720,7 @@ function InteractiveModelViewer({
   outlineWidth = 2.0,
   separateBacking = false,
   outlineThroughBacking = false,
+  innerOutlineWidth = outlineWidth,
   enableCloisonne = false,
   wireMapUrl, invertWireMap, hollowCloisonne = false,
   wireWidthMm = 0.4,
@@ -1065,7 +1067,10 @@ function InteractiveModelViewer({
     applyQuickPreviewGeometry && enableOutline ? sidewallSessionId : null,
     sidewallRevision, url + (heightmapReliefUrl ?? ""), {
       face: isDoubleSided ? "double" : faceUp ? "up" : "down",
-      width: outlineWidth, pitch: printingLayerHeightMm, backing: spacerThick,
+      width: outlineWidth > 0 ? outlineWidth : innerOutlineWidth,
+      enable_outline: outlineWidth > 0, enable_inner_outline: innerOutlineWidth > 0,
+      inner_outline_width: innerOutlineWidth > 0 ? innerOutlineWidth : undefined,
+      pitch: printingLayerHeightMm, backing: spacerThick,
       optical: previewColorLayerHeightMm, scale_x: scaleX, scale_y: scaleY,
       wire: enableCloisonne ? wireHeightMm : undefined,
       heightmap_max: spatialHeightmapEnabled
@@ -1352,6 +1357,7 @@ function InteractiveModelViewer({
           visibleColorHeightMm={visibleColorHeightMm}
           enableOutline={enableOutline}
           outlineWidthMm={outlineWidth}
+          innerOutlineWidthMm={innerOutlineWidth}
           displayScale={previewSpace?.scaleX ?? 1}
           rasterCellSize={rasterCellSize}
         />
@@ -1374,6 +1380,7 @@ function InteractiveModelViewer({
         backingRgba={layers?.backing_rgba}
         enabled={applyQuickPreviewGeometry && enableOutline}
         outlineWidth={outlineWidth}
+        innerOutlineWidth={innerOutlineWidth}
         backingPlateMesh={backingMesh}
         sourceMeshes={colorMeshes.length > 0 ? colorMeshes : undefined}
         modelMaxZ={outlinePreviewHeight}

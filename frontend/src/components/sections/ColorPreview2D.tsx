@@ -12,11 +12,31 @@ import { useRef, useCallback, useMemo, useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { sourceColorPick } from '../../api/converter';
 import { ModelingMode } from '../../api/types';
-import { buildLayerImagesSourceKey, useConverterStore } from '../../stores/converter';
+import { buildLayerImagesSourceKey, hasOnlySvgInputs, useConverterStore } from '../../stores/converter';
 import { useEyedropperStore } from '../../stores/eyedropperStore';
+import { usePrintResolutionPreviewStore } from '../../stores/printResolutionPreviewStore';
+import { useSettingsStore } from '../../stores/settingsStore';
+import {
+  formatPrintProcessSourceLabel,
+  usePrintPreviewProcess,
+} from '../../hooks/usePrintPreviewProcess';
+import { usePrintSimulation } from '../../hooks/usePrintSimulation';
+import { useVectorizerStore } from '../../stores/vectorizerStore';
+import { useWidgetStore } from '../../stores/widgetStore';
 import { useI18n } from '../../i18n/context';
 import CanvasPreviewSurface, { type CanvasPreviewSurfaceViewport } from '../ui/CanvasPreviewSurface';
 import { cx } from '../ui/panelPrimitives';
+import {
+  estimatePrintResolution,
+  normalizeNozzleSizeMm,
+  renderPrintSimulationToContext,
+} from '../../utils/printResolutionPreview';
+import {
+  formatNozzleLabel,
+  PrintSimulationOverlay,
+  PrintSimulationSmallFormatBanner,
+  PrintSimulationToolbar,
+} from './PrintSimulationControls';
 import type { CanvasPreviewHoverSample } from '../ui/canvasPreviewUtils';
 import PreviewHoverInspector from '../ui/PreviewHoverInspector';
 import {
@@ -276,6 +296,40 @@ export default function ColorPreview2D({
   const { t } = useI18n();
   const previewAltText = t('converter_preview_2d_alt');
   const modelingMode = useConverterStore((s) => s.modeling_mode);
+  const setModelingMode = useConverterStore((s) => s.setModelingMode);
+  const imageFile = useConverterStore((s) => s.imageFile);
+  const isVectorModelingAvailable = useConverterStore(hasOnlySvgInputs);
+  const targetWidthMm = useConverterStore((s) => s.target_width_mm);
+  const targetHeightMm = useConverterStore((s) => s.target_height_mm);
+  const aspectRatio = useConverterStore((s) => s.aspectRatio);
+  const largeFormatEnabled = useConverterStore((s) => s.largeFormatEnabled);
+  const projectNozzleSize = useConverterStore((s) => s.projectSettings?.nozzleSize ?? null);
+  const palette = useConverterStore((s) => s.palette);
+  const paletteHexes = useMemo(
+    () => palette.map((entry) => entry.matched_hex).filter((hex): hex is string => Boolean(hex)),
+    [palette],
+  );
+  const paletteHexesKey = useMemo(() => paletteHexes.join(','), [paletteHexes]);
+  const settingsNozzleSize = useSettingsStore((s) => s.nozzleSize);
+
+  const printPreviewProcess = usePrintPreviewProcess();
+  const printPreviewEnabled = printPreviewProcess.enabled;
+  const storedViewMode = usePrintResolutionPreviewStore((s) => s.viewMode);
+  const viewMode = printPreviewEnabled ? storedViewMode : 'design';
+  const setViewMode = usePrintResolutionPreviewStore((s) => s.setViewMode);
+  const previewNozzleOverrideMm = usePrintResolutionPreviewStore((s) => s.previewNozzleOverrideMm);
+  const setPreviewNozzleOverrideMm = usePrintResolutionPreviewStore((s) => s.setPreviewNozzleOverrideMm);
+  const dismissedRecommendationKey = usePrintResolutionPreviewStore((s) => s.dismissedRecommendationKey);
+  const dismissRecommendation = usePrintResolutionPreviewStore((s) => s.dismissRecommendation);
+
+  const deviceNozzleMm = useMemo(
+    () => normalizeNozzleSizeMm(projectNozzleSize ?? settingsNozzleSize),
+    [projectNozzleSize, settingsNozzleSize],
+  );
+  useEffect(() => {
+    setPreviewNozzleOverrideMm(null);
+  }, [deviceNozzleMm, setPreviewNozzleOverrideMm]);
+  const activeNozzleMm = previewNozzleOverrideMm ?? deviceNozzleMm;
 
   // Use previewBaseImageUrl for a stable image that only changes on actual
   // content updates (initial preview, color replacement, undo), not on
@@ -475,6 +529,93 @@ export default function ColorPreview2D({
   );
 
   const [zoom, setZoom] = useState(1);
+
+  const effectiveWidthMm = useMemo(() => {
+    if (Number.isFinite(targetWidthMm) && targetWidthMm > 0) return targetWidthMm;
+    if (previewWidthMm && previewWidthMm > 0) return previewWidthMm;
+    return 60;
+  }, [previewWidthMm, targetWidthMm]);
+
+  const effectiveHeightMm = useMemo(() => {
+    if (targetHeightMm && Number.isFinite(targetHeightMm) && targetHeightMm > 0) {
+      return targetHeightMm;
+    }
+    if (previewPixelWidth && previewPixelHeight && previewPixelWidth > 0 && previewPixelHeight > 0) {
+      return (effectiveWidthMm * previewPixelHeight) / previewPixelWidth;
+    }
+    if (aspectRatio && Number.isFinite(aspectRatio) && aspectRatio > 0) {
+      return effectiveWidthMm / aspectRatio;
+    }
+    return effectiveWidthMm;
+  }, [aspectRatio, effectiveWidthMm, previewPixelHeight, previewPixelWidth, targetHeightMm]);
+
+  const printEstimate = useMemo(
+    () =>
+      estimatePrintResolution({
+        nozzleSizeMm: activeNozzleMm,
+        targetWidthMm: effectiveWidthMm,
+        targetHeightMm: effectiveHeightMm,
+        modelingMode,
+        arachneEnabled: printPreviewProcess.arachneEnabled,
+        firstLayerLineWidthMm: printPreviewProcess.firstLayerLineWidthMm,
+        minFeatureSizePct: printPreviewProcess.minFeatureSizePct,
+        minBeadWidthPct: printPreviewProcess.minBeadWidthPct,
+      }),
+    [
+      activeNozzleMm,
+      effectiveHeightMm,
+      effectiveWidthMm,
+      modelingMode,
+      printPreviewProcess.arachneEnabled,
+      printPreviewProcess.firstLayerLineWidthMm,
+      printPreviewProcess.minBeadWidthPct,
+      printPreviewProcess.minFeatureSizePct,
+    ],
+  );
+
+  const physicalReadoutText = useMemo(() => {
+    const key = printEstimate.arachne_enabled
+      ? 'color_2d_physical_readout_arachne'
+      : 'color_2d_physical_readout_classic';
+    return `${t(key)
+      .replace('{nozzle}', formatNozzleLabel(printEstimate.nozzle_size_mm))
+      .replace('{feature}', printEstimate.effective_min_feature_mm.toFixed(2))
+      .replace('{width}', String(Math.max(1, Math.round(printEstimate.target_width_mm))))
+      .replace('{height}', String(Math.max(1, Math.round(printEstimate.target_height_mm))))} · ${formatPrintProcessSourceLabel(printPreviewProcess, t)}`;
+  }, [printEstimate, printPreviewProcess, t]);
+
+  const recommendationDismissKey = `${sessionId ?? 'no-session'}:${modelingMode}`;
+  const shouldShowSmallFormatBanner =
+    printPreviewEnabled &&
+    !largeFormatEnabled &&
+    dismissedRecommendationKey !== recommendationDismissKey &&
+    (printEstimate.recommendation.should_recommend_vector ||
+      (viewMode === 'print' &&
+        printEstimate.recommendation.reason_code === 'already_vector' &&
+        printEstimate.recommendation.suggest_finer_nozzle));
+
+  const handleRecommendVectorAction = useCallback(() => {
+    if (isVectorModelingAvailable) {
+      setModelingMode(ModelingMode.VECTOR);
+      return;
+    }
+    if (imageFile) {
+      useVectorizerStore.getState().setImageFile(imageFile);
+      useWidgetStore.getState().closeColor2DOverlay();
+      useWidgetStore.getState().setActiveTab('vectorizer');
+    }
+  }, [imageFile, isVectorModelingAvailable, setModelingMode]);
+
+  const { plan: activePrintPlan, simKey: printSimReadyKey } = usePrintSimulation({
+    enabled: viewMode === 'print',
+    previewCanvasBuffer,
+    displayUrl,
+    imageFile,
+    originalUploadUrl,
+    printEstimate,
+    paletteHexes,
+    paletteHexesKey,
+  });
   const handleSurfaceReady = useCallback((payload: { previewBuffer: PreviewCanvasBuffer | null } | null) => {
     const nextPreviewBuffer = payload?.previewBuffer ?? null;
     previewCanvasBufferRef.current = nextPreviewBuffer;
@@ -819,18 +960,29 @@ export default function ColorPreview2D({
     const sourceX = clampNumber(centerX - sourceSize / 2, 0, maxSourceX);
     const sourceY = clampNumber(centerY - sourceSize / 2, 0, maxSourceY);
 
-    context.imageSmoothingEnabled = false;
-    context.drawImage(
-      previewCanvasBuffer.context.canvas,
-      sourceX,
-      sourceY,
-      sourceSize,
-      sourceSize,
-      0,
-      0,
-      magnifierCanvas.width,
-      magnifierCanvas.height,
-    );
+    if (viewMode === 'print' && activePrintPlan) {
+      const magScaleX = magnifierCanvas.width / Math.max(1e-6, sourceSize);
+      const magScaleY = magnifierCanvas.height / Math.max(1e-6, sourceSize);
+      renderPrintSimulationToContext(context, activePrintPlan, {
+        destX: -sourceX * magScaleX,
+        destY: -sourceY * magScaleY,
+        destWidth: previewCanvasBuffer.width * magScaleX,
+        destHeight: previewCanvasBuffer.height * magScaleY,
+      });
+    } else {
+      context.imageSmoothingEnabled = false;
+      context.drawImage(
+        previewCanvasBuffer.context.canvas,
+        sourceX,
+        sourceY,
+        sourceSize,
+        sourceSize,
+        0,
+        0,
+        magnifierCanvas.width,
+        magnifierCanvas.height,
+      );
+    }
 
     const center = magnifierCanvas.width / 2;
     context.strokeStyle = 'rgba(255, 255, 255, 0.9)';
@@ -841,7 +993,7 @@ export default function ColorPreview2D({
     context.moveTo(0, center);
     context.lineTo(magnifierCanvas.width, center);
     context.stroke();
-  }, [hoverSample, previewCanvasBuffer, showMagnifier]);
+  }, [activePrintPlan, hoverSample, previewCanvasBuffer, showMagnifier, viewMode]);
 
   const handleSelectAllClick = useCallback(
     async (sample: CanvasPreviewHoverSample) => {
@@ -1693,34 +1845,50 @@ export default function ColorPreview2D({
 
   const renderSelectionScreenOverlay = useCallback((viewport: CanvasPreviewSurfaceViewport) => (
     <>
-      {renderMarchingAntsScreenOverlay(viewport)}
+      <PrintSimulationOverlay
+        plan={activePrintPlan}
+        active={viewMode === 'print' && !showOriginal}
+        simKey={printSimReadyKey}
+        viewport={viewport}
+      />
+      <div className="pointer-events-none absolute inset-0 z-10">
+        {renderMarchingAntsScreenOverlay(viewport)}
+      </div>
       {renderBrushCursorScreenOverlay(viewport)}
     </>
-  ), [renderBrushCursorScreenOverlay, renderMarchingAntsScreenOverlay]);
+  ), [
+    activePrintPlan,
+    printSimReadyKey,
+    renderBrushCursorScreenOverlay,
+    renderMarchingAntsScreenOverlay,
+    showOriginal,
+    viewMode,
+  ]);
 
   // Always mount the pulse canvas once a preview exists. Previously it only
   // mounted after contours appeared, while the rAF effect had already returned
   // with a null ref; enabling blink therefore looked broken until another
   // unrelated dependency changed.
-  const scaledPixelOverlay = previewPixelWidth && previewPixelHeight ? (
-    <>
-      <canvas
-        ref={selectionBlinkCanvasRef}
-        data-testid="selection-blink-canvas"
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 h-full w-full"
-        style={{ zIndex: 6 }}
-      />
-      <canvas
-        ref={brushDraftCanvasRef}
-        data-testid="selection-brush-draft"
-        data-version={brushDraftVersion}
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 h-full w-full"
-        style={{ zIndex: 7, opacity: BRUSH_STROKE_OPACITY }}
-      />
-    </>
-  ) : null;
+  const scaledPixelOverlay =
+    previewPixelWidth && previewPixelHeight ? (
+      <>
+        <canvas
+          ref={selectionBlinkCanvasRef}
+          data-testid="selection-blink-canvas"
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 h-full w-full"
+          style={{ zIndex: 6 }}
+        />
+        <canvas
+          ref={brushDraftCanvasRef}
+          data-testid="selection-brush-draft"
+          data-version={brushDraftVersion}
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 h-full w-full"
+          style={{ zIndex: 7, opacity: BRUSH_STROKE_OPACITY }}
+        />
+      </>
+    ) : null;
 
   const floatingOverlay = (
     <>
@@ -1803,6 +1971,22 @@ export default function ColorPreview2D({
   );
 
 
+  const smallFormatBannerCopy = useMemo(() => {
+    const wStr = String(Math.max(1, Math.round(printEstimate.target_width_mm)));
+    const hStr = String(Math.max(1, Math.round(printEstimate.target_height_mm)));
+    const nStr = formatNozzleLabel(printEstimate.nozzle_size_mm);
+    if (printEstimate.recommendation.reason_code === 'already_vector') {
+      return t('small_format_already_vector_finer_nozzle');
+    }
+    const key = isVectorModelingAvailable
+      ? 'small_format_recommend_vector_svg'
+      : 'small_format_recommend_vector_bitmap';
+    return t(key)
+      .replace('{width}', wStr)
+      .replace('{height}', hStr)
+      .replace('{nozzle}', nStr);
+  }, [formatNozzleLabel, isVectorModelingAvailable, printEstimate, t]);
+
   if (!displayUrl) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-slate-500 dark:text-slate-400">
@@ -1819,47 +2003,87 @@ export default function ColorPreview2D({
   }
 
   return (
-    <>
-      <CanvasPreviewSurface
-        src={displayUrl}
-        comparisonSrc={originalUploadUrl}
-        showComparison={showOriginal}
-        alt={previewAltText}
-        dataTestId="color-preview-2d-container"
-        className={
-          modelingMode === ModelingMode.VECTOR
-            ? 'h-full w-full checkerboard-bg'
-            : 'h-full w-full bg-slate-200/60 dark:bg-slate-900/60'
-        }
-        surfaceClassName={
-          selectionTool === 'brush' && brushHoverSample && !brushHoverSample.isOutOfImage
-            // 仅当指针确实悬停在图像上时隐藏系统光标（指示圈接管）；图像外
-            // 留白区或未悬停时系统光标始终可见，任何时刻都不会"鼠标找不到"。
-            ? 'cursor-none'
-            : 'cursor-crosshair'
-        }
-        renderingQuality="crisp"
-        overlay={scaledPixelOverlay}
-        screenSpaceOverlay={renderSelectionScreenOverlay}
-        floatingOverlay={floatingOverlay}
-        interactionsDisabled={replacePreviewLoading || showOriginal}
-        minScale={MIN_ZOOM}
-        maxScale={MAX_ZOOM}
-        wheelZoomStepMultiplier={ZOOM_STEP}
-        allowOutOfImageHover={brushStrokesEnabled}
-        onHoverSample={handleCanvasHoverSample}
-        onClickSample={brushStrokesEnabled ? undefined : handleClick}
-        onStrokeStart={brushStrokesEnabled ? (sample) => appendBrushSample(sample, true) : undefined}
-        onStrokeMove={brushStrokesEnabled ? (sample) => appendBrushSample(sample, false) : undefined}
-        onStrokeEnd={brushStrokesEnabled ? endBrushStroke : undefined}
-        onStrokeCancel={brushStrokesEnabled ? () => setBrushDraftVersion((version) => version + 1) : undefined}
-        onSurfaceReady={handleSurfaceReady}
-        onScaleChange={setZoom}
-        middleButtonPanEnabled
-        spacePanEnabled
-        canStartDrag={(event) => event.button === 2}
-      />
+    <div className="flex h-full min-h-0 w-full flex-col">
+      {printPreviewEnabled && (
+        <PrintSimulationToolbar
+          viewMode={viewMode}
+          activeNozzleMm={activeNozzleMm}
+          deviceNozzleMm={deviceNozzleMm}
+          physicalReadoutText={physicalReadoutText}
+          onViewMode={setViewMode}
+          onNozzleMm={setPreviewNozzleOverrideMm}
+        />
+      )}
+
+      {shouldShowSmallFormatBanner && (
+        <PrintSimulationSmallFormatBanner
+          estimate={printEstimate}
+          copy={smallFormatBannerCopy}
+          showVectorAction={isVectorModelingAvailable || Boolean(imageFile)}
+          vectorActionLabel={t(
+            isVectorModelingAvailable
+              ? 'small_format_action_switch_vector'
+              : 'small_format_action_vectorize',
+          )}
+          showFinerNozzle={
+            printEstimate.recommendation.suggest_finer_nozzle && activeNozzleMm > 0.25
+          }
+          onVectorAction={handleRecommendVectorAction}
+          onTry02Nozzle={() => {
+            setPreviewNozzleOverrideMm(0.2);
+            setViewMode('print');
+          }}
+          onDismiss={() => dismissRecommendation(recommendationDismissKey)}
+        />
+      )}
+
+      <div className="relative min-h-0 flex-1">
+        <CanvasPreviewSurface
+          src={displayUrl}
+          comparisonSrc={originalUploadUrl}
+          showComparison={showOriginal}
+          alt={previewAltText}
+          dataTestId="color-preview-2d-container"
+          className={
+            modelingMode === ModelingMode.VECTOR
+              ? 'h-full w-full checkerboard-bg'
+              : 'h-full w-full bg-slate-200/60 dark:bg-slate-900/60'
+          }
+          surfaceClassName={
+            selectionTool === 'brush' && brushHoverSample && !brushHoverSample.isOutOfImage
+              // 仅当指针确实悬停在图像上时隐藏系统光标（指示圈接管）；图像外
+              // 留白区或未悬停时系统光标始终可见，任何时刻都不会"鼠标找不到"。
+              ? 'cursor-none'
+              : 'cursor-crosshair'
+          }
+          imageClassName={
+            viewMode === 'print' && activePrintPlan !== null && !showOriginal
+              ? 'opacity-0'
+              : undefined
+          }
+          renderingQuality="crisp"
+          overlay={scaledPixelOverlay}
+          screenSpaceOverlay={renderSelectionScreenOverlay}
+          floatingOverlay={floatingOverlay}
+          interactionsDisabled={replacePreviewLoading || showOriginal}
+          minScale={MIN_ZOOM}
+          maxScale={MAX_ZOOM}
+          wheelZoomStepMultiplier={ZOOM_STEP}
+          allowOutOfImageHover={brushStrokesEnabled}
+          onHoverSample={handleCanvasHoverSample}
+          onClickSample={brushStrokesEnabled ? undefined : handleClick}
+          onStrokeStart={brushStrokesEnabled ? (sample) => appendBrushSample(sample, true) : undefined}
+          onStrokeMove={brushStrokesEnabled ? (sample) => appendBrushSample(sample, false) : undefined}
+          onStrokeEnd={brushStrokesEnabled ? endBrushStroke : undefined}
+          onStrokeCancel={brushStrokesEnabled ? () => setBrushDraftVersion((version) => version + 1) : undefined}
+          onSurfaceReady={handleSurfaceReady}
+          onScaleChange={setZoom}
+          middleButtonPanEnabled
+          spacePanEnabled
+          canStartDrag={(event) => event.button === 2}
+        />
+      </div>
       {!showOriginal && hoverInspectorOverlay}
-    </>
+    </div>
   );
 }

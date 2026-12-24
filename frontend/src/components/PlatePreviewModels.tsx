@@ -1,3 +1,4 @@
+import { PLATE_PREVIEW_TOKENS } from "../theme/uiTokens";
 import {
   memo,
   Suspense,
@@ -63,7 +64,7 @@ function buildWhiteSilhouetteTexture(image: HTMLImageElement): THREE.CanvasTextu
   ctx.clearRect(0, 0, w, h);
   ctx.drawImage(image, 0, 0, w, h);
   ctx.globalCompositeOperation = "source-in";
-  ctx.fillStyle = "#f2f1f0";
+  ctx.fillStyle = PLATE_PREVIEW_TOKENS.mask;
   ctx.fillRect(0, 0, w, h);
   ctx.globalCompositeOperation = "source-over";
   const texture = new THREE.CanvasTexture(canvas);
@@ -247,7 +248,7 @@ function PlateObjectSlab3D({
                   map={textures.backingTexture}
                   alphaTest={0.08}
                   side={THREE.DoubleSide}
-                  color={isPreviewed ? "#f4f3f2" : "#e5e1e0"}
+                  color={isPreviewed ? PLATE_PREVIEW_TOKENS.slabReady : PLATE_PREVIEW_TOKENS.slabPending}
                 />
               </mesh>
             ))}
@@ -286,7 +287,7 @@ function PlateObjectSlab3D({
                 roughness={0.08}
                 metalness={0.0}
                 clearcoat={1.0}
-                color="#ffffff"
+                color={PLATE_PREVIEW_TOKENS.coat}
                 depthWrite={false}
               />
             </mesh>
@@ -295,7 +296,7 @@ function PlateObjectSlab3D({
       ) : (
         <mesh position={[0, 0, safeSpacer / 2]}>
           <boxGeometry args={[widthMm, heightMm, safeSpacer]} />
-          <meshLambertMaterial color={isError ? "#e6b8b3" : "#e4e0df"} transparent opacity={0.7} />
+          <meshLambertMaterial color={isError ? PLATE_PREVIEW_TOKENS.placeholderError : PLATE_PREVIEW_TOKENS.placeholder} transparent opacity={0.7} />
         </mesh>
       )}
     </group>
@@ -371,6 +372,8 @@ const PlateObject3DItem = memo(function PlateObject3DItem({
   const liveEnableOutline = useConverterStore((s) => (isSelected ? s.enable_outline : false));
   const liveOutlineThroughBacking = useConverterStore((s) => isSelected && extendOutlineThroughBacking(s));
   const liveOutlineWidth = useConverterStore((s) => (isSelected ? s.outline_width : 2.0));
+  const liveEnableInnerOutline = useConverterStore((s) => isSelected && s.enable_inner_outline);
+  const liveInnerOutlineWidth = useConverterStore((s) => isSelected ? s.inner_outline_width : 2.0);
   const liveEnableCloisonne = useConverterStore((s) => (isSelected ? s.enable_cloisonne : false));
   const liveWireWidthMm = useConverterStore((s) => (isSelected ? s.wire_width_mm : 0.4));
   const liveWireHeightMm = useConverterStore((s) => (isSelected ? s.wire_height_mm : 0.1));
@@ -448,12 +451,17 @@ const PlateObject3DItem = memo(function PlateObject3DItem({
       : liveLayerHeightMm ?? 0.08
     : entry?.layerHeightMm ?? 0.08;
 
-  const enableOutline = isSelected
+  const enableOuterOutline = isSelected
     ? liveEnableOutline
     : entry?.enableOutline ?? object.outline.enabled;
-  const outlineWidth = isSelected
-    ? liveOutlineWidth
-    : entry?.outlineWidth ?? object.outline.widthMm;
+  const enableInnerOutline = isSelected
+    ? liveEnableInnerOutline
+    : entry?.enableInnerOutline ?? object.outline.innerEnabled ?? enableOuterOutline;
+  const outlineWidth = enableOuterOutline
+    ? (isSelected ? liveOutlineWidth : entry?.outlineWidth ?? object.outline.widthMm) : 0;
+  const innerOutlineWidth = enableInnerOutline
+    ? (isSelected ? liveInnerOutlineWidth : entry?.innerOutlineWidth ?? object.outline.innerWidthMm ?? object.outline.widthMm) : 0;
+  const enableOutline = outlineWidth > 0 || innerOutlineWidth > 0;
   const enableRelief = isSelected
     ? liveEnableRelief
     : entry?.enableRelief ?? Boolean(docFeatures?.relief?.enable_relief);
@@ -670,12 +678,12 @@ const PlateObject3DItem = memo(function PlateObject3DItem({
   const isPreviewed = Boolean(entry?.previewImageUrl || effectiveGlbUrl);
   const showFrame = isSelected || hovered || isError || isPreviewing || !isPreviewed || isStale;
   const frameColor = isError
-    ? "#c73320"
+    ? PLATE_PREVIEW_TOKENS.frameActive
     : isSelected
-      ? "#c73320"
+      ? PLATE_PREVIEW_TOKENS.frameActive
       : hovered || isPreviewing
-        ? "#c96f78"
-        : "#9a9594";
+        ? PLATE_PREVIEW_TOKENS.frameHover
+        : PLATE_PREVIEW_TOKENS.frameIdle;
 
   const slabFallback = (
     <PlateObjectSlab3D
@@ -759,6 +767,7 @@ const PlateObject3DItem = memo(function PlateObject3DItem({
               structureMode={structureMode}
               enableOutline={enableOutline}
               outlineWidth={outlineWidth}
+              innerOutlineWidth={innerOutlineWidth}
               outlineThroughBacking={isSelected ? liveOutlineThroughBacking : entry?.outlineThroughBacking === true}
               enableCloisonne={enableCloisonne}
               wireWidthMm={wireWidthMm}

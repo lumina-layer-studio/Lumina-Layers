@@ -1,3 +1,4 @@
+import { PLATE_PREVIEW_TOKENS } from "../theme/uiTokens";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useStore } from "zustand";
@@ -380,7 +381,7 @@ export function GlobalViewDisplaySection() {
           <input
             type="color"
             aria-label={`${t("inspector_view_bg_label")} picker`}
-            value={viewDisplay.backgroundColor ?? "#f5f5f5"}
+            value={viewDisplay.backgroundColor ?? PLATE_PREVIEW_TOKENS.backgroundPickerDefault}
             onChange={(event) => {
               setBgDraft(null);
               workspace.updatePlateViewDisplay({
@@ -519,7 +520,7 @@ export function ScopedInheritableCoreSection({ mode }: { mode: InspectorScope })
 
       <ScopedToggleRow
         paramKey="enable_outline"
-        label={t("outline_enable")}
+        label={t("studio_outline_enable")}
         mode={mode}
         source={sources?.enable_outline}
         busy={busy}

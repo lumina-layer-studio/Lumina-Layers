@@ -8,7 +8,6 @@ FatCat 合成原生项目元数据，Neroued 将几何与元数据单次写包�
 
 from __future__ import annotations
 
-import contextlib
 from dataclasses import dataclass, replace
 from datetime import date
 import io
@@ -21,7 +20,7 @@ import zipfile
 import json
 import copy
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, List, Dict, Mapping, Optional, Sequence, cast
+from typing import TYPE_CHECKING, Any, List, Dict, Mapping, Optional, cast
 import numpy as np
 from PIL import Image
 from fatcat_metadata_neroued import (
@@ -31,26 +30,12 @@ from fatcat_metadata_neroued import (
 
 if TYPE_CHECKING:
     import trimesh
+    from core.material_color_solver import MaterialParams
     import neroued_3mf as n3mf
 
 from api.structured_logging import get_logger
 from core.errors import CoatingLayerHeightError, ExternalSpoolSelectionError
 from core.export_materials import resolve_preview_color_for_slot as _resolve_preview_color_for_slot_name
-from core.lumina_3mf_metadata import (
-    LUMINA_MATERIALS_INTERNAL_PATH,
-    LUMINA_MATERIALS_MEDIA_TYPE,
-    LUMINA_MATERIALS_PART_PATH,
-    MaterialExportIdentity,
-    MaterialIdentityConflictError,
-    NativeSlotFields,
-    SlotMetadata,
-    ValidationError,
-    build_lumina_materials_v2_bytes,
-    is_safe_ref_id,
-    normalize_hex_colour,
-    normalize_nfc,
-    sanitize_safe_label,
-)
 from core.mesh_export_parts import (
     MeshExportPartRange,
     get_mesh_export_part_ranges,
@@ -111,6 +96,7 @@ from utils.fatcat_metadata import (
     read_project_layout,
     has_machine_layer_minimum,
     register_machine_layer_minimum,
+    set_process_setting,
     read_project_material_slots,
     read_placement_warnings,
     serialize_layer_config_ranges,
@@ -1007,10 +993,11 @@ def _align_project_coating_layers(
             or layer_height
         )
         first_key = process_setting_aliases(slicer_id).get("initial_layer_height", "initial_layer_height")
-        native_settings[first_key] = (
+        first_value = (
             {"is_percent": False, "value": bottom_layer_height}
             if native_settings is not project else f"{bottom_layer_height:g}"
         )
+        set_process_setting(native_settings, first_key, first_value, slicer_id)
         # The project already fixes the first film layer. Only subsequent
         # non-default layers in that same film need an object range.
         if (
@@ -1075,12 +1062,7 @@ class Slicer3MFWriter:
         metadata_date: date | None = None,
         metadata_title: str | None = None,
         plate_z_boundaries_um: Sequence[int] | None = None,
-        material_export_identities: Mapping[str, MaterialExportIdentity] | Sequence[tuple[str, MaterialExportIdentity]] | None = None,
-        embed_lumina_materials_metadata: bool = True,
-        include_private_material_profiles: bool = False,
-        lumina_materials_mode: str = "planar_single_plate",
-        lumina_materials_dir: str | None = None,
-        lumina_materials_live_verify: bool = False,
+        selected_materials: list[MaterialParams] | None = None,
     ) -> None:
         """Initialize a writer for an exact native target or saved user project.
         初始化使用精确原生目标或已保存用户项目的 3MF 写入器。
@@ -1131,6 +1113,7 @@ class Slicer3MFWriter:
             custom_3mf_template_id: Successfully loaded user template selects
                 preserved tuning instead of target-native material defaults.
                 成功加载的用户模板使用保留调校模式，不套用原生耗材默认值。
+            selected_materials: Loaded archives for the optional planar material list.
             material_types: Source material choices keyed by project material
                 name. None retains the existing choice for legacy inputs;
                 explicit types take precedence over display names. User templates
@@ -1146,33 +1129,9 @@ class Slicer3MFWriter:
         self.printer_id = printer_id
         self.slicer = normalize_slicer_software_id(slicer)
         self._material_types = dict(material_types or {})
+        self.selected_materials = None if enable_relief else selected_materials
         self.external_spool_material = external_spool_material
         self._native_filament_profiles = dict(native_filament_profiles or {})
-        self.enable_relief = bool(enable_relief)
-        self._material_export_identities: dict[str, MaterialExportIdentity] = {}
-        self.embed_lumina_materials_metadata = bool(
-            embed_lumina_materials_metadata and not self.enable_relief
-        )
-        self.include_private_material_profiles = bool(include_private_material_profiles)
-        self.lumina_materials_mode = str(lumina_materials_mode or "planar_single_plate")
-        self.lumina_materials_dir = lumina_materials_dir
-        self.lumina_materials_live_verify = bool(
-            lumina_materials_live_verify or lumina_materials_dir is not None
-        )
-        self.last_lumina_materials_status: dict[str, Any] | None = None
-        if self.embed_lumina_materials_metadata and material_export_identities is not None:
-            pairs = (
-                material_export_identities.items()
-                if isinstance(material_export_identities, Mapping)
-                else material_export_identities
-            )
-            for mat_name, mat_identity in pairs:
-                if mat_identity is not None:
-                    _register_material_identity(
-                        self._material_export_identities,
-                        str(mat_name),
-                        mat_identity,
-                    )
         self.device_profile_id = str(device_profile_id or "").strip() or None
         self.build_plate_id = str(build_plate_id or "").strip() or None
         (
@@ -1187,6 +1146,7 @@ class Slicer3MFWriter:
             build_plate_id=self.build_plate_id,
         )
         self.watermark = watermark
+        self.enable_relief = bool(enable_relief)
         self.coating_regions = coating_regions
         self.backing_planes_mm = backing_planes_mm
         self.enable_wipe_tower_auto_placement = bool(
@@ -1275,14 +1235,6 @@ class Slicer3MFWriter:
 
         metadata = getattr(mesh, "metadata", {}) or {}
         material_name = str(metadata.get("bambu_material_name") or name)
-        if self.embed_lumina_materials_metadata:
-            mesh_identity = metadata.get("lumina_material_identity")
-            if isinstance(mesh_identity, MaterialExportIdentity):
-                _register_material_identity(
-                    self._material_export_identities,
-                    material_name,
-                    mesh_identity,
-                )
         self.objects.extend(
             _expand_mesh_export_entries(
                 mesh=mesh,
@@ -1433,8 +1385,12 @@ class Slicer3MFWriter:
                 override_build_plate=self.build_plate_id is not None or self._template_build_plate is not None,
             )
 
-        from core.machine_process_overlay import build_lumina_process_settings
+        from core.machine_process_overlay import (
+            build_lumina_process_settings,
+            strip_native_post_compose_settings,
+        )
 
+        compose_settings, _ = strip_native_post_compose_settings(self.settings)
         materials = [
             {
                 "name": name,
@@ -1446,7 +1402,7 @@ class Slicer3MFWriter:
         ]
         request = build_builtin_project_settings_request(
             build_lumina_process_settings(
-                self.settings, nozzle_size=self.nozzle_size, slicer_id=self.slicer,
+                compose_settings, nozzle_size=self.nozzle_size, slicer_id=self.slicer,
                 aliases=process_setting_aliases(self.slicer),
             ),
             materials,
@@ -1513,22 +1469,24 @@ class Slicer3MFWriter:
             entry.mesh.metadata.get("lumina_print_role") in {"empty_lineart_wire", "custom_empty_wire", "custom_flat_wire"}
             for entry in self.objects
         ):
-            project.settings["wall_generator"] = "classic"
+            set_process_setting(project.settings, "wall_generator", "classic", self.slicer)
         if enamel_ids:
             # Every optical layer is supported by the preceding layer. Bambu's
             # floating-shell heuristic misclassifies sub-nozzle pigment islands.
-            project.settings["detect_floating_vertical_shell"] = "0"
+            set_process_setting(project.settings, "detect_floating_vertical_shell", "0", self.slicer)
             # Resolve the interfaces in dense structural artwork. Single-bead
             # turns retain the native Arachne path simplification.
             precision = [entry.mesh.metadata["optical_slice_resolution_mm"] for entry in self.objects
                          if "optical_slice_resolution_mm" in entry.mesh.metadata]
             if precision:
-                project.settings["resolution"] = str(min(float(project.settings.get("resolution", .012)), *precision))
+                resolution = str(min(float(project.settings.get("resolution", .012)), *precision))
+                set_process_setting(project.settings, "resolution", resolution, self.slicer)
         # Preserve sub-micron separations where the optical meshes request them.
         radii = [entry.mesh.metadata["optical_slice_closing_radius_mm"] for entry in self.objects
                  if "optical_slice_closing_radius_mm" in entry.mesh.metadata]
         if radii:
-            project.settings["slice_closing_radius"] = str(min(float(project.settings.get("slice_closing_radius", .049)), *radii))
+            radius = str(min(float(project.settings.get("slice_closing_radius", .049)), *radii))
+            set_process_setting(project.settings, "slice_closing_radius", radius, self.slicer)
         try:
             model_metadata = compose_model_metadata(project.settings, model_request)
         except (ValueError, RuntimeError) as exc:
@@ -1557,57 +1515,28 @@ class Slicer3MFWriter:
                     ensure_ascii=False,
                 ),
             )
-        self._maybe_attach_lumina_materials_metadata(
-            model_metadata=model_metadata,
-            project_settings=project.settings,
-            material_palette=material_palette,
-        )
         root_model = model_metadata.get("root_model")
         if not isinstance(root_model, dict):
             raise RuntimeError(
                 "Fat Cat C++ model composer returned no root model metadata"
             )
-        if (
-            self.embed_lumina_materials_metadata
-            and not self.enable_relief
-            and self._material_export_identities
-            and self.lumina_materials_live_verify
-        ):
-            from config import MATERIALS_DIR
-            from core.material_lut_synthesis import refresh_material_export_identity_live
-            from core.single_stage.material_sync import _MaterialSyncRefreshFileLock
+        _apply_root_model_metadata(builder, root_model)
+        _apply_metadata_components(builder, model_metadata, fatcat_resource_bytes)
 
-            lock_root = Path(self.lumina_materials_dir or MATERIALS_DIR)
-            lock_cm = (
-                _MaterialSyncRefreshFileLock(lock_root)
-                if lock_root.is_dir()
-                else contextlib.nullcontext()
-            )
-            with lock_cm:
-                self._material_export_identities = {
-                    slot_name: refresh_material_export_identity_live(
-                        identity,
-                        materials_dir=self.lumina_materials_dir,
-                    )
-                    for slot_name, identity in self._material_export_identities.items()
-                }
-                self._build_and_attach_lumina_materials_metadata(
-                    model_metadata=model_metadata,
-                    project_settings=project.settings,
-                    material_palette=material_palette,
-                    replace_existing=True,
-                )
-                _apply_root_model_metadata(builder, root_model)
-                _apply_metadata_components(builder, model_metadata, fatcat_resource_bytes)
+        if self.selected_materials:
+            try:
+                from core.lumina_3mf_metadata import LUMINA_MATERIALS_PART_PATH, build_lumina_materials_v2_bytes
 
-                # geometry retains every zero-copy array through the final native write.
-                self._write_document(builder)
-        else:
-            _apply_root_model_metadata(builder, root_model)
-            _apply_metadata_components(builder, model_metadata, fatcat_resource_bytes)
+                payload = build_lumina_materials_v2_bytes(self.selected_materials, material_palette, project.settings)
+                n3mf = _get_n3mf()
+                if not any(item["extension"] == "json" for item in model_metadata["content_types"]):
+                    builder.add_custom_content_type(n3mf.CustomContentType("json", "application/json"))
+                builder.add_custom_part(n3mf.CustomPart("/" + LUMINA_MATERIALS_PART_PATH, "application/json", payload))
+            except Exception as exc:
+                log.warning("Skipping optional Lumina material list: %s", exc)
 
-            # geometry retains every zero-copy array through the final native write.
-            self._write_document(builder)
+        # geometry retains every zero-copy array through the final native write.
+        self._write_document(builder)
 
         log.debug(
             "Bambu 3MF export completed",
@@ -1619,184 +1548,6 @@ class Slicer3MFWriter:
             },
         )
         return self.output_path
-
-    def _maybe_attach_lumina_materials_metadata(
-        self,
-        *,
-        model_metadata: dict[str, Any],
-        project_settings: Mapping[str, Any],
-        material_palette: list[tuple[str, tuple[int, int, int]]],
-    ) -> None:
-        """Build and attach Metadata/lumina_materials.json v2 for single-plate planar exports."""
-        self._build_and_attach_lumina_materials_metadata(
-            model_metadata=model_metadata,
-            project_settings=project_settings,
-            material_palette=material_palette,
-            replace_existing=False,
-        )
-
-    def _build_and_attach_lumina_materials_metadata(
-        self,
-        *,
-        model_metadata: dict[str, Any],
-        project_settings: Mapping[str, Any],
-        material_palette: list[tuple[str, tuple[int, int, int]]],
-        replace_existing: bool = False,
-    ) -> None:
-        """Build and attach (or atomically replace) Metadata/lumina_materials.json v2."""
-        if replace_existing:
-            parts = model_metadata.get("parts")
-            if isinstance(parts, list):
-                model_metadata["parts"] = [
-                    part
-                    for part in parts
-                    if not (
-                        isinstance(part, Mapping)
-                        and str(part.get("path") or "").lstrip("/").lower()
-                        == LUMINA_MATERIALS_PART_PATH.lower()
-                    )
-                ]
-        if (
-            not self.embed_lumina_materials_metadata
-            or self.enable_relief
-            or not self._material_export_identities
-        ):
-            return
-
-        slot_count = _determine_native_slot_count(project_settings)
-        if slot_count <= 0:
-            return
-
-        resolved_identities = _apply_cross_slot_monotonic_denials(
-            self._material_export_identities
-        )
-        slot_entries: list[SlotMetadata] = []
-        for slot_index_0based, (material_name, _rgb) in enumerate(material_palette):
-            if slot_index_0based >= slot_count:
-                break
-            identity = resolved_identities.get(material_name)
-            if identity is None:
-                continue
-            native = _extract_native_slot_fields(project_settings, slot_index_0based)
-            if native.is_empty():
-                continue
-            ref = identity.to_material_ref()
-            if ref is not None and (
-                not is_safe_ref_id(ref.material_id)
-                or not is_safe_ref_id(ref.revision_id)
-            ):
-                log.warning(
-                    "Omitted unsafe material ref for slot %d without rewriting ID",
-                    slot_index_0based + 1,
-                    extra={
-                        "event": "bambu_3mf_lumina_material_ref_omitted",
-                        "path": self.output_path,
-                        "slot_1based": slot_index_0based + 1,
-                        "reason": "unsafe_ref_id",
-                    },
-                )
-                ref = None
-            profile = (
-                identity.profile
-                if identity.profile is not None
-                and not identity.profile_export_denied
-                and (identity.allow_profile_export or self.include_private_material_profiles)
-                else None
-            )
-            if ref is None and profile is None:
-                continue
-            slot_entries.append(
-                SlotMetadata(
-                    slot_1based=slot_index_0based + 1,
-                    role="physical",
-                    native=native,
-                    ref=ref,
-                    profile=profile,
-                    label=sanitize_safe_label(identity.display_label),
-                )
-            )
-
-        if not slot_entries:
-            self.last_lumina_materials_status = {
-                "status": "omitted",
-                "reason": "no_writable_slots",
-            }
-            log.debug(
-                "Omitted Metadata/lumina_materials.json: no writable slots",
-                extra={
-                    "event": "bambu_3mf_lumina_materials_omitted",
-                    "path": self.output_path,
-                    "reason": "no_writable_slots",
-                },
-            )
-            return
-
-        try:
-            build_result = build_lumina_materials_v2_bytes(
-                mode=self.lumina_materials_mode,
-                slot_count=slot_count,
-                slots=slot_entries,
-            )
-        except ValidationError as exc:
-            # Non-conflict unwriteable extension metadata degrades cleanly so native 3MF export succeeds.
-            reason = f"validation_error:{exc.code}"
-            self.last_lumina_materials_status = {
-                "status": "omitted",
-                "reason": reason,
-                "detail": str(exc),
-            }
-            log.warning(
-                "Omitted Metadata/lumina_materials.json due to validation error; preserving native 3MF export",
-                extra={
-                    "event": "bambu_3mf_lumina_materials_omitted",
-                    "path": self.output_path,
-                    "reason": reason,
-                    "detail": str(exc),
-                },
-            )
-            return
-
-        if build_result.payload_bytes is None:
-            reason = str(build_result.omitted_reason or "unknown")
-            self.last_lumina_materials_status = {
-                "status": "omitted",
-                "reason": reason,
-                "degraded_steps": list(build_result.degraded_steps),
-            }
-            log.warning(
-                "Omitted Metadata/lumina_materials.json",
-                extra={
-                    "event": "bambu_3mf_lumina_materials_omitted",
-                    "path": self.output_path,
-                    "reason": reason,
-                    "degraded_steps": list(build_result.degraded_steps),
-                },
-            )
-            return
-
-        if build_result.degraded_steps:
-            self.last_lumina_materials_status = {
-                "status": "attached_degraded",
-                "degraded_steps": list(build_result.degraded_steps),
-            }
-            log.info(
-                "Attached degraded Metadata/lumina_materials.json",
-                extra={
-                    "event": "bambu_3mf_lumina_materials_degraded",
-                    "path": self.output_path,
-                    "degraded_steps": list(build_result.degraded_steps),
-                },
-            )
-        else:
-            self.last_lumina_materials_status = {
-                "status": "attached",
-                "degraded_steps": [],
-            }
-
-        _attach_lumina_materials_metadata_part(
-            model_metadata,
-            build_result.payload_bytes.decode("utf-8"),
-        )
 
     @staticmethod
     def _create_document_builder() -> n3mf.DocumentBuilder:
@@ -1879,11 +1630,19 @@ class Slicer3MFWriter:
             raise RuntimeError(
                 "Fat Cat C++ project composer returned invalid project JSON"
             ) from exc
-        if base_project is None:
-            from core.machine_process_overlay import align_native_initial_layer_infill_width
+        from core.machine_process_overlay import (
+            align_native_initial_layer_infill_width,
+            apply_native_post_compose_settings,
+            disable_bambu_mixed_color_sublayer,
+            strip_native_post_compose_settings,
+        )
 
-            # FatCat preserves this native preset field outside its override contract.
-            align_native_initial_layer_infill_width(final_project, self.nozzle_size)
+        if base_project is None:
+            # FatCat preserves these native preset fields outside its override contract.
+            align_native_initial_layer_infill_width(final_project, self.nozzle_size, self.slicer)
+            _, native_post = strip_native_post_compose_settings(self.settings)
+            apply_native_post_compose_settings(final_project, native_post, self.slicer)
+        disable_bambu_mixed_color_sublayer(final_project, self.slicer)
 
         # Layout consumes the exact project produced by the one C++ compose
         # call.  The placement result is then patched through Fat Cat's
@@ -1911,9 +1670,10 @@ class Slicer3MFWriter:
                 native_settings = final_project["config_containers"][0]["configuration"]["print_settings"]
             if reset_first:
                 key = process_setting_aliases(self.slicer).get("initial_layer_height", "initial_layer_height")
-                native_settings[key] = (
+                first_value = (
                     {"is_percent": False, "value": fine} if native_settings is not final_project else f"{fine:g}"
                 )
+                set_process_setting(native_settings, key, first_value, self.slicer)
             if lower_minimum:
                 _allow_authored_layer_height(native_settings, minimum, project_layout, self.slicer)
             project_layout = read_project_layout(final_project, slicer_id=self.slicer)
@@ -2163,6 +1923,8 @@ class Slicer3MFWriter:
         # 坐标。九位有效数字足以无歧义地往返任意 IEEE-754 float32，同时避免
         # 任意提高精度带来的文件体积成本。
         opts.vertex_precision = 9
+        opts.compression = n3mf.WriteOptions.Compression.Auto
+        opts.deflate_level = 1
         opts.compact_xml = True
         # Removing an individual face from an otherwise closed indexed shell
         # creates an open mesh. Vector geometry handles exact float32 collapse
@@ -2545,210 +2307,6 @@ def _attach_coating_alignment_metadata_part(
         content_types.append({"extension": "json", "media_type": "application/json"})
 
 
-def _register_material_identity(
-    registry: dict[str, MaterialExportIdentity],
-    material_name: str,
-    identity: MaterialExportIdentity,
-) -> None:
-    """Register one material identity per exported name and reject revision or content conflicts.
-
-    - Same exported name with different ``(material_id, revision_id, content_hash)``
-      (or different profile from different sources) raises ``MaterialIdentityConflictError``.
-    - Any two slots (even with different names) declaring the same ``(material_id, revision_id)``
-      but different ``content_hash`` raise ``MaterialIdentityConflictError``.
-    - Repackaging identical content (same ``content_hash``, different ``package_sha256``)
-      across distinct slot names is allowed without false conflict.
-    """
-    if identity.material_id and identity.revision_id:
-        for other_name, other_identity in registry.items():
-            if (
-                other_identity.material_id == identity.material_id
-                and other_identity.revision_id == identity.revision_id
-                and other_identity.content_hash is not None
-                and identity.content_hash is not None
-                and other_identity.content_hash != identity.content_hash
-            ):
-                raise MaterialIdentityConflictError(
-                    f"Conflicting content_hash for material revision "
-                    f"({identity.material_id!r}, {identity.revision_id!r}) "
-                    f"between slots {other_name!r} and {material_name!r}: "
-                    f"{other_identity.content_hash} vs {identity.content_hash}"
-                )
-
-    existing = registry.get(material_name)
-    if existing is None:
-        registry[material_name] = identity
-        return
-
-    same_revision_and_content = (
-        existing.material_id == identity.material_id
-        and existing.revision_id == identity.revision_id
-        and existing.content_hash == identity.content_hash
-    )
-    same_profile = existing.profile == identity.profile
-    same_source = (
-        existing.source_slot_key is None
-        or identity.source_slot_key is None
-        or existing.source_slot_key == identity.source_slot_key
-    )
-    if not same_revision_and_content or (not same_source and not same_profile):
-        raise MaterialIdentityConflictError(
-            f"Conflicting material revisions share exported slot name {material_name!r}: "
-            f"{existing.identity_fingerprint()} vs {identity.identity_fingerprint()}"
-        )
-
-    merged_denied = bool(existing.profile_export_denied or identity.profile_export_denied)
-    merged_allow = bool(
-        not merged_denied
-        and existing.allow_profile_export
-        and identity.allow_profile_export
-    )
-    if merged_denied or existing.profile is None or identity.profile is None:
-        merged_profile = None
-    else:
-        merged_profile = existing.profile
-    registry[material_name] = replace(
-        existing,
-        profile=merged_profile,
-        allow_profile_export=merged_allow,
-        profile_export_denied=merged_denied,
-        profile_disabled_reason=(
-            existing.profile_disabled_reason or identity.profile_disabled_reason
-        ),
-    )
-
-
-def _material_identity_match_keys(
-    identity: MaterialExportIdentity,
-) -> set[tuple[str, ...]]:
-    """Return canonical non-empty identity keys used for cross-slot denial aggregation."""
-    keys: set[tuple[str, ...]] = set()
-    mid = str(identity.material_id or "").strip()
-    rev = str(identity.revision_id or "").strip()
-    ch = str(identity.content_hash or "").strip().lower()
-    pkg = str(identity.package_sha256 or "").strip().lower()
-    src = str(identity.source_slot_key or "").strip()
-    if mid and rev:
-        keys.add(("material_revision", mid, rev))
-    if ch:
-        keys.add(("content_hash", ch))
-    if pkg:
-        keys.add(("package_sha256", pkg))
-    if src:
-        keys.add(("source_slot_key", src))
-    return keys
-
-
-def _apply_cross_slot_monotonic_denials(
-    identities: Mapping[str, MaterialExportIdentity],
-) -> dict[str, MaterialExportIdentity]:
-    """Propagate explicit profile_export_denied monotonically across all slots sharing a material identity."""
-    denied_keys: set[tuple[str, ...]] = set()
-    for identity in identities.values():
-        if identity.profile_export_denied:
-            denied_keys.update(_material_identity_match_keys(identity))
-    if not denied_keys:
-        return dict(identities)
-
-    resolved: dict[str, MaterialExportIdentity] = dict(identities)
-    changed = True
-    while changed:
-        changed = False
-        for slot_name, identity in list(resolved.items()):
-            slot_keys = _material_identity_match_keys(identity)
-            if slot_keys & denied_keys:
-                if (
-                    not identity.profile_export_denied
-                    or identity.allow_profile_export
-                    or identity.profile is not None
-                ):
-                    resolved[slot_name] = replace(
-                        identity,
-                        profile=None,
-                        allow_profile_export=False,
-                        profile_export_denied=True,
-                        profile_disabled_reason=(
-                            identity.profile_disabled_reason
-                            or "cross_slot_profile_export_denied"
-                        ),
-                    )
-                    changed = True
-                before = len(denied_keys)
-                denied_keys.update(slot_keys)
-                if len(denied_keys) > before:
-                    changed = True
-    return resolved
-
-
-def _determine_native_slot_count(project_settings: Mapping[str, Any]) -> int:
-    """Return the final native slot count from finalized project_settings arrays."""
-    count = 0
-    for key in ("filament_colour", "filament_type", "filament_settings_id", "filament_ids"):
-        raw_array = project_settings.get(key)
-        if isinstance(raw_array, list):
-            count = max(count, len(raw_array))
-    return count
-
-
-def _extract_native_slot_fields(
-    project_settings: Mapping[str, Any],
-    slot_index_0based: int,
-) -> NativeSlotFields:
-    """Copy all populated native fields for one 0-based slot from finalized project_settings."""
-    def _clean_text(key: str) -> str | None:
-        raw_array = project_settings.get(key)
-        if not isinstance(raw_array, list) or slot_index_0based >= len(raw_array):
-            return None
-        raw_val = raw_array[slot_index_0based]
-        if not isinstance(raw_val, str):
-            return None
-        cleaned = normalize_nfc(raw_val).strip()
-        return cleaned if cleaned else None
-
-    raw_colour = _clean_text("filament_colour")
-    normalized_colour = normalize_hex_colour(raw_colour) if raw_colour is not None else None
-    return NativeSlotFields(
-        filament_type=_clean_text("filament_type"),
-        filament_settings_id=_clean_text("filament_settings_id"),
-        filament_ids=_clean_text("filament_ids"),
-        filament_colour=normalized_colour,
-    )
-
-
-def _attach_lumina_materials_metadata_part(
-    model_metadata: dict[str, Any],
-    content: str,
-) -> None:
-    """Attach Metadata/lumina_materials.json once and ensure valid .json content type."""
-    parts = model_metadata.setdefault("parts", [])
-    if any(
-        isinstance(part, Mapping)
-        and str(part.get("path") or "").lstrip("/").lower() == LUMINA_MATERIALS_PART_PATH.lower()
-        for part in parts
-    ):
-        raise ValueError(f"Duplicate 3MF metadata part: {LUMINA_MATERIALS_PART_PATH}")
-
-    parts.append({
-        "path": LUMINA_MATERIALS_INTERNAL_PATH,
-        "media_type": LUMINA_MATERIALS_MEDIA_TYPE,
-        "content": content,
-    })
-
-    content_types = model_metadata.setdefault("content_types", [])
-    found_valid_json = False
-    for item in content_types:
-        if isinstance(item, Mapping) and str(item.get("extension") or "").strip().lower() == "json":
-            existing_media_type = str(item.get("media_type") or "").strip().lower()
-            if existing_media_type != LUMINA_MATERIALS_MEDIA_TYPE:
-                raise ValueError(
-                    "Conflicting [Content_Types].xml registration for .json: "
-                    f"expected {LUMINA_MATERIALS_MEDIA_TYPE!r}, got {item.get('media_type')!r}"
-                )
-            found_valid_json = True
-    if not found_valid_json:
-        content_types.append({"extension": "json", "media_type": LUMINA_MATERIALS_MEDIA_TYPE})
-
-
 def _extract_coating_alignment_entries(raw: object) -> list[dict[str, Any]]:
     if not isinstance(raw, Mapping):
         return []
@@ -2982,6 +2540,7 @@ def export_scene_with_slicer_metadata(
     preserve_template_filament_slots: Optional[bool] = None,
     custom_3mf_template_id: Optional[str] = None,
     material_types: Mapping[str, str | None] | None = None,
+    selected_materials: list[MaterialParams] | None = None,
     native_filament_profiles: Mapping[str, str] | None = None,
     backing_output: str = "same_project",
     source_slot_indices: Mapping[str, int] | None = None,
@@ -2989,12 +2548,6 @@ def export_scene_with_slicer_metadata(
     coating_height_mm: float = 0.0,
     backing_planes_mm: tuple[float, ...] = (),
     plate_z_boundaries_um: Sequence[int] | None = None,
-    material_export_identities: Mapping[str, MaterialExportIdentity] | Sequence[tuple[str, MaterialExportIdentity]] | None = None,
-    embed_lumina_materials_metadata: bool = True,
-    include_private_material_profiles: bool = False,
-    lumina_materials_mode: str = "planar_single_plate",
-    lumina_materials_dir: str | None = None,
-    lumina_materials_live_verify: bool = False,
 ) -> str:
     """Export a Trimesh scene as the selected slicer's native 3MF project.
     将 Trimesh 场景导出为所选切片软件的原生 3MF 工程。
@@ -3048,6 +2601,7 @@ def export_scene_with_slicer_metadata(
             控制是否保留原生项目的来源槽数；``False`` 会按已选调色板裁剪。）
         custom_3mf_template_id: Stored user template to load without native
             material replacement.（加载已保存的用户模板并保留耗材调校。）
+        selected_materials: Loaded archives for the optional planar material list.
         material_types: Explicit source material choices keyed by project slot
             name, independent of display colours. None retains the legacy
             material choice; explicit values override display-name inference.
@@ -3139,6 +2693,7 @@ def export_scene_with_slicer_metadata(
         preserve_template_filament_slots=preserve_template_filament_slots,
         custom_3mf_template_id=custom_3mf_template_id,
         material_types=material_types,
+        selected_materials=selected_materials,
         native_filament_profiles=native_filament_profiles,
         external_spool_material=external_spool_material,
         coating_regions=_describe_coating_regions(scene, coating_height_mm, face_orientation),
@@ -3151,18 +2706,6 @@ def export_scene_with_slicer_metadata(
         face_orientation=face_orientation,
         backing_infill_density_percent=backing_infill_density_percent,
         plate_z_boundaries_um=plate_z_boundaries_um,
-        material_export_identities=(
-            material_export_identities
-            if bool(embed_lumina_materials_metadata and not enable_relief and backing_output != "separate_project")
-            else None
-        ),
-        embed_lumina_materials_metadata=bool(
-            embed_lumina_materials_metadata and not enable_relief and backing_output != "separate_project"
-        ),
-        include_private_material_profiles=include_private_material_profiles,
-        lumina_materials_mode=lumina_materials_mode,
-        lumina_materials_dir=lumina_materials_dir,
-        lumina_materials_live_verify=lumina_materials_live_verify,
     )
     if resolved_project_slot_names:
         writer._set_project_palette(resolved_project_slot_names, preview_colors, source_slot_indices)

@@ -194,15 +194,18 @@ def run(ctx: dict) -> dict:
             str(ctx.get("bambu_face_orientation", "down")),
         )
 
-        # Cover-thumbnail diagnostics: log which image is forwarded as
-        # cover_source for this export, plus structure_mode / face_orientation
-        # to help correlate single-sided vs double-sided behaviour.
-        # 封面缩略图诊断日志：记录本次导出实际使用的 cover_source 路径，
-        # 以及 structure_mode / face_orientation，帮助定位单面/双面差异。
-        _cover_path = None if piece_path else (ctx.get("cover_source_path") or ctx.get("image_path"))
-        _cover_exists = bool(_cover_path) and os.path.exists(str(_cover_path))
+        # Cover-thumbnail resolution: prefer Lumina's already-generated 2D
+        # color-matched preview (matched_rgb + mask_solid) so 3MF covers and
+        # Launcher library thumbnails show the real print preview instead of
+        # the unconverted raw artwork.
+        from utils.bambu_3mf_cover import resolve_export_cover_source
+
+        _cover_source = resolve_export_cover_source(ctx, piece_path=piece_path)
+        _cover_is_path = isinstance(_cover_source, (str, os.PathLike))
+        _cover_path_str = os.fspath(_cover_source) if _cover_is_path else ""
+        _cover_exists = bool(_cover_path_str) and os.path.exists(_cover_path_str)
         try:
-            _cover_size = os.path.getsize(str(_cover_path)) if _cover_exists else 0
+            _cover_size = os.path.getsize(_cover_path_str) if _cover_exists else 0
         except OSError:
             _cover_size = -1
         _log.debug(
@@ -212,37 +215,17 @@ def run(ctx: dict) -> dict:
                 "structure_mode": str(ctx.get("structure_mode", "")),
                 "face_orientation": str(ctx.get("bambu_face_orientation", "down")),
                 "color_mode": str(color_mode),
+                "cover_source_kind": "preview_image" if not _cover_is_path and _cover_source is not None else ("path" if _cover_is_path else "none"),
                 "cover_source_path_param": str(ctx.get("cover_source_path") or ""),
                 "image_path": str(ctx.get("image_path") or ""),
-                "resolved_cover_path": str(_cover_path or ""),
+                "resolved_cover_path": _cover_path_str,
                 "resolved_cover_exists": bool(_cover_exists),
                 "resolved_cover_size_bytes": int(_cover_size),
                 "out_path": str(out_path),
             },
         )
 
-        from core.material_lut_synthesis import refresh_material_export_identities_for_export
-        from core.pipeline._input_validation_common import is_lumina_materials_metadata_eligible
-
-        _lumina_metadata_eligible = is_lumina_materials_metadata_eligible(
-            ctx,
-            plan=plan,
-            piece_path=piece_path,
-        )
-        _lumina_metadata_kwargs = {}
-        if ctx.get("material_export_identities"):
-            if _lumina_metadata_eligible:
-                _lumina_metadata_kwargs["material_export_identities"] = (
-                    refresh_material_export_identities_for_export(
-                        ctx["material_export_identities"],
-                        materials_dir=ctx.get("materials_dir"),
-                    )
-                )
-                _lumina_metadata_kwargs["embed_lumina_materials_metadata"] = True
-                _lumina_metadata_kwargs["lumina_materials_dir"] = ctx.get("materials_dir")
-                _lumina_metadata_kwargs["lumina_materials_live_verify"] = True
-            else:
-                _lumina_metadata_kwargs["embed_lumina_materials_metadata"] = False
+        from core.pipeline._input_validation_common import planar_materials
 
         exported_path = export_scene_with_bambu_metadata(
             scene=scene,
@@ -254,7 +237,7 @@ def run(ctx: dict) -> dict:
             backing_output="separate_project" if plan.split_backing else "same_project",
             external_spool_material=ctx.get("external_spool_material"),
             native_filament_profiles=ctx.get("native_filament_profiles"),
-            **_lumina_metadata_kwargs,
+            selected_materials=planar_materials(ctx, plan, piece_path),
             settings=print_settings,
             color_mode=color_mode,
             printer_id=ctx.get("printer_id", "bambu-h2d"),
@@ -270,7 +253,7 @@ def run(ctx: dict) -> dict:
             face_orientation=plan.structure.face,
             backing_planes_mm=plan.backing_planes_mm,
             backing_infill_density_percent=plan.backing.requested_density,
-            cover_source=_cover_path,
+            cover_source=_cover_source,
             coating_height_mm=plan.coating_height_mm,
             device_profile_id=ctx.get("device_profile_id") or None,
             custom_3mf_template_id=ctx.get("custom_3mf_template_id") or None,
@@ -280,7 +263,8 @@ def run(ctx: dict) -> dict:
                 if str(ctx.get("material_source") or "lut") == "material_archive"
                 else None
             ),
-            plate_z_boundaries_um=ctx.get("plate_z_boundaries_um"),
+            **({"plate_z_boundaries_um": ctx["plate_z_boundaries_um"]}
+               if ctx.get("plate_z_boundaries_um") is not None else {}),
         )
         if _bench_enabled and _export_t0 is not None:
             _export_elapsed = time.perf_counter() - _export_t0

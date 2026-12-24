@@ -442,7 +442,7 @@ class TestClientLogEndpoint:
         assert records[0].client_details["long"].endswith("...<truncated>")
         assert records[0].client_details["__truncated_keys"] == 7
 
-    def test_client_log_endpoint_redacts_local_paths_in_detail_keys(
+    def test_client_log_endpoint_preserves_local_paths_in_detail_keys(
         self,
         client: TestClient,
         caplog: pytest.LogCaptureFixture,
@@ -472,6 +472,17 @@ class TestClientLogEndpoint:
         ]
         assert len(records) == 1
         serialized_details = json.dumps(records[0].client_details)
-        assert "Users" not in serialized_details
-        assert "/private/tmp" not in serialized_details
-        assert "<redacted:local-path>" in serialized_details
+        assert "/Users/min/private/source.png" in serialized_details
+        assert "/private/tmp/lumina/source.png" in serialized_details
+        assert r"C:\\Users\\min\\private\\source.png" in serialized_details
+
+
+def test_app_defers_trimesh_until_mesh_work(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+
+    monkeypatch.setenv("LUMINA_LOG_DIR", str(tmp_path))
+    subprocess.run(
+        [sys.executable, "-c", "import sys, api.app; assert 'trimesh' not in sys.modules"],
+        check=True,
+    )

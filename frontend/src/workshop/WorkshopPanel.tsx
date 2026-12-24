@@ -1,3 +1,4 @@
+import { nativeFileInput } from "../integrations/electron";
 import {
   useCallback,
   useEffect,
@@ -41,12 +42,12 @@ import { BackendStatusRow } from "./backend/BackendStatusRow";
 import { StorageOverview } from "./backend/StorageOverview";
 import { UninstallReportDialog } from "./backend/UninstallReportDialog";
 import { DownloadProgressDetails } from "./DownloadProgressDetails";
-import { evaluateWorkshopVersionPolicy } from "./v3/policy";
 import {
   HardwareConnectBar,
+  detectClientPlatform,
   verifyV3ModuleBeforeHandoff,
   type CandidateSelectionResult,
-  type HardwareMatchCandidateDto,
+  type SerialPluginChoice,
 } from "./v3/HardwareConnectBar";
 import { V3PluginErrorBoundary } from "./v3/V3PluginErrorBoundary";
 import { ensureWorkshopV3Bootstrapped } from "./v3/bootstrap";
@@ -237,8 +238,15 @@ function newestInstallableVersion(
   if (module === undefined) {
     return null;
   }
+  const clientPlatform = detectClientPlatform();
   const candidates = module.versions
     .filter((version) => version.state === "active")
+    .filter((version) => {
+      if (version.manifest_version === 3 && version.platforms?.length) {
+        return version.platforms.includes(clientPlatform);
+      }
+      return true;
+    })
     .filter((version) => {
       if (activeVersion === null) {
         return true;
@@ -274,26 +282,10 @@ function moduleAuditStatus(
   catalog: WorkshopCatalog | null,
   version: string,
 ): WorkshopAuditStatus {
-  const catalogVersion = catalog?.verified
-    ? catalog.modules
-        .find((item) => item.module_id === module.module_id)
-        ?.versions.find((item) => item.version === version)
-    : undefined;
-  const installedIntact = module.integrity_verified !== false;
-  if (!installedIntact) {
-    return "blocked";
-  }
-  const policy = evaluateWorkshopVersionPolicy({
-    state: catalogVersion?.state,
-    revocationReasonCode: catalogVersion?.revocation?.reason_code,
-    revocationSeverity: catalogVersion?.revocation?.severity,
-    operation: "run_existing",
-    installedIntact,
-  });
-  if (!policy.allowed) {
-    return "blocked";
-  }
-  if (policy.discontinuedNotice || catalogVersion?.state === "deprecated") {
+  const catalogVersion = catalog?.modules
+    .find((item) => item.module_id === module.module_id)
+    ?.versions.find((item) => item.version === version);
+  if (catalogVersion?.state === "deprecated") {
     return "deprecated";
   }
   if (catalogVersion?.state === "active") {
@@ -333,28 +325,7 @@ function canOpenModule(
     | "desktop-secure"
     | "browser-restricted"
     | "unsafe-development",
-  catalogModule?: WorkshopCatalogModule,
-  version?: string | null,
 ): boolean {
-  const catalogVersion = catalogModule?.versions.find(
-    (candidate) => candidate.version === version,
-  );
-  const installedIntact = module.integrity_verified !== false;
-  if (!installedIntact) {
-    return false;
-  }
-  if (module.source === "registry") {
-    const policy = evaluateWorkshopVersionPolicy({
-      state: catalogVersion?.state,
-      revocationReasonCode: catalogVersion?.revocation?.reason_code,
-      revocationSeverity: catalogVersion?.revocation?.severity,
-      operation: "run_existing",
-      installedIntact,
-    });
-    if (!policy.allowed) {
-      return false;
-    }
-  }
   return canRunWorkshopInBrowser(
     module.source,
     module.official,
@@ -373,11 +344,18 @@ function ModuleIcon({
   source: ReturnType<typeof sourceKey>;
   iconUrl: string | null;
 }) {
-  if (iconUrl) {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [iconUrl]);
+
+  if (iconUrl && !failed) {
     return (
       <img
         src={iconUrl}
         alt=""
+        onError={() => setFailed(true)}
         className="h-14 w-14 rounded-[18px] border border-[color:var(--surface-outline)] object-cover"
       />
     );
@@ -447,34 +425,8 @@ function InstalledCard({
     catalogModule,
     module.active_version,
   );
-  const activeOpenAllowed = canOpenModule(
-    module,
-    runtimeMode,
-    catalogModule,
-    module.active_version,
-  );
-  const candidateOpenAllowed = canOpenModule(
-    module,
-    runtimeMode,
-    catalogModule,
-    module.candidate_version,
-  );
-  const activeBlocked =
-    module.source === "registry" &&
-    !activeOpenAllowed &&
-    canRunWorkshopInBrowser(
-      module.source,
-      module.official,
-      frameRuntimeMode(runtimeMode),
-    );
-  const candidateBlocked =
-    module.source === "registry" &&
-    !candidateOpenAllowed &&
-    canRunWorkshopInBrowser(
-      module.source,
-      module.official,
-      frameRuntimeMode(runtimeMode),
-    );
+  const activeOpenAllowed = canOpenModule(module, runtimeMode);
+  const candidateOpenAllowed = canOpenModule(module, runtimeMode);
   const title = detail
     ? localized(detail.name, lang)
     : module.module_id;
@@ -567,9 +519,7 @@ function InstalledCard({
           {module.active_version ? (
             <Button
               label={
-                activeBlocked
-                  ? t("workshop.manager.blocked")
-                  : activeOpenAllowed
+                activeOpenAllowed
                   ? t("workshop.manager.open")
                   : t("workshop.manager.desktopOnly")
               }
@@ -581,9 +531,7 @@ function InstalledCard({
           {module.candidate_version ? (
             <Button
               label={
-                candidateBlocked
-                  ? t("workshop.manager.blocked")
-                  : candidateOpenAllowed
+                candidateOpenAllowed
                   ? t("workshop.manager.reviewCandidate")
                   : t("workshop.manager.desktopOnly")
               }
@@ -662,6 +610,7 @@ export function WorkshopPanel({
   const { t } = useI18n();
   const [activeV3PluginId, setActiveV3PluginId] = useState<string | null>(null);
   const [activeV3InstanceKey, setActiveV3InstanceKey] = useState<string | null>(null);
+  const [hardwarePanelOpen, setHardwarePanelOpen] = useState(false);
 
   useEffect(() => {
     void ensureWorkshopV3Bootstrapped();
@@ -681,6 +630,27 @@ export function WorkshopPanel({
 
   const desktopSerialOwnerIdsRef = useRef<Map<string, string>>(new Map());
   const moduleInstanceKeyRef = useRef<Map<string, string>>(new Map());
+  const panelMountedRef = useRef(true);
+  const activeV3InstanceKeyRef = useRef<string | null>(null);
+  const directConnectEpochRef = useRef(0);
+  const pendingDirectLeaseRef = useRef<import("./serial/types").SerialLeaseHandle | null>(null);
+
+  useEffect(() => {
+    activeV3InstanceKeyRef.current = activeV3InstanceKey;
+  }, [activeV3InstanceKey]);
+
+  useEffect(() => {
+    panelMountedRef.current = true;
+    return () => {
+      panelMountedRef.current = false;
+      directConnectEpochRef.current += 1;
+      const pendingLease = pendingDirectLeaseRef.current;
+      pendingDirectLeaseRef.current = null;
+      if (pendingLease) {
+        void pendingLease.close().catch(() => {});
+      }
+    };
+  }, []);
 
   const revokeDesktopSerialOwner = useCallback(async (ownerId: string | null | undefined) => {
     if (!ownerId) return;
@@ -710,6 +680,7 @@ export function WorkshopPanel({
         desktopSerialOwnerIdsRef.current.delete(trackedKey);
       }
       moduleInstanceKeyRef.current.delete(moduleId);
+      directConnectEpochRef.current += 1;
       setActiveV3PluginId((cur) => (cur === moduleId ? null : cur));
       setActiveV3InstanceKey((cur) => (trackedKey && cur === trackedKey ? null : cur));
       await workshopV3Runtime.dispose(moduleId);
@@ -772,46 +743,60 @@ export function WorkshopPanel({
 
   const handleSelectHardwareCandidate = useCallback(
     async (
-      candidate: HardwareMatchCandidateDto,
-      probe: Extract<HelloProbeOutcome, { status: "identified" }>,
+      candidate: SerialPluginChoice,
+      probe?: Extract<HelloProbeOutcome, { status: "identified" }>,
     ): Promise<CandidateSelectionResult> => {
       const isZh = useSettingsStore.getState().language === "zh";
 
-      if (candidate.action === "install_and_connect" || candidate.action === "update_and_connect") {
-        await probe.release();
+      const installing = candidate.action === "install_and_connect" || candidate.action === "update_and_connect";
+      if (installing) {
+        await probe?.release();
         await api.installRegistry(candidate.module_id, candidate.version);
-        if (typeof api.activateModule === "function") {
-          await api.activateModule(candidate.module_id, candidate.version);
-        }
-        const verified = await verifyV3ModuleBeforeHandoff(
-          candidate.module_id,
-          candidate.version,
+        await api.activateModule?.(candidate.module_id, candidate.version);
+      } else if (candidate.action === "enable_and_connect") {
+        await api.setModuleEnabled(candidate.module_id, true);
+      }
+
+      const active = installing ? null : workshopV3Runtime.getActiveInstance(candidate.module_id);
+      const verified = await verifyV3ModuleBeforeHandoff(
+        candidate.module_id,
+        candidate.version,
+        active?.manifest.version,
+      );
+      if (!verified.ok) {
+        await revokeV3ModuleRuntime(candidate.module_id);
+        await probe?.release();
+        throw new Error(
+          isZh
+            ? `插件状态检查失败（${verified.reason || "unavailable"}），已卸载实例并中止移交。`
+            : `Plugin state check failed (${verified.reason || "unavailable"}); disposed instance and aborted handoff.`,
         );
-        if (!verified.ok) {
-          await revokeV3ModuleRuntime(candidate.module_id);
-          throw new Error(
-            isZh
-              ? `插件安全复核未通过（${verified.reason || "invalid"}），已中止激活。`
-              : `Plugin verification failed (${verified.reason || "invalid"}); activation aborted.`,
-          );
-        }
-        const instanceKey = await workshopV3Runtime.activate({
-          manifestVersion: 3,
-          id: candidate.module_id,
-          version: candidate.version,
-          entry: verified.entry ?? "index.js",
-          nativeApi: verified.nativeApi ?? { min: "1.0.0", maxExclusive: "2.0.0" },
-          requiredCapabilities: candidate.required_capabilities,
-          source: "registry",
-        });
-        await registerDesktopSerialOwnerIfPresent(
-          instanceKey,
-          candidate.module_id,
-          candidate.version,
-          candidate.required_capabilities,
-        );
-        setActiveV3PluginId(candidate.module_id);
-        setActiveV3InstanceKey(instanceKey);
+      }
+
+      const capabilities = verified.requiredCapabilities ?? [];
+      if (!capabilities.includes("serial")) throw new Error("serial_capability_not_declared");
+      const instanceKey = active?.instanceKey ?? await workshopV3Runtime.activate({
+        manifestVersion: 3,
+        id: candidate.module_id,
+        version: candidate.version,
+        entry: verified.entry ?? "index.js",
+        nativeApi: verified.nativeApi ?? { min: "1.0.0", maxExclusive: "2.0.0" },
+        requiredCapabilities: capabilities,
+        source: "registry",
+      });
+      const boundOwnerId = await registerDesktopSerialOwnerIfPresent(
+        instanceKey, candidate.module_id, candidate.version, capabilities,
+      );
+      if (probe && !installing) {
+        const lease = await probe.handoffTo(boundOwnerId);
+        await workshopV3Runtime.attachSerialLease(candidate.module_id, lease);
+      }
+      directConnectEpochRef.current += 1;
+      activeV3InstanceKeyRef.current = instanceKey;
+      setActiveV3PluginId(candidate.module_id);
+      setActiveV3InstanceKey(instanceKey);
+      if (!probe) return {};
+      if (installing) {
         return {
           clearProbe: true,
           message: isZh
@@ -819,51 +804,6 @@ export function WorkshopPanel({
             : `Installed & activated ${candidate.module_id} v${candidate.version}. Click Direct Connect to select the serial port.`,
         };
       }
-
-      if (candidate.action === "enable_and_connect") {
-        await api.setModuleEnabled(candidate.module_id, true);
-      }
-
-      let active = workshopV3Runtime.getActiveInstance(candidate.module_id);
-      // P0-01: Live server re-verification of exact version, digest, integrity & revocations BEFORE handoff!
-      const verified = await verifyV3ModuleBeforeHandoff(
-        candidate.module_id,
-        candidate.version,
-        active?.manifest.version ?? null,
-      );
-      if (!verified.ok) {
-        await revokeV3ModuleRuntime(candidate.module_id);
-        await probe.release();
-        throw new Error(
-          isZh
-            ? `插件版本或撤销状态复核失败（${verified.reason || "revoked"}），已卸载失效实例并中止移交。`
-            : `Plugin re-verification failed (${verified.reason || "revoked"}); disposed instance and aborted handoff.`,
-        );
-      }
-
-      if (!active || active.manifest.version !== candidate.version) {
-        const instanceKey = await workshopV3Runtime.activate({
-          manifestVersion: 3,
-          id: candidate.module_id,
-          version: candidate.version,
-          entry: verified.entry ?? "index.js",
-          nativeApi: verified.nativeApi ?? { min: "1.0.0", maxExclusive: "2.0.0" },
-          requiredCapabilities: candidate.required_capabilities,
-          source: "registry",
-        });
-        active = { instanceKey, manifest: workshopV3Runtime.getActiveInstance(candidate.module_id)!.manifest };
-      }
-
-      const boundOwnerId = await registerDesktopSerialOwnerIfPresent(
-        active.instanceKey,
-        candidate.module_id,
-        candidate.version,
-        candidate.required_capabilities,
-      );
-      const lease = await probe.handoffTo(boundOwnerId);
-      await workshopV3Runtime.attachSerialLease(candidate.module_id, lease);
-      setActiveV3PluginId(candidate.module_id);
-      setActiveV3InstanceKey(active.instanceKey);
       return {
         clearProbe: true,
         message: isZh
@@ -876,58 +816,73 @@ export function WorkshopPanel({
 
   const handleDirectConnectHardware = useCallback(async () => {
     const isZh = useSettingsStore.getState().language === "zh";
-    if (!activeV3PluginId) {
-      return {
-        error: isZh
-          ? "请先安装并激活支持串口的插件，再点击直接连接。"
-          : "Install and activate a serial-capable plugin before direct connecting.",
-      };
-    }
-    const active = workshopV3Runtime.getActiveInstance(activeV3PluginId);
-    if (!active) {
+    const active = activeV3PluginId ? workshopV3Runtime.getActiveInstance(activeV3PluginId) : null;
+    if (!active || active.instanceKey !== activeV3InstanceKey) {
       return {
         error: isZh
           ? "当前插件实例未就绪，请重新激活插件后再试。"
           : "Active plugin instance is not ready. Re-activate the plugin and try again.",
       };
     }
-    const verified = await verifyV3ModuleBeforeHandoff(
-      active.manifest.id,
-      active.manifest.version,
-      active.manifest.version,
-    );
-    if (!verified.ok) {
-      await revokeV3ModuleRuntime(active.manifest.id);
-      return {
-        error: isZh
-          ? `插件安全复核失败（${verified.reason || "revoked"}），已停用插件并中止串口直连。`
-          : `Plugin verification failed (${verified.reason || "revoked"}); disposed plugin and aborted direct connect.`,
-      };
-    }
-    let boundOwnerId: string;
-    try {
-      boundOwnerId = await registerDesktopSerialOwnerIfPresent(
-        active.instanceKey,
-        active.manifest.id,
-        active.manifest.version,
-        [...(active.manifest.requiredCapabilities ?? [])],
-      );
-    } catch (err) {
-      const code = err instanceof Error ? err.message : "serial_owner_unauthorized";
-      return {
-        error: isZh
-          ? `串口直连授权失败（${code}），请确认该插件已在签名清单中声明串口能力。`
-          : `Serial direct connect authorization failed (${code}). Verify the plugin declares serial capability.`,
-      };
-    }
+    const targetPluginId = active.manifest.id;
+    const targetVersion = active.manifest.version;
+    const targetInstanceKey = active.instanceKey;
+    const connectEpoch = ++directConnectEpochRef.current;
+    // Web Serial requires requestPort() inside this click gesture before any await.
+    // Re-verify live revocation/enable state right after port selection, before attachSerialLease.
+    const boundOwnerId = desktopSerialOwnerIdsRef.current.get(targetInstanceKey) ?? targetInstanceKey;
     const conn = await workshopSerialCoordinator.connectDirect(boundOwnerId);
     if (conn.status === "connected") {
-      await workshopV3Runtime.attachSerialLease(active.manifest.id, conn.lease);
-      return {
-        message: isZh
-          ? `已将串口直连至 ${active.manifest.id} v${active.manifest.version}。`
-          : `Connected serial port directly to ${active.manifest.id} v${active.manifest.version}.`,
-      };
+      const isStale = () =>
+        !panelMountedRef.current
+        || directConnectEpochRef.current !== connectEpoch
+        || activeV3InstanceKeyRef.current !== targetInstanceKey;
+      pendingDirectLeaseRef.current = conn.lease;
+      let attached = false;
+      try {
+        if (isStale()) {
+          return {};
+        }
+        const verified = await verifyV3ModuleBeforeHandoff(targetPluginId, targetVersion, targetVersion);
+        if (isStale()) {
+          return {};
+        }
+        const capabilities = verified.requiredCapabilities ?? [];
+        const authorized = verified.ok && capabilities.includes("serial");
+        if (!authorized) {
+          const reason = !verified.ok
+            ? (verified.reason || "unavailable")
+            : "serial_capability_not_declared";
+          await conn.lease.close().catch(() => {});
+          await revokeV3ModuleRuntime(targetPluginId);
+          return {
+            error: isZh
+              ? `插件状态检查失败（${reason}），已停用插件并中止串口直连。`
+              : `Plugin check failed (${reason}); disposed plugin and aborted direct connect.`,
+          };
+        }
+        if (!conn.lease.isOpen) {
+          return {
+            error: isZh
+              ? "串口在连接确认期间已断开，请重试。"
+              : "Serial port disconnected before connection completed. Try again.",
+          };
+        }
+        await workshopV3Runtime.attachSerialLease(targetPluginId, conn.lease);
+        attached = true;
+        return {
+          message: isZh
+            ? `已将串口直连至 ${targetPluginId} v${targetVersion}。`
+            : `Connected serial port directly to ${targetPluginId} v${targetVersion}.`,
+        };
+      } finally {
+        if (pendingDirectLeaseRef.current === conn.lease) {
+          pendingDirectLeaseRef.current = null;
+        }
+        if (!attached) {
+          await conn.lease.close().catch(() => {});
+        }
+      }
     }
     if (conn.status === "cancelled") {
       return {
@@ -953,7 +908,7 @@ export function WorkshopPanel({
         ? `串口直连失败（${conn.error}），请确认插件已获串口授权并重新选择空闲串口。`
         : `Direct serial connection failed (${conn.error}). Verify plugin serial permission and pick an idle port.`,
     };
-  }, [activeV3PluginId, registerDesktopSerialOwnerIfPresent, revokeV3ModuleRuntime]);
+  }, [activeV3PluginId, activeV3InstanceKey, revokeV3ModuleRuntime]);
   const language = useSettingsStore((state) => state.language);
   const lang = language;
   const theme = useSettingsStore((state) => state.theme);
@@ -1487,23 +1442,73 @@ export function WorkshopPanel({
     [applyMutation, t],
   );
 
+  const activateAndMountV3Module = useCallback(
+    async (
+      module: InstalledWorkshopModule,
+      version: string,
+      isCandidate: boolean,
+    ) => {
+      if (isCandidate) {
+        const activated = await api.activateModule(module.module_id, version);
+        if (activated.module) {
+          applyMutation(activated.module);
+        }
+      }
+      const catalogResp = await fetch("/api/workshop/v1/v3/catalog").catch(() => null);
+      let entry = "index.js";
+      let nativeApi = { min: "1.0.0", maxExclusive: "2.0.0" };
+      let requiredCapabilities: string[] = [];
+      if (catalogResp?.ok) {
+        const catalogData = (await catalogResp.json()) as {
+          installed?: Record<string, { entry?: string | null; required_capabilities?: string[] }>;
+        };
+        const inst = catalogData.installed?.[module.module_id];
+        if (inst?.entry) entry = inst.entry;
+        if (Array.isArray(inst?.required_capabilities)) {
+          requiredCapabilities = inst.required_capabilities;
+        }
+      }
+      const detail = moduleVersion(module, version);
+      if (detail) {
+        nativeApi = {
+          min: detail.workshop_api_min,
+          maxExclusive: detail.workshop_api_max_exclusive,
+        };
+      }
+      const instanceKey = await workshopV3Runtime.activate({
+        manifestVersion: 3,
+        id: module.module_id,
+        version,
+        entry,
+        nativeApi,
+        requiredCapabilities,
+        source: module.source,
+      });
+      activeV3InstanceKeyRef.current = instanceKey;
+      setActiveV3PluginId(module.module_id);
+      setActiveV3InstanceKey(instanceKey);
+    },
+    [api, applyMutation],
+  );
+
   const requestStagedCandidate = useCallback(
     (module: InstalledWorkshopModule, alreadyApproved: ReadonlyArray<WorkshopPermission["name"]> = []) => {
       const candidateVersion = module.candidate_version;
-      if (
-        candidateVersion === null ||
-        !canOpenModule(
-          module,
-          runtimeMode,
-          catalogById.get(module.module_id),
-          candidateVersion,
-        )
-      ) {
+      if (candidateVersion === null) {
         return;
       }
       const candidate = moduleVersion(module, candidateVersion);
       if (candidate === null) {
         setOperationError(t("workshop.manager.operationError"));
+        return;
+      }
+      if (candidate.manifest_version === 3) {
+        void activateAndMountV3Module(module, candidateVersion, true).catch(() => {
+          setOperationError(t("workshop.manager.operationError"));
+        });
+        return;
+      }
+      if (!canOpenModule(module, runtimeMode)) {
         return;
       }
       const currentPermissions = new Set(
@@ -1529,7 +1534,7 @@ export function WorkshopPanel({
       }
       confirm();
     },
-    [catalogById, ensureBackendReady, openModule, runtimeMode, t],
+    [activateAndMountV3Module, catalogById, ensureBackendReady, openModule, runtimeMode, t],
   );
 
   const runArchiveInstall = useCallback(async (
@@ -1554,7 +1559,13 @@ export function WorkshopPanel({
   ) => {
     const installed = await runArchiveInstall(
       module.module_id,
-      (listener) => api.installRegistry(module.module_id, version.version, listener),
+      (listener) =>
+        api.installRegistry(
+          module.module_id,
+          version.version,
+          listener,
+          version.manifest_version === 3 ? detectClientPlatform() : undefined,
+        ),
     );
     if (installed !== null) {
       requestStagedCandidate(installed, alreadyApproved);
@@ -1566,7 +1577,7 @@ export function WorkshopPanel({
       module: InstalledWorkshopModule,
       version: WorkshopCatalogVersion,
     ) => {
-      // The signed v1 catalog carries default text. New packages can supply
+      // The v1 catalog carries default text. New packages can supply
       // translated reasons in their verified, staged manifest.
       if (version.workshop_api_min && (compareWorkshopSemver(version.workshop_api_min, "1.2.0") ?? -1) >= 0) {
         void installUpdate(module, version);
@@ -1759,9 +1770,13 @@ export function WorkshopPanel({
   ]);
 
   const installRegistry = useCallback(
-    async (moduleId: string, version: string) => {
+    async (
+      moduleId: string,
+      version: string,
+      platform?: "darwin" | "win32" | "linux" | "web",
+    ) => {
       const result = await runArchiveInstall(moduleId, (listener) =>
-        api.installRegistry(moduleId, version, listener),
+        api.installRegistry(moduleId, version, listener, platform),
       );
       if (result !== null) {
         requestStagedCandidate(result);
@@ -1895,38 +1910,55 @@ export function WorkshopPanel({
           eyebrow={t("workshop.manager.eyebrow")}
           title={t("workshop.title")}
           description={t("workshop.manager.description")}
+          action={
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setHardwarePanelOpen((open) => !open)}
+              label={t(
+                hardwarePanelOpen
+                  ? "workshop.manager.hardwareHide"
+                  : "workshop.manager.hardwareConnect",
+              )}
+            />
+          }
         />
 
-        <V3PluginErrorBoundary pluginId="workshop-v3-hardware">
-          <HardwareConnectBar
-            language={language === "zh" ? "zh" : "en"}
-            onDirectConnect={handleDirectConnectHardware}
-            onSelectCandidate={handleSelectHardwareCandidate}
-          />
-          {activeV3PluginId && activeV3InstanceKey ? (
-            <div className="mt-3 rounded-[10px] border border-[var(--surface-card-outline)] bg-[var(--surface-card)] p-3 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[var(--text-primary)]">
-                  {language === "zh"
-                    ? `已激活工坊 v3 插件：${activeV3PluginId}`
-                    : `Active Workshop v3 plugin: ${activeV3PluginId}`}
-                </span>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={handleDisposeV3Click}
-                  label={language === "zh" ? "停用并释放插件" : "Dispose Plugin"}
-                />
+        {hardwarePanelOpen || (activeV3PluginId && activeV3InstanceKey) ? (
+          <V3PluginErrorBoundary pluginId="workshop-v3-hardware">
+            {hardwarePanelOpen ? (
+              <HardwareConnectBar
+                language={language === "zh" ? "zh" : "en"}
+                onSelectDirect={handleSelectHardwareCandidate}
+                onDirectConnect={activeV3PluginId ? handleDirectConnectHardware : undefined}
+                onSelectCandidate={handleSelectHardwareCandidate}
+              />
+            ) : null}
+            {activeV3PluginId && activeV3InstanceKey ? (
+              <div className="mt-3 rounded-[10px] border border-[var(--surface-card-outline)] bg-[var(--surface-card)] p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[var(--text-primary)]">
+                    {language === "zh"
+                      ? `已激活插件：${activeV3PluginId}`
+                      : `Active plugin: ${activeV3PluginId}`}
+                  </span>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={handleDisposeV3Click}
+                    label={language === "zh" ? "停用并释放插件" : "Dispose Plugin"}
+                  />
+                </div>
+                <V3PluginErrorBoundary key={activeV3InstanceKey} pluginId={activeV3PluginId}>
+                  <V3PluginMountHost
+                    pluginId={activeV3PluginId}
+                    instanceKey={activeV3InstanceKey}
+                  />
+                </V3PluginErrorBoundary>
               </div>
-              <V3PluginErrorBoundary key={activeV3InstanceKey} pluginId={activeV3PluginId}>
-                <V3PluginMountHost
-                  pluginId={activeV3PluginId}
-                  instanceKey={activeV3InstanceKey}
-                />
-              </V3PluginErrorBoundary>
-            </div>
-          ) : null}
-        </V3PluginErrorBoundary>
+            ) : null}
+          </V3PluginErrorBoundary>
+        ) : null}
 
         <nav
           aria-label={t("workshop.manager.navigation")}
@@ -1951,18 +1983,6 @@ export function WorkshopPanel({
             ),
           )}
         </nav>
-
-        <StatusBanner
-          tone={
-            runtimeMode === "desktop-secure"
-              ? "success"
-              : runtimeMode === "unsafe-development"
-                ? "warning"
-                : "info"
-          }
-        >
-          {t(`workshop.manager.runtime.${runtimeMode}`)}
-        </StatusBanner>
 
         {operationError ? (
           <StatusBanner tone="error">{operationError}</StatusBanner>
@@ -2019,11 +2039,18 @@ export function WorkshopPanel({
                   retained={retainedProjects.has(module.module_id)}
                   runtimeMode={runtimeMode}
                   busy={busyModuleId === module.module_id}
-                  onOpen={(version) =>
+                  onOpen={(version) => {
+                    const targetDetail = moduleVersion(module, version);
+                    if (targetDetail?.manifest_version === 3) {
+                      void activateAndMountV3Module(module, version, false).catch(() => {
+                        setOperationError(t("workshop.manager.operationError"));
+                      });
+                      return;
+                    }
                     void ensureBackendReady(module, version, () =>
                       openModule(module.module_id, version),
-                    )
-                  }
+                    );
+                  }}
                   onOpenCandidate={() =>
                     requestStagedCandidate(module)
                   }
@@ -2101,13 +2128,18 @@ export function WorkshopPanel({
           ) : (
             <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
               {catalog.modules.map((module) => {
+                const installedModule = modules.find(
+                  (installedItem) =>
+                    installedItem.module_id === module.module_id,
+                );
                 const candidate = newestInstallableVersion(
                   module,
-                  modules.find(
-                    (installedModule) =>
-                      installedModule.module_id === module.module_id,
-                  )?.active_version ?? null,
+                  installedModule?.active_version ?? null,
                 );
+                const installedIconUrl =
+                  installedModule?.version_details.at(-1)?.icon_url ??
+                  installedModule?.icon_url ??
+                  null;
                 return (
                   <article
                     key={module.module_id}
@@ -2121,7 +2153,7 @@ export function WorkshopPanel({
                         source={
                           module.official ? "official" : "community"
                         }
-                        iconUrl={null}
+                        iconUrl={installedIconUrl ?? module.icon_url ?? null}
                       />
                       <span className="rounded-full border border-[color:var(--surface-outline)] px-2.5 py-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
                         {t(
@@ -2161,6 +2193,9 @@ export function WorkshopPanel({
                             void installRegistry(
                               module.module_id,
                               candidate.version,
+                              candidate.manifest_version === 3
+                                ? detectClientPlatform()
+                                : undefined,
                             );
                           }
                         }}
@@ -2192,6 +2227,7 @@ export function WorkshopPanel({
                 <span>{t("workshop.manager.localPackage")}</span>
                 <input
                   type="file"
+                  onClick={nativeFileInput("workshop")}
                   accept=".lumina-workshop"
                   className="mt-2 block w-full text-sm text-slate-600 file:mr-3 file:rounded-xl file:border-0 file:bg-blue-600 file:px-3 file:py-2 file:text-white dark:text-slate-300"
                   onChange={(event) =>

@@ -1123,4 +1123,37 @@ describe("MaterialCloudSyncPanel", () => {
     });
     expect(await screen.findByTestId("material-cloud-sync-success")).toHaveTextContent(/耗材版本已回滚|Material revision rolled back/i);
   });
+
+  it("shows real contributor names on cloud material cards and omits placeholder or missing authors", async () => {
+    vi.mocked(fetchMaterialRegistryCatalog).mockImplementation(serveCatalog([
+      makeEntry("mat_named", "PLA Named", {
+        display: { brand: "Bambu Lab", material_name: "PLA Named", material_type: "PLA", contributor_name: "Cat-By-Cat" },
+      }),
+      makeEntry("mat_fallback", "PLA Provenance", {
+        display: { brand: "Bambu Lab", material_name: "PLA Provenance", material_type: "PLA" },
+        calibration_provenance: { calibrator_display_name: "大胖肥猫实测校准实验室" },
+      }),
+      makeEntry("mat_placeholder", "PLA Placeholder", {
+        display: { brand: "Bambu Lab", material_name: "PLA Placeholder", material_type: "PLA", contributor_name: "Lumina 用户" },
+      }),
+      makeEntry("mat_missing", "PLA Unattributed", {
+        display: { brand: "Bambu Lab", material_name: "PLA Unattributed", material_type: "PLA" },
+      }),
+    ]));
+
+    render(<MaterialCloudSyncPanel />);
+
+    const namedCard = (await screen.findByText("PLA Named")).closest("article")!;
+    expect(within(namedCard).getByTestId("library-card-contributor")).toHaveTextContent("Cat-By-Cat");
+    expect(within(namedCard).getByTestId("library-card-contributor")).toHaveAttribute("aria-label", expect.stringContaining("Cat-By-Cat"));
+
+    const provenanceCard = screen.getByText("PLA Provenance").closest("article")!;
+    expect(within(provenanceCard).getByTestId("library-card-contributor")).toHaveTextContent("大胖肥猫实测校准实验室");
+
+    const placeholderCard = screen.getByText("PLA Placeholder").closest("article")!;
+    expect(within(placeholderCard).queryByTestId("library-card-contributor")).not.toBeInTheDocument();
+
+    const missingCard = screen.getByText("PLA Unattributed").closest("article")!;
+    expect(within(missingCard).queryByTestId("library-card-contributor")).not.toBeInTheDocument();
+  });
 });

@@ -144,7 +144,7 @@ describe("frontend/src/plate engine", () => {
           outline: { enabled: true, widthMm: 1 }, converterSettings: { ...objectSettings, heightmapAssetId: null, workshopSource: null } },
       ],
     });
-    let loaded: EditorInput = { recipe: { ...recipe, outline: { ...recipe.outline, outline_through_backing: true } },
+    let loaded: EditorInput = { recipe: { ...recipe, outline: { ...recipe.outline, outline_through_backing: true, enable_inner_outline: true, inner_outline_width: 3.25 } },
       workingFile: image, originalFile: image, heightmapFile: null, editorFile: null, workshopSource: null };
     const bridge = new ProjectEditorBridge(state, assets, {
       capture: async () => ({ ...loaded, isCurrent: () => true }),
@@ -154,8 +154,11 @@ describe("frontend/src/plate engine", () => {
     bridge.bindCurrentObject("raster");
     await bridge.activate("svg");
     expect(loaded.recipe.outline.outline_through_backing).toBe(false);
+    expect(loaded.recipe.outline.inner_outline_width).toBe(1);
     await bridge.activate("raster");
     expect(loaded.recipe.outline.outline_through_backing).toBe(true);
+    expect(loaded.recipe.outline.enable_inner_outline).toBe(true);
+    expect(loaded.recipe.outline.inner_outline_width).toBe(3.25);
     const snapshot = await bridge.capturePlate();
     const sourceParams = buildConversionSourceParams(common, settings)!;
     for (const { objectId, input } of snapshot.objects) {
@@ -164,6 +167,8 @@ describe("frontend/src/plate engine", () => {
       const expected = objectId === "raster";
       expect(buildPreviewParams(requestState, settings, sourceParams, []).outline_through_backing).toBe(expected);
       expect(buildGenerateParams(requestState, settings, sourceParams, undefined, undefined).outline_through_backing).toBe(expected);
+      expect(buildPreviewParams(requestState, settings, sourceParams, []).inner_outline_width).toBe(expected ? 3.25 : 1);
+      expect(buildGenerateParams(requestState, settings, sourceParams, undefined, undefined).inner_outline_width).toBe(expected ? 3.25 : 1);
     }
   });
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import os
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
@@ -53,6 +54,63 @@ def _is_local_host_header(value: str, *, client_host: str | None) -> bool:
     ):
         return True
     return False
+
+
+def parse_allowed_local_ports(default_ports: set[int] | frozenset[int], env_name: str) -> set[int]:
+    ports = set(default_ports)
+    for raw_port in os.environ.get(env_name, "").split(","):
+        try:
+            port = int(raw_port.strip())
+        except ValueError:
+            continue
+        if 1 <= port <= 65535:
+            ports.add(port)
+    return ports
+
+
+def parse_allowed_origin_keys(env_name: str) -> set[str]:
+    allowed: set[str] = set()
+    for raw_origin in os.environ.get(env_name, "").split(","):
+        parsed = parse_origin(raw_origin)
+        if parsed is not None:
+            allowed.add(parsed[2])
+    return allowed
+
+
+def parse_host_header(value: str | None) -> tuple[str, int | None] | None:
+    if value is None or not value.strip():
+        return None
+    try:
+        parsed = urlsplit(f"//{value.strip()}")
+        port = parsed.port
+    except ValueError:
+        return None
+    hostname = parsed.hostname
+    if not hostname:
+        return None
+    return hostname.strip("[]").rstrip(".").lower(), port
+
+
+def parse_origin(value: str | None) -> tuple[str, int, str] | None:
+    if value is None or not value.strip():
+        return None
+    try:
+        parsed = urlsplit(value.strip())
+        port = parsed.port
+    except ValueError:
+        return None
+    scheme = parsed.scheme.lower()
+    hostname = parsed.hostname
+    if scheme not in {"http", "https"} or not hostname:
+        return None
+    if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+        return None
+    hostname = hostname.strip("[]").rstrip(".").lower()
+    resolved_port = port if port is not None else (443 if scheme == "https" else 80)
+    origin_host = f"[{hostname}]" if ":" in hostname else hostname
+    default_port = 443 if scheme == "https" else 80
+    key = f"{scheme}://{origin_host}" if resolved_port == default_port else f"{scheme}://{origin_host}:{resolved_port}"
+    return hostname, resolved_port, key
 
 
 def _request_client_host(request: Request) -> str | None:

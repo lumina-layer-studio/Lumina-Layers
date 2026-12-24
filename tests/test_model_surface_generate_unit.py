@@ -426,6 +426,8 @@ def test_model_surface_vector_request_is_never_silently_downgraded(tmp_path):
             "enable_relief": True,
             "enable_cloisonne": True,
             "enable_coating": True,
+            "enable_outline": True,
+            "enable_inner_outline": True,
             "add_loop": True,
             "loop_pos": "top",
         },
@@ -435,7 +437,9 @@ def test_model_surface_vector_request_is_never_silently_downgraded(tmp_path):
     assert worker_params["converter_params"]["structure_mode"] == "Single-sided"
     assert worker_params["converter_params"]["enable_relief"] is False
     assert worker_params["converter_params"]["enable_cloisonne"] is False
-    assert worker_params["converter_params"]["enable_coating"] is False
+    assert worker_params["converter_params"]["enable_coating"] is True
+    assert worker_params["converter_params"]["enable_outline"] is False
+    assert worker_params["converter_params"]["enable_inner_outline"] is False
     assert worker_params["converter_params"]["backing_infill_density_percent"] == 100
 
     optical_layers = 4
@@ -490,7 +494,7 @@ def test_worker_generate_model_surface_overlay_exports_bambu_3mf(tmp_path):
         assert kwargs["converter_params"]["structure_mode"] == "Single-sided"
         assert kwargs["converter_params"]["enable_relief"] is False
         assert kwargs["converter_params"]["enable_cloisonne"] is False
-        assert kwargs["converter_params"]["enable_coating"] is False
+        assert kwargs["converter_params"]["enable_coating"] is True
         return overlay
 
     from api.workers.converter_workers import worker_generate_model_surface_overlay
@@ -569,7 +573,12 @@ def test_worker_generate_model_surface_overlay_exports_bambu_3mf(tmp_path):
     assert captured["preserve_template_filament_slots"] is False
     assert captured["preview_colors"] == overlay.preview_colors
     assert captured["cover_source"] == str(image_path)
-    assert captured["settings"] == {"layer_height": "0.04"}
+    assert captured["settings"] == {
+        "layer_height": "0.04",
+        "initial_layer_height": "0.08",
+    }
+    assert captured["coating_height_mm"] == pytest.approx(0.08)
+    assert captured["face_orientation"] == "down"
     assert captured["enable_base_layer_height_modifier"] is False
     assert captured["enable_wipe_tower_auto_placement"] is False
     assert captured["device_profile_id"] == "OrcaSlicer:bbl:bambu-lab-p1s:0.4"
@@ -953,4 +962,223 @@ def test_model_surface_layer_height_rejects_invalid_archive_height():
                 "material_source": "material_archive",
                 "material_layer_height_mm": 0.0,
             }
+        )
+
+
+def _z0_surface_plate(path: Path, extents: tuple[float, float, float]) -> None:
+    mesh = trimesh.creation.box(extents=extents)
+    mesh.apply_translation((0.0, 0.0, extents[2] / 2.0))
+    mesh.export(path)
+
+
+def _surface_footprint_payload(
+    *,
+    width_mm: float,
+    height_mm: float,
+    top_z_mm: float,
+) -> dict:
+    half_w = width_mm / 2.0
+    half_h = height_mm / 2.0
+    return {
+        "frame": {
+            "origin": [0.0, 0.0, top_z_mm],
+            "normal": [0.0, 0.0, 1.0],
+            "u_axis": [1.0, 0.0, 0.0],
+            "v_axis": [0.0, 1.0, 0.0],
+        },
+        "outer": [
+            [-half_w, -half_h],
+            [half_w, -half_h],
+            [half_w, half_h],
+            [-half_w, half_h],
+            [-half_w, -half_h],
+        ],
+        "holes": [],
+        "bounds_width_mm": width_mm,
+        "bounds_height_mm": height_mm,
+    }
+
+
+def _object_z_range(node: ET.Element, namespace: dict[str, str]) -> tuple[float, float]:
+    zs = [
+        float(vertex.attrib["z"])
+        for vertex in node.findall("m:mesh/m:vertices/m:vertex", namespace)
+    ]
+    return min(zs), max(zs)
+
+
+def _generate_coated_surface_3mf(
+    tmp_path: Path,
+    *,
+    image_path: Path,
+    lut_name: str,
+    converter_params: dict,
+    plate_thickness_mm: float = 2.0,
+) -> Path:
+    from api.workers.converter_workers import worker_generate_model_surface_overlay
+
+    model_path = tmp_path / "plate.stl"
+    _z0_surface_plate(model_path, (20.0, 10.0, plate_thickness_mm))
+    lut_path = Path(__file__).resolve().parents[1] / "tests/fixtures/lut_regression" / lut_name
+    result = worker_generate_model_surface_overlay(
+        str(image_path),
+        str(lut_path),
+        {
+            "surface_model_path": str(model_path),
+            "surface_footprint": _surface_footprint_payload(
+                width_mm=20.0,
+                height_mm=10.0,
+                top_z_mm=plate_thickness_mm,
+            ),
+            "surface_pocket_depth_mm": 0.4,
+            "converter_params": converter_params,
+            "printer_id": "bambu-h2d",
+            "slicer": "BambuStudio",
+            "nozzle_size": "0.4",
+        },
+    )
+    return Path(result["threemf_path"])
+
+
+def _assert_flush_coating_embed(output_path: Path, *, plate_thickness_mm: float) -> None:
+    import json
+
+    core_ns = {"m": "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"}
+    with zipfile.ZipFile(output_path, "r") as archive:
+        object_model = ET.fromstring(archive.read("3D/Objects/object_1.model"))
+        settings = json.loads(archive.read("Metadata/project_settings.config"))
+    objects = object_model.findall("m:resources/m:object", core_ns)
+    named = {str(node.attrib.get("name") or ""): node for node in objects}
+    assert "Coating" in named
+    coating_z = _object_z_range(named["Coating"], core_ns)
+    assert coating_z[0] == pytest.approx(0.0, abs=1e-3)
+    assert coating_z[1] == pytest.approx(0.08, abs=1e-3)
+    color_nodes = [
+        node
+        for name, node in named.items()
+        if name not in {"surface_base", "Coating"}
+    ]
+    assert color_nodes
+    color_z = [
+        _object_z_range(node, core_ns)
+        for node in color_nodes
+    ]
+    color_min = min(item[0] for item in color_z)
+    color_max = max(item[1] for item in color_z)
+    assert color_min == pytest.approx(0.08, abs=1e-3)
+    assert color_max > color_min
+    base_z = _object_z_range(named["surface_base"], core_ns)
+    scene_min = min(base_z[0], coating_z[0], color_min)
+    scene_max = max(base_z[1], coating_z[1], color_max)
+    assert scene_min == pytest.approx(0.0, abs=1e-3)
+    assert scene_max - scene_min == pytest.approx(plate_thickness_mm, abs=1e-3)
+    assert float(settings["initial_layer_print_height"]) == pytest.approx(0.08)
+    assert "#C8C8C8" in [str(value).upper() for value in settings["filament_colour"]]
+
+
+def test_worker_embeds_pixel_coating_flush_with_model_surface(tmp_path):
+    image_path = tmp_path / "surface-art.png"
+    rgba = np.zeros((10, 20, 4), dtype=np.uint8)
+    rgba[2:8, 2:5] = (255, 0, 0, 255)
+    rgba[2:8, 6:9] = (0, 0, 255, 255)
+    Image.fromarray(rgba, mode="RGBA").save(image_path)
+    output_path = _generate_coated_surface_3mf(
+        tmp_path,
+        image_path=image_path,
+        lut_name="快造&4色PLA&RYBW.npy",
+        converter_params={
+            "target_width_mm": 20.0,
+            "spacer_thick": 1.2,
+            "structure_mode": "Single-sided",
+            "color_mode": "4-Color (RYBW)",
+            "modeling_mode": CoreModelingMode.HIGH_FIDELITY,
+            "material_source": "lut",
+            "color_layers": 7,
+            "layer_height_mm": 0.08,
+            "backing_color_id": 0,
+            "separate_backing": False,
+            "add_loop": False,
+            "enable_relief": False,
+            "enable_cloisonne": False,
+            "enable_coating": True,
+            "coating_height_mm": 0.08,
+            "enable_outline": False,
+            "center_on_bed": False,
+        },
+    )
+    try:
+        _assert_flush_coating_embed(output_path, plate_thickness_mm=2.0)
+    finally:
+        output_path.unlink(missing_ok=True)
+
+
+def test_worker_embeds_vector_coating_flush_with_model_surface(tmp_path):
+    image_path = tmp_path / "surface-art.svg"
+    image_path.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10">'
+        '<path d="M2 2H5V8H2Z" fill="#ff0000"/>'
+        '<path d="M6 2H9V8H6Z" fill="#0000ff"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    output_path = _generate_coated_surface_3mf(
+        tmp_path,
+        image_path=image_path,
+        lut_name="快造&4色PLA&RYBW.npy",
+        converter_params={
+            "target_width_mm": 20.0,
+            "spacer_thick": 1.2,
+            "structure_mode": "Single-sided",
+            "color_mode": "4-Color (RYBW)",
+            "modeling_mode": CoreModelingMode.VECTOR,
+            "material_source": "lut",
+            "color_layers": 7,
+            "layer_height_mm": 0.08,
+            "backing_color_id": 0,
+            "separate_backing": False,
+            "add_loop": False,
+            "enable_relief": False,
+            "enable_cloisonne": False,
+            "enable_coating": True,
+            "coating_height_mm": 0.08,
+            "enable_outline": False,
+            "center_on_bed": False,
+        },
+    )
+    try:
+        _assert_flush_coating_embed(output_path, plate_thickness_mm=2.0)
+    finally:
+        output_path.unlink(missing_ok=True)
+
+
+def test_worker_rejects_thin_model_surface_when_coating_exceeds_wall(tmp_path):
+    from core.model_surface.validation import MODEL_SURFACE_INSUFFICIENT_THICKNESS
+
+    image_path = tmp_path / "surface-art.png"
+    Image.new("RGB", (20, 10), (255, 0, 0)).save(image_path)
+    with pytest.raises(Exception, match=MODEL_SURFACE_INSUFFICIENT_THICKNESS):
+        _generate_coated_surface_3mf(
+            tmp_path,
+            image_path=image_path,
+            lut_name="快造&4色PLA&RYBW.npy",
+            plate_thickness_mm=0.45,
+            converter_params={
+                "target_width_mm": 20.0,
+                "spacer_thick": 1.2,
+                "structure_mode": "Single-sided",
+                "color_mode": "4-Color (RYBW)",
+                "modeling_mode": CoreModelingMode.HIGH_FIDELITY,
+                "material_source": "lut",
+                "color_layers": 7,
+                "layer_height_mm": 0.08,
+                "backing_color_id": 0,
+                "separate_backing": False,
+                "add_loop": False,
+                "enable_relief": False,
+                "enable_cloisonne": False,
+                "enable_coating": True,
+                "coating_height_mm": 0.08,
+                "enable_outline": False,
+                "center_on_bed": False,
+            },
         )

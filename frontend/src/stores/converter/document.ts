@@ -73,6 +73,8 @@ const fields: Record<keyof ConverterDocumentState, true> = {
   enable_outline: true,
   outline_width: true,
   outline_through_backing: true,
+  enable_inner_outline: true,
+  inner_outline_width: true,
   enable_cloisonne: true,
   cloisonne_wire_source: true,
   cloisonne_fill_mode: true,

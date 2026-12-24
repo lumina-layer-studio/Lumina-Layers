@@ -405,7 +405,6 @@ def test_native_svg_build_mesh_retains_per_material_optical_volume() -> None:
 def test_native_analysis_drives_outline_keychain_glb_and_cross_slicer_3mf(
     tmp_path: Path,
 ) -> None:
-    pytest.importorskip("rasterio")
     processor, analysis = _analyze(
         "fill_rules_transforms.svg",
         target_width_mm=12.0,

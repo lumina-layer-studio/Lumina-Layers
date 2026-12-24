@@ -273,16 +273,21 @@ describe("Layers converter project adapter", () => {
   it("prepares a model-only draft using a fresh model and face selection", async () => {
     useConverterStore.setState({ imageFile: null, sessionId: null, regionReplacementCount: 0, selectionDocument: null,
       modelSurfaceEnabled: true, modelSurfaceFile: new File(["mesh"], "model.stl"),
-      modelSurfaceModelFileId: "old-model-id", modelSurfaceSelection: { face_indices: [7] },
+      modelSurfaceModelFileId: "old-model-id", modelSurfaceSelection: { face_indices: [7], seed_face_index: 7, face_count: 1 },
       modelSurfaceModelRotation: { x_deg: 10, y_deg: 20, z_deg: 30 },
       modelSurfacePlacement: { ...DEFAULT_STATE.modelSurfacePlacement, scale: 2 },
     });
     const project = await snapshot();
     expect(JSON.stringify(project.documents)).not.toContain("old-model-id");
     vi.mocked(uploadModelSurface).mockResolvedValue({ status: "ok", model_file_id: "fresh-model", summary: {} as never, surface_candidates: [], warnings: [] });
-    vi.mocked(selectModelSurface).mockResolvedValue({ status: "ok", selection_id: "fresh-face", selection: { face_indices: [7] }, footprint: {}, warnings: [] });
+    vi.mocked(selectModelSurface).mockResolvedValue({ status: "ok", selection_id: "fresh-face", selection: { face_indices: [7], face_count: 1 }, footprint: {}, warnings: [] });
     await registry.restore(project, { projectId: "p", revisionId: "r", runtimeEpoch: 1 });
-    expect(selectModelSurface).toHaveBeenCalledWith("fresh-model", { face_index: 7, model_transform: { rotation_deg: { x: 10, y: 20, z: 30 } } });
+    expect(selectModelSurface).toHaveBeenCalledWith("fresh-model", {
+      face_index: 7,
+      angle_tolerance_deg: DEFAULT_STATE.modelSurfaceAngleToleranceDeg,
+      plane_tolerance_mm: DEFAULT_STATE.modelSurfacePlaneToleranceMm,
+      model_transform: { rotation_deg: { x: 10, y: 20, z: 30 } },
+    });
     expect(useConverterStore.getState().modelSurfaceSelectionId).toBe("fresh-face");
     expect(useConverterStore.getState().modelSurfacePlacement.scale).toBe(2);
     expect(useConverterStore.getState().imageFile).toBeNull();

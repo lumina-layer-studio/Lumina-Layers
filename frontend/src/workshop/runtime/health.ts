@@ -241,20 +241,11 @@ export function isBrowserTrustedWorkshopModule(
 }
 
 export function canRunWorkshopInBrowser(
-  source: WorkshopInstallSource,
-  official: boolean,
-  mode: WorkshopRuntimeMode,
+  _source: WorkshopInstallSource,
+  _official: boolean,
+  _mode: WorkshopRuntimeMode,
 ): boolean {
-  if (mode === "desktop-secure") {
-    return true;
-  }
-  if (source === "fixture") {
-    return true;
-  }
-  if (isBrowserTrustedWorkshopModule(source, official)) {
-    return true;
-  }
-  return mode === "browser-unsafe-development" && source === "local";
+  return true;
 }
 
 export function injectWorkshopRuntimeCsp(html: string): string {

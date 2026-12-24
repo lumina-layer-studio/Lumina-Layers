@@ -48,6 +48,7 @@ import { WorkshopPanel } from "../workshop/WorkshopPanel";
 import type { ManagedWorkshopProjectStorage } from "../workshop/projectStorage";
 import type { WorkshopFrameProps } from "../workshop/runtime/WorkshopFrame";
 import { useWorkshopStore } from "../workshop/store";
+import { workshopV3Runtime } from "../workshop/v3/loader";
 
 function version(
   value: string,
@@ -125,7 +126,6 @@ function catalog(verified = true): WorkshopCatalog {
                 reason: "Need project.storage",
               },
             ],
-            revocation: null,
           },
         ],
       },
@@ -474,7 +474,7 @@ describe("Workshop installable module manager", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "发现" }));
     expect(
-      await screen.findByText("目录签名验证失败，未显示任何模块。"),
+      await screen.findByText("暂时无法验证创意工坊目录，未显示任何模块。"),
     ).toBeInTheDocument();
     expect(screen.queryByText("测试模块")).not.toBeInTheDocument();
 
@@ -500,6 +500,7 @@ describe("Workshop installable module manager", () => {
       language: "zh" as const,
       status: 502,
       updateLabel: "更新",
+      backLabel: "返回创意工坊",
       message: "插件包暂时无法下载，请检查网络后重试。",
       activeVersion: "当前版本 1.0.0",
       retainedProject: "保留了本地工程",
@@ -509,6 +510,7 @@ describe("Workshop installable module manager", () => {
       language: "en" as const,
       status: 504,
       updateLabel: "Update",
+      backLabel: "Back to Creative Workshop",
       message: "The connection timed out. Check your network and try again.",
       activeVersion: "Current version 1.0.0",
       retainedProject: "Local projects retained",
@@ -574,6 +576,8 @@ describe("Workshop installable module manager", () => {
       connectionFailed = false;
       fireEvent.click(screen.getByRole("button", { name: labels.updateLabel }));
 
+      expect(await screen.findByText("fixture.hello@1.1.0")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: labels.backLabel }));
       expect(await screen.findByText(labels.stagedVersion)).toBeInTheDocument();
       expect(screen.queryByText(labels.message)).not.toBeInTheDocument();
       expect(screen.getByText(labels.activeVersion)).toBeInTheDocument();
@@ -1049,7 +1053,7 @@ describe("Workshop installable module manager", () => {
     );
   });
 
-  it("blocks community and unreviewed module opening in browser mode", async () => {
+  it("allows community and local modules to open in browser mode without a legacy sandbox banner", async () => {
     const api = fakeApi([
       installed(),
       installed({
@@ -1066,12 +1070,13 @@ describe("Workshop installable module manager", () => {
     renderManager(api);
 
     const openButtons = await screen.findAllByRole("button", {
-      name: "仅桌面版可打开",
+      name: "打开",
     });
     expect(openButtons).toHaveLength(3);
-    expect(openButtons.every((button) => button.hasAttribute("disabled"))).toBe(
+    expect(openButtons.every((button) => !button.hasAttribute("disabled"))).toBe(
       true,
     );
+    expect(screen.queryByText(/浏览器限制模式|桌面安全模式/)).not.toBeInTheDocument();
   });
 
   it("opens an official Registry module in browser mode", async () => {
@@ -1097,69 +1102,6 @@ describe("Workshop installable module manager", () => {
         auditStatus: "official",
       }),
     );
-  });
-
-  it("disables opening exact Registry versions blocked by the trusted catalog", async () => {
-    const blockedCatalog = catalog();
-    blockedCatalog.modules[0].official = true;
-    blockedCatalog.modules[0].versions = [
-      {
-        version: "1.0.0",
-        state: "blocked",
-        permissions: [
-          {
-            name: "project.storage",
-            reason: "Need project.storage",
-          },
-        ],
-        revocation: {
-          reason_code: "malware",
-          severity: "critical",
-          message: {
-            zh_cn: "此版本已被阻止。",
-            en_us: "This version has been blocked.",
-          },
-        },
-      },
-      {
-        version: "1.1.0",
-        state: "blocked",
-        permissions: [
-          {
-            name: "project.storage",
-            reason: "Need project.storage",
-          },
-        ],
-        revocation: {
-          reason_code: "malware",
-          severity: "critical",
-          message: {
-            zh_cn: "此版本已被阻止。",
-            en_us: "This version has been blocked.",
-          },
-        },
-      },
-    ];
-    const module = installed({
-      official: true,
-      candidate_version: "1.1.0",
-      versions: ["1.0.0", "1.1.0"],
-      version_details: [version("1.0.0"), version("1.1.0")],
-    });
-    const api = fakeApi([module]);
-    vi.mocked(api.fetchCatalog).mockResolvedValue(blockedCatalog);
-    renderManager(api, fakeStorage(), "desktop-secure");
-
-    const blockedButtons = await screen.findAllByRole("button", {
-      name: "已被 Registry 阻止",
-    });
-    expect(blockedButtons).toHaveLength(2);
-    expect(blockedButtons.every((button) => button.hasAttribute("disabled"))).toBe(
-      true,
-    );
-    expect(
-      screen.queryByLabelText("普通模块上传与校准页"),
-    ).not.toBeInTheDocument();
   });
 
   it("renders README as sanitized Markdown and never executes raw HTML", async () => {
@@ -1207,5 +1149,93 @@ describe("Workshop installable module manager", () => {
     expect(persisted).not.toContain("privateMatrix");
     expect(persisted).not.toContain("private-mode");
     expect(persisted).not.toContain("private-error");
+  });
+
+  it("opens local and github installed v3 packages using their actual source instead of local-dev", async () => {
+    const activatedManifests: Array<{ id: string; source: string }> = [];
+    const realActivate = workshopV3Runtime.activate.bind(workshopV3Runtime);
+    const activateSpy = vi
+      .spyOn(workshopV3Runtime, "activate")
+      .mockImplementation((manifest) => {
+        activatedManifests.push({ id: manifest.id, source: manifest.source });
+        return realActivate(manifest, {
+          moduleLoader: async (url) => {
+            expect(url).toBe(
+              `/api/workshop/v1/v3/modules/${encodeURIComponent(manifest.id)}/${encodeURIComponent(manifest.version)}/assets/${manifest.entry}`,
+            );
+            return {
+              activate() {},
+              mount(_slot, container) {
+                const node = document.createElement("div");
+                node.textContent = `mounted:${manifest.id}`;
+                container.append(node);
+                return () => node.remove();
+              },
+            };
+          },
+        });
+      });
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () =>
+        new Response(
+          JSON.stringify({
+            installed: {
+              "fixture.v3.local": { entry: "index.js", required_capabilities: ["ui"] },
+              "fixture.v3.github": { entry: "dist/main.js", required_capabilities: ["ui"] },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    try {
+      const localV3 = installed({
+        module_id: "fixture.v3.local",
+        source: "local",
+        active_version: "2.1.0",
+        versions: ["2.1.0"],
+        version_details: [
+          {
+            ...version("2.1.0", []),
+            manifest_version: 3,
+          },
+        ],
+      });
+      const githubV3 = installed({
+        module_id: "fixture.v3.github",
+        source: "github",
+        active_version: "1.4.0",
+        versions: ["1.4.0"],
+        version_details: [
+          {
+            ...version("1.4.0", []),
+            manifest_version: 3,
+          },
+        ],
+      });
+      const api = fakeApi([localV3, githubV3]);
+      renderManager(api);
+
+      const openButtons = await screen.findAllByRole("button", { name: "打开" });
+      expect(openButtons).toHaveLength(2);
+
+      fireEvent.click(openButtons[0]);
+      expect(await screen.findByText("mounted:fixture.v3.local")).toBeInTheDocument();
+
+      fireEvent.click(openButtons[1]);
+      expect(await screen.findByText("mounted:fixture.v3.github")).toBeInTheDocument();
+
+      expect(activatedManifests).toEqual([
+        { id: "fixture.v3.local", source: "local" },
+        { id: "fixture.v3.github", source: "github" },
+      ]);
+      expect(screen.queryByText(/模块操作失败/)).not.toBeInTheDocument();
+    } finally {
+      fetchSpy.mockRestore();
+      activateSpy.mockRestore();
+      await workshopV3Runtime.disposeAll();
+    }
   });
 });

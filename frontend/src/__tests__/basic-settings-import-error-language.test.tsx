@@ -108,7 +108,7 @@ describe("BasicSettings recipe import visible errors", () => {
     });
   });
 
-  it("hides local recipe import parser errors behind readable user language", async () => {
+  it("shows the original local recipe import parser error", async () => {
     const mockPrepareImport = vi.spyOn(importFlow, "prepareImport");
     mockPrepareImport.mockRejectedValueOnce(
       new Error("Invalid .lumina.json: failed to parse JSON"),
@@ -128,9 +128,7 @@ describe("BasicSettings recipe import visible errors", () => {
     });
     await waitFor(() => {
       const error = useConverterStore.getState().error;
-      expect(error).toBe("导入失败：无法读取这个分享卡文件，请确认文件未损坏且来自 Lumina。");
-      expect(error).not.toContain("Invalid .lumina.json");
-      expect(error).not.toContain("failed to parse JSON");
+      expect(error).toBe("导入失败：Invalid .lumina.json: failed to parse JSON");
     });
   });
 

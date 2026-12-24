@@ -1714,3 +1714,158 @@ class TestRenderPreview:
         img = VectorProcessor.render_preview(analysis, pixels_per_mm=2.0)
         assert img.dtype == np.uint8
         assert img.shape[2] == 4
+
+
+class TestBuildPreviewCacheIdentity:
+    """Verify build_preview_cache preserves array identity and hole clearing."""
+
+    def test_pristine_snapshot_aliases_identity_and_clears_holes(self):
+        from shapely.geometry import Polygon
+
+        outer = Polygon([(1, 1), (9, 1), (9, 9), (1, 9)], holes=[[(3, 3), (7, 3), (7, 7), (3, 7)]])
+        shape = {
+            "geometry": outer,
+            "recipe": [1, 1, 0, 0],
+            "color": (255, 0, 0),
+        }
+        analysis = VectorAnalysis(
+            shape_data=[],
+            clipped_shapes=[],
+            matched_shapes=[shape],
+            silhouette=outer,
+            scale_factor=1.0,
+            bbox=(0, 0, 10, 10),
+            color_conf={},
+            slot_names=["White", "Red"],
+            num_channels=2,
+            num_layers=4,
+            preview_colors={0: [255, 255, 255, 255], 1: [255, 0, 0, 255]},
+        )
+        cache = VectorProcessor.build_preview_cache(analysis, pixels_per_mm=10.0)
+        assert cache["matched_rgb"] is cache["height_identity_rgb"]
+        assert cache["material_matrix"] is cache["original_material_matrix"]
+        assert cache["mask_solid"][20, 20]
+        assert not cache["mask_solid"][50, 50]
+        assert cache["preview_rgba"][50, 50, 3] == 0
+        assert cache["preview_rgba"][20, 20, 3] == 255
+
+
+class TestNativeLayerMeshesIntegration:
+    """Verify lumina_svg_core.build_layer_meshes integration and safe fallback."""
+
+    def test_print_grid_run_length_extrude_uses_native_layer_meshes(self):
+        from core.svg_coordinate_domain import PRINT_GRID_KEY
+
+        grid_mm = 0.001
+        left = box(0, 0, 1000, 1000)
+        right = box(1000, 0, 2000, 1000)
+        matched = [
+            {
+                "geometry": left,
+                "print_geometry": left,
+                PRINT_GRID_KEY: grid_mm,
+                "recipe": [0, 0, 1, 1],
+            },
+            {
+                "geometry": right,
+                "print_geometry": right,
+                PRINT_GRID_KEY: grid_mm,
+                "recipe": [0, 0, 1, 1],
+            },
+        ]
+        result = VectorProcessor._run_length_extrude(
+            matched_shapes=matched,
+            num_layers=4,
+            layer_h=0.08,
+            num_channels=2,
+            slot_names=["White", "Red"],
+            scale_factor=1.0,
+        )
+        assert set(result) == {"White", "Red"}
+        for slot_name in ("White", "Red"):
+            mesh = result[slot_name]["meshes"][0]
+            assert mesh.is_watertight
+            assert mesh.volume == pytest.approx(0.32, rel=1e-5)
+            assert mesh.metadata["vector_layer_geometry"]["grid_mm"] == pytest.approx(grid_mm)
+            assert mesh.metadata["vector_layer_geometry"]["component_count"] == 1
+
+    def test_out_of_range_integer_coords_fall_back_cleanly(self):
+        from core.svg_coordinate_domain import PRINT_GRID_KEY
+        from core.vector_engine import _materialize_native_layer_meshes
+
+        huge = box(0, 0, (1 << 28) + 10, 100)
+        slabs_by_slot = {
+            "White": {
+                "mat_id": 0,
+                "slabs": [{
+                    "geometry": huge,
+                    "z_offset": 0.0,
+                    "height": 0.24,
+                    PRINT_GRID_KEY: 0.001,
+                }],
+            }
+        }
+        assert _materialize_native_layer_meshes(slabs_by_slot) is None
+
+    def test_missing_print_grid_falls_back_to_python_materializer(self):
+        from core.vector_engine import _materialize_native_layer_meshes
+
+        slabs_by_slot = {
+            "White": {
+                "mat_id": 0,
+                "slabs": [{
+                    "geometry": box(0, 0, 10, 10),
+                    "z_offset": 0.0,
+                    "height": 0.24,
+                }],
+            }
+        }
+        assert _materialize_native_layer_meshes(slabs_by_slot) is None
+        result = VectorProcessor._materialize_vector_slabs(
+            slabs_by_slot, scale_factor=1.0,
+        )
+        assert len(result["White"]["meshes"]) == 1
+        assert result["White"]["meshes"][0].is_watertight
+
+    def test_policy_grid_mismatch_falls_back_cleanly(self):
+        from core.svg_coordinate_domain import PRINT_GRID_KEY
+        from core.vector_engine import _materialize_native_layer_meshes
+        from core.vector_layer_geometry import VectorLayerGeometryPolicy
+
+        slabs_by_slot = {
+            "White": {
+                "mat_id": 0,
+                "slabs": [{
+                    "geometry": box(0, 0, 100, 100),
+                    "z_offset": 0.0,
+                    "height": 0.24,
+                    PRINT_GRID_KEY: 0.001,
+                }],
+            }
+        }
+        assert _materialize_native_layer_meshes(
+            slabs_by_slot,
+            geometry_policy=VectorLayerGeometryPolicy(grid_mm=0.002),
+        ) is None
+
+    def test_floating_point_adjacent_z_planes_coalesce_natively(self):
+        from core.svg_coordinate_domain import PRINT_GRID_KEY
+        from core.vector_engine import _materialize_native_layer_meshes
+
+        square = box(0, 0, 1000, 1000)
+        slabs_by_slot = {
+            "White": {
+                "mat_id": 0,
+                "slabs": [
+                    {"geometry": square, "z_offset": 0.0, "height": 0.08 + 0.08 + 0.08, PRINT_GRID_KEY: 0.001},
+                    {"geometry": square, "z_offset": 0.24, "height": 0.08, PRINT_GRID_KEY: 0.001},
+                ],
+            }
+        }
+        result = _materialize_native_layer_meshes(slabs_by_slot)
+        assert result is not None
+        mesh = result["White"]["meshes"][0]
+        assert mesh.is_watertight
+        assert mesh.metadata["vector_layer_geometry"]["component_count"] == 1
+        assert mesh.volume == pytest.approx(0.32, rel=1e-5)
+

@@ -592,7 +592,7 @@ function resolveEffectiveObjectExportFlags(
         ?? plate.converterSettings?.coating?.enable_coating
         ?? features?.coating?.enable_coating,
     ),
-    enableOutline: isActive ? liveState.enable_outline : Boolean(object.outline.enabled),
+    enableOutline: isActive ? liveState.enable_outline : Boolean(object.outline.enabled || object.outline.innerEnabled),
     addLoop: isActive ? liveState.add_loop : Boolean(localGeometry?.add_loop),
   };
 }
@@ -617,7 +617,7 @@ function effectiveFlagsFromSnapshotItem(
     enableCloisonne: Boolean(recipe.cloisonne?.enable_cloisonne),
     enableFridgeMagnet: Boolean(recipe.fridge_magnet?.enable_fridge_magnet),
     enableCoating: Boolean(recipe.coating?.enable_coating),
-    enableOutline: Boolean(recipe.outline?.enable_outline ?? object.outline.enabled),
+    enableOutline: Boolean((recipe.outline?.enable_outline ?? object.outline.enabled) || (recipe.outline?.enable_inner_outline ?? object.outline.innerEnabled)),
     addLoop: Boolean(recipe.geometry?.add_loop),
   };
 }

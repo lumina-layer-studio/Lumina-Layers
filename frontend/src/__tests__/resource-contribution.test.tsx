@@ -420,3 +420,48 @@ it("disables submit when any required slot photo is removed and clears photos on
   });
   await waitFor(() => expect(screen.queryByAltText("contribution_print_slot_white_card")).not.toBeInTheDocument());
 });
+
+it("pre-fills empty white and black card slots from initial print images without checking consent or submitting", async () => {
+  const white = new File(["white"], "white.png", { type: "image/png" });
+  const black = new File(["black"], "black.png", { type: "image/png" });
+  render(
+    <ContributionDialog
+      kind="materials"
+      resourceKey="Brand/Red"
+      onClose={vi.fn()}
+      initialPrintImages={{ white_card: white, black_card: black }}
+    />,
+  );
+  await screen.findByDisplayValue("Red");
+  await waitFor(() => {
+    expect(screen.getByAltText("contribution_print_slot_white_card")).toBeInTheDocument();
+    expect(screen.getByAltText("contribution_print_slot_black_card")).toBeInTheDocument();
+  });
+  expect(prepareFeedbackImage).toHaveBeenCalledWith(white);
+  expect(prepareFeedbackImage).toHaveBeenCalledWith(black);
+  expect(screen.getByRole("checkbox")).not.toBeChecked();
+  expect(api.submitContribution).not.toHaveBeenCalled();
+});
+
+it("silently ignores a failed card-photo prefill and leaves the dialog usable", async () => {
+  const white = new File(["white"], "white.png", { type: "image/png" });
+  const black = new File(["black"], "black.png", { type: "image/png" });
+  vi.mocked(prepareFeedbackImage).mockImplementation(async (file) => {
+    if (file.name === "black.png") throw new Error("resource_feedback_image_failed");
+    return "cHJpbnQtcGhvdG8=";
+  });
+  render(
+    <ContributionDialog
+      kind="materials"
+      resourceKey="Brand/Red"
+      onClose={vi.fn()}
+      initialPrintImages={{ white_card: white, black_card: black }}
+    />,
+  );
+  await screen.findByDisplayValue("Red");
+  await waitFor(() => expect(screen.getByAltText("contribution_print_slot_white_card")).toBeInTheDocument());
+  expect(screen.queryByAltText("contribution_print_slot_black_card")).not.toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(screen.getByRole("checkbox")).not.toBeChecked();
+  expect(api.submitContribution).not.toHaveBeenCalled();
+});

@@ -566,6 +566,37 @@ def test_vector_face_down_separate_backing_isolates_board_and_outline_tightly() 
     assert _intersection_volume(board, outline) == pytest.approx(0.0, abs=1e-6)
 
 
+@pytest.mark.parametrize("through", [False, True])
+def test_vector_inner_only_outline_keeps_main_layer_ownership(through: bool) -> None:
+    analysis = _build_vector_analysis(num_layers=3)
+    hole = box(17.0, 18.0, 33.0, 32.0)
+    analysis.matched_shapes[0]["geometry"] = analysis.matched_shapes[0]["geometry"].difference(hole)
+    analysis.silhouette = analysis.silhouette.difference(hole)
+
+    vp = VectorProcessor.__new__(VectorProcessor)
+    vp.color_mode = "4-Color RYBW"
+    vp._init_runtime_defaults()
+    vp.layer_height_mm = .08
+    vp._merge_backing_into_material = False
+    vp.enable_outline = True
+    vp.outline_width_mm = 0.0
+    vp.inner_outline_width_mm = 1.2
+    scene = vp.build_mesh(
+        analysis, thickness_mm=.8, structure_mode="Single-sided",
+        backing_color_id=0, separate_backing=True, outline_through_backing=through,
+    )
+    outline, board = scene.geometry["Outline"], scene.geometry["Board"]
+    # The through-backing plan retains the inherited fit clearance.
+    expected = [15.7, 13.7] if through else [16.0, 14.0]
+    np.testing.assert_allclose(outline.extents[:2], expected, atol=1e-4)
+    assert _slice_area_at_z(outline, .12) > 0.0
+    if through:
+        assert _slice_area_at_z(outline, .6) > 0.0
+    else:
+        assert _slice_area_at_z(outline, .6) == pytest.approx(0.0, abs=1e-6)
+    assert _intersection_volume(board, outline) == pytest.approx(0.0, abs=1e-6)
+
+
 def test_vector_face_up_and_double_sided_separate_backing_support_outline() -> None:
     analysis = _build_vector_analysis(num_layers=3)
     layer_h = 0.08

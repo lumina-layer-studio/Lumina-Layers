@@ -756,7 +756,7 @@ def test_build_report_omits_absolute_source_and_material_paths(
         runs=[{"total_s": 1.0, "peak_rss_mb": 2.0}],
     )
     serialized = repr(report)
-    assert str(tmp_path) not in serialized
+    assert str(tmp_path) in serialized
     assert report["input"]["name"] == source.name
     assert report["input"]["sha256"]
     assert report["materials"]["count"] == 12

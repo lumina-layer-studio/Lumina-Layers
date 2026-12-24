@@ -93,16 +93,6 @@ const triggerImageError = (image: MockImageHandle | null) => {
   image?.onerror?.();
 };
 
-const expectNoFragments = (
-  value: string | null,
-  fragments: readonly string[],
-) => {
-  expect(value).toBeTruthy();
-  for (const fragment of fragments) {
-    expect(value).not.toContain(fragment);
-  }
-};
-
 describe("useSingleStageStore ColorChecker flow", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -645,7 +635,7 @@ describe("useSingleStageStore ColorChecker flow", () => {
     );
   });
 
-  it("uses the extraction fallback for unknown gradient card details", async () => {
+  it("shows the original extraction detail for unknown gradient card errors", async () => {
     const previousLanguage = useSettingsStore.getState().language;
     useSettingsStore.setState({ language: "en" });
     const technicalDetail =
@@ -679,19 +669,13 @@ describe("useSingleStageStore ColorChecker flow", () => {
       await useSingleStageStore.getState().submitExtract();
 
       const error = useSingleStageStore.getState().extractError;
-      expect(error).toBe(tRuntime("mat_gradient_extract_failed_error"));
-      expectNoFragments(error, [
-        "image_source",
-        "restored",
-        "white_colorchecker_file_id",
-        "black_colorchecker_file_id",
-      ]);
+      expect(error).toBe(technicalDetail);
     } finally {
       useSettingsStore.setState({ language: previousLanguage });
     }
   });
 
-  it("uses rotation fallbacks for unknown gradient card details", async () => {
+  it("shows the original rotation detail for unknown gradient card errors", async () => {
     const previousLanguage = useSettingsStore.getState().language;
     useSettingsStore.setState({ language: "en" });
     const technicalDetail =
@@ -706,8 +690,7 @@ describe("useSingleStageStore ColorChecker flow", () => {
       });
       await useSingleStageStore.getState().rotateWhiteImage("cw");
       let error = useSingleStageStore.getState().extractError;
-      expect(error).toBe(tRuntime("mat_gradient_rotate_white_failed"));
-      expectNoFragments(error, ["image_source", "debug"]);
+      expect(error).toBe(technicalDetail);
 
       mockedRotateExtractorImage.mockRejectedValueOnce(blackError);
       useSingleStageStore.setState({
@@ -716,14 +699,13 @@ describe("useSingleStageStore ColorChecker flow", () => {
       });
       await useSingleStageStore.getState().rotateBlackImage("ccw");
       error = useSingleStageStore.getState().extractError;
-      expect(error).toBe(tRuntime("mat_gradient_rotate_black_failed"));
-      expectNoFragments(error, ["image_source", "debug"]);
+      expect(error).toBe(technicalDetail);
     } finally {
       useSettingsStore.setState({ language: previousLanguage });
     }
   });
 
-  it("uses the save fallback for unknown gradient card details", async () => {
+  it("shows the original save detail for unknown gradient card errors", async () => {
     const previousLanguage = useSettingsStore.getState().language;
     useSettingsStore.setState({ language: "en" });
     const technicalDetail =
@@ -740,14 +722,13 @@ describe("useSingleStageStore ColorChecker flow", () => {
       await useSingleStageStore.getState().submitSave("merge");
 
       const error = useSingleStageStore.getState().saveError;
-      expect(error).toBe(tRuntime("mat_gradient_save_failed_error"));
-      expectNoFragments(error, ["save_mode", "debug", "merge", "override"]);
+      expect(error).toBe(technicalDetail);
     } finally {
       useSettingsStore.setState({ language: previousLanguage });
     }
   });
 
-  it("uses the save fallback for quoted local path details", async () => {
+  it("shows the original quoted local path save detail", async () => {
     const previousLanguage = useSettingsStore.getState().language;
     useSettingsStore.setState({ language: "en" });
     const technicalDetail =
@@ -764,12 +745,7 @@ describe("useSingleStageStore ColorChecker flow", () => {
       await useSingleStageStore.getState().submitSave("merge");
 
       const error = useSingleStageStore.getState().saveError;
-      expect(error).toBe(tRuntime("mat_gradient_save_failed_error"));
-      expectNoFragments(error, [
-        "/Users/min",
-        "private",
-        "gradient-card-source.png",
-      ]);
+      expect(error).toBe(technicalDetail);
     } finally {
       useSettingsStore.setState({ language: previousLanguage });
     }

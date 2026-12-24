@@ -446,6 +446,153 @@ def _seed_backed_puzzle(
     return session_id, layers, color_mode
 
 
+@pytest.mark.parametrize(("modeling_mode", "inner_only", "through_backing"), [
+    ("high-fidelity", True, None),
+    ("high-fidelity", False, None),
+    ("pixel", True, None),
+    ("pixel", False, None),
+    ("pixel", True, False),
+    ("pixel", True, True),
+])
+def test_puzzle_3mf_keeps_global_outline_sides_at_a_cut_through_a_hole(
+    puzzle_harness, tmp_path, monkeypatch, inner_only: bool, modeling_mode: str, through_backing: bool | None,
+) -> None:
+    """Inspect real piece 3MFs and their assembled printable footprints."""
+    from api.routers.converter.export_materials import require_material_selection
+    from api.workers.converter_workers import _batch_extract_slots_from_3mf
+    from config import LUTMetadata, PaletteEntry
+    from utils.lut_manager import LUTManager
+
+    for field in (
+        "config.TEMP_DIR", "core.pipeline.s04_debug_preview.OUTPUT_DIR",
+        "core.pipeline.s09_export_3mf.MODELS_DIR", "core.pipeline.s10_color_recipe.OUTPUT_DIR",
+        "core.pipeline.s11_glb_preview.OUTPUT_DIR",
+    ):
+        monkeypatch.setattr(field, str(tmp_path))
+    monkeypatch.setattr("utils.stats.Stats._file", str(tmp_path / "stats.txt"))
+    monkeypatch.setattr(puzzle_router, "_batch_extract_slots_from_3mf", _batch_extract_slots_from_3mf)
+
+    monkeypatch.setattr(puzzle_router, "require_material_selection", require_material_selection)
+
+    store = puzzle_harness["store"]
+    session_id = _seed_puzzle_generate_session(store, tmp_path)
+    session = store.get(session_id)
+    cache = session["preview_cache"]
+    solid = cache["mask_solid"]
+    solid[20:48, 42:78] = False  # 14.4 x 11.2 mm enclosed hole, intersected by the shared cut.
+    rgba = cache["preview_rgba"]
+    rgba[..., :3] = cache["matched_rgb"][:] = [255, 0, 0]
+    rgba[..., 3] = solid.astype(np.uint8) * 255
+    Image.fromarray(rgba).save(session["image_path"])
+    lut_path = tmp_path / "outline-colors.npz"
+    color_mode = "4-Color (RYBW)"
+    colors = np.array([[255, 255, 255], [255, 0, 0]], dtype=np.uint8)
+    LUTManager.save_npz_with_metadata(
+        str(lut_path), colors, np.array([[0] * 5, [1] * 5], dtype=np.int32),
+        LUTMetadata(color_mode=color_mode, max_color_layers=5, palette=[
+            PaletteEntry(color="White", material="PLA"), PaletteEntry(color="Red", material="PLA"),
+        ]),
+    )
+    store.put(session_id, "lut_path", str(lut_path))
+
+    outline_footprints = []
+
+    def run_and_inspect(worker, image_path, lut_path, params):
+        outcome = worker(image_path, lut_path, params)
+        path = params["export_only_3mf_path"]
+        with ZipFile(path) as piece:
+            settings = ElementTree.fromstring(piece.read("Metadata/model_settings.config"))
+            assert len(settings.findall(".//part/metadata[@key='name'][@value='Outline']")) == 1
+        scene = trimesh.load_scene(path, process=False)
+        outline = [mesh for name, mesh in scene.geometry.items() if "Outline" in name]
+        assert len(outline) == 1
+        if through_backing is not None:
+            # Main's backing policy must also apply when only the inner outline
+            # is enabled. Face-down single-sided art has five optical layers.
+            from core.cloisonne_mesh import _from_mesh
+
+            solid = _from_mesh(outline[0])
+            occupied = {z for z in range(15) if solid.slice((z + 0.5) * 0.08).area() > 1e-6}
+            assert occupied == set(range(15 if through_backing else 5))
+        triangles = outline[0].triangles
+        flat = triangles[np.ptp(triangles[:, :, 2], axis=1) < 1e-6]
+        x0, _, _, y1 = json.loads(Path(params["piece_boundary_geometry_path"]).read_text())["bbox_px"]
+        offset = np.array([x0 * 0.4, 32.0 - y1 * 0.4])
+        footprint = shapely.union_all(shapely.polygons(flat[:, :, :2] + offset))
+        assert not footprint.is_empty
+        outline_footprints.append(footprint)
+        return outcome
+
+    puzzle_harness["pool"].submit = AsyncMock(side_effect=run_and_inspect)
+    body = _generate_puzzle_body(session_id)
+    body["params"].update(rows=1, cols=2, target_height_mm=32.0)
+    body["params"]["params"].update(
+        target_width_mm=48.0, color_mode=color_mode, printer_id="bambu-p1s",
+        modeling_mode=modeling_mode,
+        enable_outline=not inner_only, outline_width=2.0,
+        enable_inner_outline=inner_only, inner_outline_width=2.0,
+        enable_wipe_tower_auto_placement=False,
+    )
+    if through_backing is not None:
+        body["params"]["params"].update(
+            structure_mode="Single-sided",
+            spacer_thick=0.8,
+            separate_backing=True,
+            backing_output="same_project",
+            outline_through_backing=through_backing,
+            enable_base_layer_height_modifier=False,
+        )
+    response = puzzle_harness["client"].post("/api/convert/generate-puzzle", json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()["piece_count"] == 2
+    path, _ = puzzle_harness["registry"].resolve(response.json()["download_url"].rsplit("/", 1)[-1])
+    with ZipFile(path) as assembly:
+        assert assembly.testzip() is None
+
+    assembled = trimesh.load_scene(path, process=False)
+    if through_backing is not None:
+        # Face-down assembly mirrors XY; verify the physical Z bands from the
+        # named assembled parts as well as the pre-assembly pieces.
+        from core.cloisonne_mesh import _from_mesh
+
+        frames = [_from_mesh(mesh) for mesh in assembled.dump()
+                  if str(mesh.metadata.get("name", "")).startswith("Outline")]
+        assert len(frames) == 2
+        for solid in frames:
+            occupied = {z for z in range(15) if solid.slice((z + 0.5) * 0.08).area() > 1e-6}
+            assert occupied == set(range(15 if through_backing else 5))
+        return
+
+    assembled_faces = assembled.to_geometry().triangles
+    horizontal = assembled_faces[np.ptp(assembled_faces[:, :, 2], axis=1) < 1e-6]
+    assembled_coverage = shapely.polygons(horizontal[:, :, :2])
+
+    def assembled_covers(x: float, y: float) -> bool:
+        return bool(shapely.intersects_xy(assembled_coverage, x, y).any())
+
+    assert assembled_covers(18.2, 23.0) is inner_only
+    assert assembled_covers(27.0, 23.0) is inner_only
+    assert not assembled_covers(24.0, 18.4)
+    assert len(outline_footprints) == 2
+    left, right = sorted(outline_footprints, key=lambda geometry: geometry.centroid.x)
+    hole = shapely.box(16.8, 12.8, 31.2, 24.0)
+    # The two independently meshed outlines must not bridge the puzzle cut.
+    # Tile placement rounds to the active device grid, so leave room for a
+    # coarse pixel cell when testing the nominal artwork boundary.
+    assert left.intersection(right).area < 0.01
+    assert left.distance(right) > 0.02
+    tolerance = 0.5 if modeling_mode == "pixel" else 0.05
+    if inner_only:
+        assert left.covers(shapely.Point(18.2, 23.0))
+        assert right.covers(shapely.Point(27.0, 23.0))
+        assert not left.union(right).covers(shapely.Point(24.0, 18.4))
+        assert left.union(right).difference(hole.buffer(tolerance)).area < 0.01
+    else:
+        assert left.union(right).intersection(hole.buffer(-tolerance)).area < 0.01
+        assert left.covers(shapely.Point(-1.0, 16.0))
+        assert right.covers(shapely.Point(49.0, 16.0))
+
+
 @pytest.mark.parametrize("case", [
     "lut", "five_color", "cloisonne", "fixed_material", "dynamic_material", "color_relief", "heightmap_relief",
     "lut_fine_layers", "lut_inherited_fine_layers",
@@ -1807,3 +1954,57 @@ def test_puzzle_outline_matches_worker_grid_across_pixel_and_half_cell_widths(
                 union_cs = union_cs + extra
             piece_unions.append(union_cs)
         assert (piece_unions[0] ^ piece_unions[1]).area() == pytest.approx(0.0, abs=1e-6)
+
+
+@pytest.mark.parametrize("case", ["plain", "changed_settings", "edited_recipe", "ambiguous"])
+def test_lut_puzzle_reuses_only_equivalent_preview_stacks(puzzle_harness, tmp_path, case):
+    from core.pipeline.processing_ops.lut_loader import load_lut
+
+    store = puzzle_harness["store"]
+    sid = _seed_puzzle_generate_session(store, tmp_path)
+    body = _generate_puzzle_body(sid)
+    params = body["params"]["params"]
+    lut = next((Path(__file__).parent / "fixtures/frozen_assets/luts/4c").glob("*RYBW*.npy"))
+    store.put(sid, "lut_path", str(lut))
+    data = load_lut(str(lut), params["color_mode"])
+    rgb = [0, 70, 172] if case == "ambiguous" else data["lut_rgb"][0]
+    rows = np.flatnonzero(np.all(data["lut_rgb"] == rgb, axis=1))
+    assert (len(rows) > 1) == (case == "ambiguous")
+    stack = data["ref_stacks"][rows[0]]
+    cache = store.get(sid)["preview_cache"]
+    cache.update(ConvertGenerateRequest.model_validate(params).model_dump())
+    cache.update(material_source="lut", color_layers=len(stack), layer_height_mm=0.08)
+    cache["matched_rgb"][:] = rgb
+    cache["preview_rgba"][..., :3] = rgb
+    cache["material_matrix"] = np.tile(stack, (*cache["mask_solid"].shape, 1))
+    if case == "edited_recipe":
+        cache["material_matrix"][:] = (stack + 1) % 4
+    if case == "changed_settings":
+        params["quantize_colors"] = cache["quantize_colors"] + 1
+    store.put(sid, "preview_cache", externalize_preview_cache(sid, store, cache, root_dir=tmp_path))
+
+    async def submit(_worker, source, _lut, job):
+        assert bool(job.get("reuse_preview_analysis")) == (case == "plain")
+        if case == "plain":
+            solid = np.load(job["mask_solid_path"])
+            matrix = np.load(job["material_matrix_path"])
+            np.testing.assert_array_equal(solid, np.asarray(Image.open(source))[..., 3] > 0)
+            assert np.all(matrix[solid] == stack)
+            assert np.all(matrix[~solid] == -1)
+            assert job["cached_raster_pixel_scale"] == 0.1
+        else:
+            assert "material_matrix_path" not in job
+        path = Path(job["export_only_3mf_path"])
+        path.write_bytes(b"piece")
+        return dict(threemf_path=str(path), x_mirrored=False, mirror_span_mm=1.0)
+
+    def assemble(*, output_path, **kwargs):
+        Path(output_path).write_bytes(b"combined")
+        return output_path
+
+    pool = puzzle_harness["pool"]
+    pool.submit = AsyncMock(side_effect=submit)
+    with patch.object(puzzle_router, "assemble_puzzle_3mf", assemble):
+        response = puzzle_harness["client"].post("/api/convert/generate-puzzle", json=body)
+    assert response.status_code == 200, response.text
+    assert pool.submit.await_count == 4

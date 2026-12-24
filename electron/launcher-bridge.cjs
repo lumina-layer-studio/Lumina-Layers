@@ -3,7 +3,6 @@ const path = require('node:path');
 const { createHash, randomBytes, randomUUID } = require('node:crypto');
 const { isTrustedMainFrameSender } = require('./generated-file-directory.cjs');
 const {
-  ensureSafeDirectory,
   isRelativeInside,
   safeAtomicWrite,
   safeClaimExclusiveFile,
@@ -156,6 +155,15 @@ function parseImageImportFromArgv(argv) {
   };
 }
 
+function matchOptionalTarget(value, current, required, missingError, mismatchError) {
+  const hasValue = typeof value === 'string' && value.trim() !== '';
+  if (required && !hasValue) return { ok: false, code: 'target_instance_mismatch', error: missingError };
+  if (hasValue && (!current || value.trim() !== current)) {
+    return { ok: false, code: 'target_instance_mismatch', error: mismatchError };
+  }
+  return { ok: true };
+}
+
 function validateTargetInstance({
   targetRuntimeKey,
   targetInstanceId,
@@ -167,61 +175,23 @@ function validateTargetInstance({
   requireInstanceId = false,
   requireSessionNonce = false,
 }) {
-  const hasRuntime = typeof targetRuntimeKey === 'string' && targetRuntimeKey.trim() !== '';
-  if (requireRuntimeKey && !hasRuntime) {
-    return {
-      ok: false,
-      code: 'target_instance_mismatch',
-      error: 'Missing required targetRuntimeKey',
-    };
-  }
-  if (hasRuntime) {
-    if (!currentRuntimeKey || targetRuntimeKey.trim() !== currentRuntimeKey) {
-      return {
-        ok: false,
-        code: 'target_instance_mismatch',
-        error: `Target runtimeKey mismatch (expected ${targetRuntimeKey}, got ${currentRuntimeKey || 'standalone'})`,
-      };
-    }
-  }
-
-  const hasInstance = typeof targetInstanceId === 'string' && targetInstanceId.trim() !== '';
-  if (requireInstanceId && !hasInstance) {
-    return {
-      ok: false,
-      code: 'target_instance_mismatch',
-      error: 'Missing required targetInstanceId for running-instance forward',
-    };
-  }
-  if (hasInstance) {
-    if (!currentInstanceId || targetInstanceId.trim() !== currentInstanceId) {
-      return {
-        ok: false,
-        code: 'target_instance_mismatch',
-        error: `Target instanceId mismatch (expected ${targetInstanceId}, got ${currentInstanceId || 'none'})`,
-      };
-    }
-  }
-
-  const hasSessionNonce = typeof sessionNonce === 'string' && sessionNonce.trim() !== '';
-  if (requireSessionNonce && !hasSessionNonce) {
-    return {
-      ok: false,
-      code: 'target_instance_mismatch',
-      error: 'Missing required sessionNonce for running-instance forward',
-    };
-  }
-  if (hasSessionNonce) {
-    if (!currentSessionNonce || sessionNonce.trim() !== currentSessionNonce) {
-      return {
-        ok: false,
-        code: 'target_instance_mismatch',
-        error: 'Target sessionNonce mismatch',
-      };
-    }
-  }
-
-  return { ok: true };
+  const runtime = matchOptionalTarget(
+    targetRuntimeKey, currentRuntimeKey, requireRuntimeKey,
+    'Missing required targetRuntimeKey',
+    `Target runtimeKey mismatch (expected ${targetRuntimeKey}, got ${currentRuntimeKey || 'standalone'})`,
+  );
+  if (!runtime.ok) return runtime;
+  const instance = matchOptionalTarget(
+    targetInstanceId, currentInstanceId, requireInstanceId,
+    'Missing required targetInstanceId for running-instance forward',
+    `Target instanceId mismatch (expected ${targetInstanceId}, got ${currentInstanceId || 'none'})`,
+  );
+  if (!instance.ok) return instance;
+  return matchOptionalTarget(
+    sessionNonce, currentSessionNonce, requireSessionNonce,
+    'Missing required sessionNonce for running-instance forward',
+    'Target sessionNonce mismatch',
+  );
 }
 
 function detectImageFormatFromBytes(bytes, filename = '') {
@@ -309,14 +279,12 @@ async function readControlledJsonSingleFd(
   dirPath,
   filename,
   maxBytes = MAX_REQUEST_JSON_BYTES,
-  { trustedRoot = null, dirIdentities = null, env = process.env } = {},
+  { trustedRoot = null } = {},
 ) {
   const root = trustedRoot || path.dirname(dirPath);
   return safeReadJsonSingleFd(dirPath, filename, {
     trustedRoot: root,
-    dirIdentities,
     maxBytes,
-    env,
   });
 }
 
@@ -405,13 +373,11 @@ async function readVerifiedImageFile(
   }
 }
 
-function readLibraryIdSync(libraryRoot, { dirIdentities = null, env = process.env } = {}) {
+function readLibraryIdSync(libraryRoot) {
   try {
     const raw = safeReadJsonSingleFdSync(libraryRoot, 'library.json', {
       trustedRoot: libraryRoot,
-      dirIdentities,
       maxBytes: MAX_REQUEST_JSON_BYTES,
-      env,
     });
     if (raw && typeof raw.libraryId === 'string' && UUID_RE.test(raw.libraryId)) {
       return raw.libraryId.toLowerCase();
@@ -447,8 +413,6 @@ function createLauncherBridgeHost({
   const startedAt = new Date().toISOString();
 
   const MAX_TERMINAL_CACHE = 128;
-  const bridgeDirIdentities = new Map();
-  const libraryDirIdentities = new Map();
   const requests = new Map();
   const delivered = new Set();
   const pendingWrites = new Set();
@@ -574,7 +538,7 @@ function createLauncherBridgeHost({
       runtimeKey: currentRuntimeKey,
       instanceId: getInstanceId?.() || null,
       pid: process.pid,
-      libraryId: readLibraryIdSync(libraryRoot, { dirIdentities: libraryDirIdentities, env }),
+      libraryId: readLibraryIdSync(libraryRoot),
       nonce: entry.nonce || null,
       workId: entry.workId || null,
       code: entry.code || null,
@@ -587,8 +551,6 @@ function createLauncherBridgeHost({
       try {
         await safeAtomicWrite(path.join(receiptsDir, `${safeId}.json`), receipt, {
           trustedRoot: managedBridgeRoot,
-          dirIdentities: bridgeDirIdentities,
-          env,
         });
       } finally {
         pendingReceiptCount = Math.max(0, pendingReceiptCount - 1);
@@ -607,9 +569,7 @@ function createLauncherBridgeHost({
         `${safeId}.json`,
         {
           trustedRoot: managedBridgeRoot,
-          dirIdentities: bridgeDirIdentities,
           maxBytes: MAX_REQUEST_JSON_BYTES,
-          env,
         },
       );
       return parsed && typeof parsed === 'object' ? parsed : null;
@@ -627,8 +587,6 @@ function createLauncherBridgeHost({
     }));
     return safeClaimExclusiveFile(dir, filename, bytes, {
       trustedRoot: managedBridgeRoot,
-      dirIdentities: bridgeDirIdentities,
-      env,
     });
   }
 
@@ -653,9 +611,7 @@ function createLauncherBridgeHost({
         `${instanceId}.json`,
         {
           trustedRoot: managedBridgeRoot,
-          dirIdentities: bridgeDirIdentities,
           maxBytes: MAX_REQUEST_JSON_BYTES,
-          env,
         },
       );
       if (!info || !Number.isInteger(info.pid) || info.pid <= 0) {
@@ -676,9 +632,7 @@ function createLauncherBridgeHost({
             `${requestId}.lock`,
             {
               trustedRoot: managedBridgeRoot,
-              dirIdentities: bridgeDirIdentities,
               maxBytes: MAX_REQUEST_JSON_BYTES,
-              env,
             },
           );
           if (claimInfo && Number.isInteger(claimInfo.pid) && claimInfo.pid > 0) {
@@ -708,7 +662,7 @@ function createLauncherBridgeHost({
       startedAt,
       runtimeKey: currentRuntimeKey,
       instanceId,
-      libraryId: readLibraryIdSync(libraryRoot, { dirIdentities: libraryDirIdentities, env }),
+      libraryId: readLibraryIdSync(libraryRoot),
       sessionNonce,
       capabilitiesVersion: 1,
       executablePath: process.execPath,
@@ -716,8 +670,6 @@ function createLauncherBridgeHost({
     try {
       await safeAtomicWrite(target, payload, {
         trustedRoot: managedBridgeRoot,
-        dirIdentities: bridgeDirIdentities,
-        env,
       });
       livenessPath = target;
       livenessPublishFailed = false;
@@ -734,8 +686,6 @@ function createLauncherBridgeHost({
     livenessPath = null;
     await safeRemoveFile(target, {
       trustedRoot: managedBridgeRoot,
-      dirIdentities: bridgeDirIdentities,
-      env,
     }).catch(() => {});
   }
 
@@ -745,8 +695,6 @@ function createLauncherBridgeHost({
     livenessPath = null;
     safeRemoveFileSync(target, {
       trustedRoot: managedBridgeRoot,
-      dirIdentities: bridgeDirIdentities,
-      env,
     });
   }
 
@@ -779,17 +727,13 @@ function createLauncherBridgeHost({
       summary: payload.summary || {},
       createdAt: new Date().toISOString(),
     };
-    // P0-1: Bind libraryRoot -> pending directory identity; refuse symlinks/junctions immediately!
-    // P0-2: Use .ext-<opId>.json.<uuid>.tmp prefix so Python reconciler never misclassifies Electron temps.
     await safeAtomicWrite(
       path.join(pendingDir, `${opId}.json`),
       Buffer.from(JSON.stringify(record)),
       {
         trustedRoot: libraryRoot,
-        dirIdentities: libraryDirIdentities,
         tempPrefix: `ext-${opId}.json`,
         allowOverwrite: false,
-        env,
       },
     );
     return { status: 'pending', opId };
@@ -976,8 +920,6 @@ function createLauncherBridgeHost({
     try {
       rawRequest = await readControlledJsonSingleFd(requestsDir, `${requestId}.json`, MAX_REQUEST_JSON_BYTES, {
         trustedRoot: managedBridgeRoot,
-        dirIdentities: bridgeDirIdentities,
-        env,
       });
     } catch (err) {
       return { requestId, state: 'failed', code: 'invalid_request_file', error: err.message || 'Unreadable request file' };
@@ -1009,7 +951,7 @@ function createLauncherBridgeHost({
       return { requestId, state: 'failed', code: reqTargetCheck.code, error: reqTargetCheck.error };
     }
 
-    const currentLibraryId = readLibraryIdSync(libraryRoot, { dirIdentities: libraryDirIdentities, env });
+    const currentLibraryId = readLibraryIdSync(libraryRoot);
     const hasRequestLibraryId = rawRequest.libraryId !== undefined && rawRequest.libraryId !== null && rawRequest.libraryId !== '';
     if (hasRequestLibraryId) {
       if (!UUID_RE.test(String(rawRequest.libraryId))) {
@@ -1294,7 +1236,7 @@ function createLauncherBridgeHost({
     libraryRoot,
     sessionNonce,
     startedAt,
-    getLibraryId: () => readLibraryIdSync(libraryRoot, { dirIdentities: libraryDirIdentities, env }),
+    getLibraryId: () => readLibraryIdSync(libraryRoot),
     hasPendingWrites: () => pendingWrites.size > 0 || recentWriteFailures.size > 0 || pendingReceiptCount > 0,
     trackPendingWrite: (promise, { onUrgentFlush } = {}) => {
       if (!promise || typeof promise.finally !== 'function') return promise;

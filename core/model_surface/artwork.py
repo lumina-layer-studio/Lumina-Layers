@@ -20,7 +20,6 @@ from core.model_surface.types import (
     ModelSurfaceError,
     SurfaceFootprint,
 )
-from core.vector_engine import parse_svg_geometry
 
 
 _SVG_NAMESPACE = "http://www.w3.org/2000/svg"
@@ -154,6 +153,8 @@ def _render_vector_surface_artwork(
     placement: SurfacePlacement,
     output_dir: Path,
 ) -> Path:
+    from core.vector_engine import parse_svg_geometry
+
     shapes, _scale_factor, bounds = parse_svg_geometry(
         source_path,
         target_width_mm=float(footprint.bounds_width_mm),

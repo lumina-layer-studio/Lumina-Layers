@@ -739,7 +739,7 @@ async def extractor_rotate(
     rotate_start = time.perf_counter()
     rotated = rotate_image(img_arr, rotation_label)
     if rotated is None:
-        raise internal_processing_error("extractor")
+        raise internal_processing_error("extractor", "Image rotation returned no image.")
 
     rotated_bytes = ndarray_to_png_bytes(rotated)
     # Release intermediate arrays early
@@ -1565,7 +1565,7 @@ async def extractor_extract(
                 "extract_ms": round(extract_ms, 1),
             },
         )
-        raise internal_processing_error("extractor")
+        raise internal_processing_error("extractor", str(status_msg).strip() or None)
 
     # Keep all pages for this editor under a session-owned directory.
     # The optional workspace ID preserves the legacy HTTP contract.
@@ -1748,7 +1748,7 @@ def extractor_manual_fix(
         validation_detail = _manual_fix_validation_detail(status_msg)
         if validation_detail:
             raise HTTPException(status_code=422, detail=validation_detail)
-        raise internal_processing_error("extractor")
+        raise internal_processing_error("extractor", str(status_msg).strip() or None)
 
     # Register updated preview
     preview_bytes = _image_to_png_bytes(preview_result)

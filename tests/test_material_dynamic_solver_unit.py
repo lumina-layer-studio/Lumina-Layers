@@ -15,13 +15,12 @@ import numpy as np
 import pytest
 
 import core.material_dynamic_solver as dynamic_solver
+import kernel_python_reference as reference
 from core.material_cache import MaterialSolverCache
 from core.material_candidate_cache import MaterialCandidateRuntime
 from core.material_dynamic_solver import (
     DynamicCandidateCatalog,
-    _delta_e00_numba_scalar,
     _delta_e00_numpy,
-    _delta_e00_scalar,
     _search_exact_numpy,
     build_dynamic_candidate_catalog,
     search_dynamic_catalog_exact,
@@ -82,7 +81,7 @@ def blocked_import(name, *args, **kwargs):
     return real_import(name, *args, **kwargs)
 builtins.__import__ = blocked_import
 import core.material_dynamic_solver as solver
-assert solver._NUMBA_AVAILABLE is False
+assert solver.kernels.ENGINE == "native"
 """
     completed = subprocess.run(
         [sys.executable, "-c", script],
@@ -103,9 +102,7 @@ def test_dynamic_solver_module_and_public_api_exist() -> None:
         "ExactDynamicSearchResult",
         "build_dynamic_candidate_catalog",
         "search_dynamic_catalog_exact",
-        "_delta_e00_scalar",
         "_delta_e00_numpy",
-        "_delta_e00_numba_scalar",
         "DynamicMaterialSolverError",
         "DynamicMaterialCandidateError",
         "DynamicMaterialSolveConfig",
@@ -116,7 +113,6 @@ def test_dynamic_solver_module_and_public_api_exist() -> None:
         "solve_dynamic_material_colors",
         "build_material_layer_benefit_curve",
         "_search_exact_numpy",
-        "_search_exact_numba_kernel",
     ):
         assert hasattr(module, name), name
 
@@ -130,12 +126,17 @@ def test_delta_e00_implementations_match_sharma_reference_pairs(
     first = np.asarray(lab1, dtype=np.float64)
     second = np.asarray(lab2, dtype=np.float64)
 
-    scalar = _delta_e00_scalar(first, second)
+    scalar = reference._delta_e00_scalar(first, second)
     numpy_value = np.asarray(
         _delta_e00_numpy(first.reshape(1, 3), second.reshape(1, 3))
     ).reshape(-1)[0]
-    numba_value = _delta_e00_numba_scalar(first, second)
+    numba_value = reference._delta_e00_numba_scalar(first, second)
 
+    _, values, fixed = dynamic_solver.kernels.search_exact(
+        first[None], second[None], np.array([5], np.int16), np.array([True]), 5, 5,
+    )
+    assert values[0, 0] == pytest.approx(expected, abs=5e-5)
+    assert fixed[0] == values[0, 0]
     assert scalar == pytest.approx(expected, abs=5e-5)
     assert float(numpy_value) == pytest.approx(expected, abs=5e-5)
     assert numba_value == pytest.approx(expected, abs=5e-5)
@@ -304,7 +305,7 @@ def _brute_force_frontiers(
     return indices, values, fixed
 
 
-def test_exact_numpy_and_numba_match_exhaustive_random_frontiers() -> None:
+def test_exact_numpy_and_compiled_match_exhaustive_random_frontiers() -> None:
     targets, catalog = _make_random_search_fixture()
     expected_indices, expected_values, expected_fixed = _brute_force_frontiers(
         targets,
@@ -320,7 +321,7 @@ def test_exact_numpy_and_numba_match_exhaustive_random_frontiers() -> None:
         10,
         prefer_numba=False,
     )
-    numba_result = search_dynamic_catalog_exact(
+    compiled_result = search_dynamic_catalog_exact(
         targets,
         catalog,
         5,
@@ -329,13 +330,13 @@ def test_exact_numpy_and_numba_match_exhaustive_random_frontiers() -> None:
     )
 
     assert numpy_result.engine == "numpy"
-    assert numba_result.engine == "numba"
+    assert compiled_result.engine == dynamic_solver.kernels.ENGINE != "numpy"
     np.testing.assert_array_equal(
         numpy_result.cumulative_best_candidate_indices,
         expected_indices,
     )
     np.testing.assert_array_equal(
-        numba_result.cumulative_best_candidate_indices,
+        compiled_result.cumulative_best_candidate_indices,
         expected_indices,
     )
     np.testing.assert_allclose(
@@ -345,7 +346,7 @@ def test_exact_numpy_and_numba_match_exhaustive_random_frontiers() -> None:
         atol=1e-12,
     )
     np.testing.assert_allclose(
-        numba_result.cumulative_best_delta_e00,
+        compiled_result.cumulative_best_delta_e00,
         expected_values,
         rtol=0.0,
         atol=1e-12,
@@ -357,7 +358,7 @@ def test_exact_numpy_and_numba_match_exhaustive_random_frontiers() -> None:
         atol=1e-12,
     )
     np.testing.assert_allclose(
-        numba_result.fixed_max_delta_e00,
+        compiled_result.fixed_max_delta_e00,
         expected_fixed,
         rtol=0.0,
         atol=1e-12,
@@ -392,7 +393,7 @@ def test_numpy_chunks_keep_global_indices_ties_and_fixed_max_reduction() -> None
     # Candidates 1 and 2 straddle a chunk boundary and are exact ties.
     np.testing.assert_array_equal(indices[0], [1, 1])
     assert values[0, 0] == pytest.approx(
-        _delta_e00_scalar(target_lab[0], candidate_lab[1])
+        reference._delta_e00_scalar(target_lab[0], candidate_lab[1])
     )
     # Candidate 3 is local offset 1 in the second chunk but global index 3.
     assert indices[1, 1] == 3
@@ -401,8 +402,8 @@ def test_numpy_chunks_keep_global_indices_ties_and_fixed_max_reduction() -> None
     np.testing.assert_allclose(
         fixed,
         [
-            _delta_e00_scalar(target_lab[0], candidate_lab[2]),
-            _delta_e00_scalar(target_lab[1], candidate_lab[3]),
+            reference._delta_e00_scalar(target_lab[0], candidate_lab[2]),
+            reference._delta_e00_scalar(target_lab[1], candidate_lab[3]),
         ],
         rtol=0.0,
         atol=1e-12,
@@ -543,7 +544,7 @@ def test_exact_search_preserves_target_order_across_worker_counts(
     expected = _brute_force_frontiers(targets, catalog, 5, 10)
     result = search_dynamic_catalog_exact(targets, catalog, 5, 10)
 
-    assert result.engine == "numba"
+    assert result.engine == dynamic_solver.kernels.ENGINE != "numpy"
     np.testing.assert_array_equal(result.cumulative_best_candidate_indices, expected[0])
     np.testing.assert_allclose(result.cumulative_best_delta_e00, expected[1], rtol=0, atol=1e-12)
     np.testing.assert_allclose(result.fixed_max_delta_e00, expected[2], rtol=0, atol=1e-12)
@@ -581,7 +582,7 @@ def test_exact_search_retains_worker_demand_and_nested_limits(
         else:
             scopes.enter_context(task_parallelism_worker_scope())
         result = search_dynamic_catalog_exact(targets, catalog, 5, 10)
-    assert result.engine == "numba"
+    assert result.engine == dynamic_solver.kernels.ENGINE != "numpy"
     assert len(plans) == 1 and plans[0].workers == expected_workers
     expected = _brute_force_frontiers(targets, catalog, 5, 10)
     np.testing.assert_array_equal(result.cumulative_best_candidate_indices, expected[0])
@@ -601,7 +602,7 @@ counts = rng.integers(5, 11, size=20000, dtype=np.int16)
 catalog = build_dynamic_candidate_catalog(colors, recipes, counts, 10)
 targets = rng.integers(0, 256, size=(32, 3), dtype=np.uint8)
 expected = search_dynamic_catalog_exact(targets, catalog, 5, 10)
-assert expected.engine == 'numba'
+assert expected.engine == 'native'
 barrier = Barrier(2)
 def search():
     barrier.wait(timeout=10)
@@ -609,7 +610,7 @@ def search():
 with ThreadPoolExecutor(max_workers=2) as pool:
     results = [future.result() for future in [pool.submit(search), pool.submit(search)]]
 for result in results:
-    assert result.engine == 'numba'
+    assert result.engine == expected.engine
     np.testing.assert_array_equal(result.cumulative_best_candidate_indices, expected.cumulative_best_candidate_indices)
     np.testing.assert_array_equal(result.cumulative_best_delta_e00, expected.cumulative_best_delta_e00)
     np.testing.assert_array_equal(result.fixed_max_delta_e00, expected.fixed_max_delta_e00)
@@ -626,15 +627,15 @@ print('concurrent searches complete')
     assert "concurrent searches complete" in result.stdout
 
 
-def test_numba_call_failure_falls_back_to_exact_numpy(
+def test_compiled_call_failure_falls_back_to_exact_numpy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     targets, catalog = _make_random_search_fixture()
 
-    def fail_numba(*_args: object) -> object:
-        raise RuntimeError("numba call failed")
+    def fail_compiled(*_args: object) -> object:
+        raise RuntimeError("compiled call failed")
 
-    monkeypatch.setattr(dynamic_solver, "_search_exact_numba_kernel", fail_numba)
+    monkeypatch.setattr(dynamic_solver.kernels, "search_exact", fail_compiled)
 
     fallback = search_dynamic_catalog_exact(
         targets[:2],
@@ -674,7 +675,7 @@ def test_both_engine_failures_raise_typed_core_error(
     def fail_engine(*_args: object, **_kwargs: object) -> object:
         raise RuntimeError("engine failed")
 
-    monkeypatch.setattr(dynamic_solver, "_search_exact_numba_kernel", fail_engine)
+    monkeypatch.setattr(dynamic_solver.kernels, "search_exact", fail_engine)
     monkeypatch.setattr(dynamic_solver, "_search_exact_numpy", fail_engine)
 
     with pytest.raises(dynamic_solver.DynamicMaterialSolverError):
@@ -1173,3 +1174,48 @@ def test_independent_backing_only_pads_recipes_even_in_canonical_order() -> None
     )
     assert set(catalog.print_recipes[:, 0]) == {0, 1, 2}
     assert set(catalog.print_recipes[:, 1:].flat) == {0, 2}
+
+
+@pytest.mark.parametrize("count", [256, 2048])
+def test_native_exact_search_matches_both_references(count: int) -> None:
+    native = pytest.importorskip("lumina_kernels")
+    assert dynamic_solver.kernels is native
+    # Use measured PLA swatches directly. This also runs on Intel Macs, where
+    # the 3MF dependencies of the full material archive loader are unavailable.
+    root = Path(__file__).resolve().parent / "fixtures/frozen_assets/luts/4c"
+    colors = np.load(root / "Aliz&PLA&4色RYBW&20260211.npy").reshape(-1, 3)
+    rng = np.random.default_rng(371)
+    _, catalog = _make_random_search_fixture()
+    targets = rng.integers(0, 256, (count, 3), dtype=np.uint8)
+    targets[::2] = colors[rng.permutation(len(colors))[:count // 2]]
+    result = search_dynamic_catalog_exact(targets, catalog, 5, 10)
+    assert result.engine == "native"
+    args = (
+        np.ascontiguousarray(rgb_to_lab(targets), dtype=np.float64), catalog.score_lab,
+        catalog.minimum_actual_layer_counts, catalog.max_layer_reachable, 5, 10,
+    )
+    for search in (reference.search_exact, _search_exact_numpy):
+        indices, values, fixed = search(*args)
+        np.testing.assert_array_equal(result.cumulative_best_candidate_indices, indices, strict=True)
+        np.testing.assert_allclose(result.cumulative_best_delta_e00, values, rtol=0, atol=1e-12)
+        np.testing.assert_allclose(result.fixed_max_delta_e00, fixed, rtol=0, atol=1e-12)
+
+
+def test_native_exact_ties_and_independent_fixed_max() -> None:
+    native = pytest.importorskip("lumina_kernels")
+    targets = np.array([[42., 3., -5.]])
+    candidates = np.vstack((targets, targets, targets, targets + 10))
+    counts = np.array([8, 6, 5, 10], dtype=np.int16)
+    reachable = np.array([False, False, False, True])
+    args = (targets, candidates, counts, reachable, 6, 8)
+    indices, values, fixed = native.search_exact(*args)
+    np.testing.assert_array_equal(indices, [[1, 1, 0]])
+    assert np.all(values == 0) and fixed[0] > 0
+    for search in (reference.search_exact, _search_exact_numpy):
+        expected = search(*args)
+        np.testing.assert_array_equal(indices, expected[0])
+        np.testing.assert_allclose(fixed, expected[2], rtol=0, atol=1e-12)
+    with pytest.raises(ValueError):
+        native.search_exact(targets, candidates, counts[:-1], reachable, 6, 8)
+    with pytest.raises(ValueError):
+        native.search_exact(*args[:4], 8, 6)

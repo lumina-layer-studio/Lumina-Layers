@@ -71,25 +71,11 @@ def _save_snapshot_npz(path: Path, rgb, stacks, metadata: LUTMetadata) -> None:
         np.savez_compressed(path, rgb=rgb, metadata_json=np.array(json.dumps(metadata.to_dict())))
 
 
-def _scrub_source_paths(value: object) -> object:
-    if isinstance(value, dict):
-        return {
-            key: _scrub_source_paths(item)
-            for key, item in value.items()
-            if not str(key).endswith(("_path", "_paths"))
-            and key not in {"source_references", "path_hint"}
-        }
-    if isinstance(value, list):
-        return [_scrub_source_paths(item) for item in value]
-    return value
-
-
 def pack_lut_source(path: str) -> bytes:
-    """Freeze loader output and every native dependency without machine paths."""
+    """Freeze loader output and every native dependency."""
     rgb, stacks, original_metadata = LUTManager.load_lut_with_metadata(path)
     metadata = copy.deepcopy(original_metadata)
     original_extensions = metadata.extensions
-    metadata.extensions = _scrub_source_paths(original_extensions)
     dependency_files: dict[str, bytes] = {}
 
     def capture(source: str) -> str:
@@ -98,9 +84,9 @@ def pack_lut_source(path: str) -> bytes:
             raise ValueError("Native LUT dependency is missing or unsupported")
         data = file.read_bytes()
         if file.suffix.lower() == ".json":
-            data = json.dumps(_scrub_source_paths(json.loads(data)), ensure_ascii=False).encode("utf-8")
+            data = json.dumps(json.loads(data), ensure_ascii=False).encode("utf-8")
         elif file.suffix.lower() == ".msgpack":
-            data = msgpack.packb(_scrub_source_paths(msgpack.unpackb(data, raw=False)), use_bin_type=True)
+            data = msgpack.packb(msgpack.unpackb(data, raw=False), use_bin_type=True)
         name = f"dependencies/{len(dependency_files)}{file.suffix.lower()}"
         dependency_files[name] = data
         return name
@@ -141,7 +127,6 @@ def unpack_lut_source(data: bytes, directory: Path) -> str:
         rgb, stacks, metadata = LUTManager.load_lut_with_metadata(str(target))
         if any(metadata.extensions.get(field) for field in (*_PATH_FIELDS, "native_db_paths")):
             raise ValueError("Legacy project did not embed its native LUT dependencies")
-        metadata.extensions = _scrub_source_paths(metadata.extensions)
         _save_snapshot_npz(target, rgb, stacks, metadata)
         return str(target)
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -171,9 +156,9 @@ def unpack_lut_source(data: bytes, directory: Path) -> str:
                 _validate_npy_header(io.BytesIO(content), len(content))
             if info.filename.startswith("dependencies/"):
                 if target.suffix == ".json":
-                    content = json.dumps(_scrub_source_paths(json.loads(content)), allow_nan=False).encode()
+                    content = json.dumps(json.loads(content), allow_nan=False).encode()
                 elif target.suffix == ".msgpack":
-                    content = msgpack.packb(_scrub_source_paths(msgpack.unpackb(content, raw=False)), use_bin_type=True)
+                    content = msgpack.packb(msgpack.unpackb(content, raw=False), use_bin_type=True)
             target.write_bytes(content)
 
     target = directory / "lut.npz"
@@ -182,7 +167,7 @@ def unpack_lut_source(data: bytes, directory: Path) -> str:
         raw = source["metadata_json"]
         metadata = LUTMetadata.from_dict(json.loads(str(raw.item())))
     original = metadata.extensions
-    safe_extensions = _scrub_source_paths(original)
+    safe_extensions = copy.deepcopy(original)
 
     def rebind(name: str) -> str:
         if not isinstance(name, str) or name not in {info.filename for info in infos} or not name.startswith("dependencies/"):

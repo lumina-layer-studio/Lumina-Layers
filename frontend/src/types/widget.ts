@@ -13,6 +13,8 @@ export type TabId =
   | "gradient-card-generate"
   | "gradient-card-extract"
   | "material-library"
+  | "material-measurements"
+  | `material-plugin:${string}`
   | "material-cloud-sync"
   | "material-recipe"
   | "material-gamut"

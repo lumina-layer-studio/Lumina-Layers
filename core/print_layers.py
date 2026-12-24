@@ -217,6 +217,12 @@ def resolve_surface_display_layer_height_mm(
             raise ValueError(
                 "Model-surface display layer heights must be positive and finite."
             )
+        if converter_params.get("enable_coating") and len(schedule) > 1:
+            coating_height_mm = resolve_coating_height_mm(
+                converter_params.get("coating_height_mm")
+            )
+            if abs(schedule[-1] - coating_height_mm) <= 1e-9:
+                schedule = schedule[:-1]
         if any(abs(value - schedule[0]) > 1e-9 for value in schedule[1:]):
             raise ValueError(
                 "Model-surface non-uniform display layer heights require "
@@ -320,6 +326,11 @@ class ExportPlan:
     def mirror_single_sided(self) -> bool:
         return self.structure.face == "down" and ("Single" in self.structure.mode or "单面" in self.structure.mode)
 
+    @property
+    def optical_layers(self) -> int:
+        """Return the exported planar optical layers for one viewing face."""
+        return max(1, round(self.color_height_mm / self.layer_height_mm))
+
     def layer_settings(self, *, vector_line_width: str | None = None) -> dict[str, str]:
         height = f"{self.layer_height_mm:g}"
         settings = {"layer_height": height}
@@ -327,8 +338,24 @@ class ExportPlan:
             settings["initial_layer_height"] = f"{self.initial_layer_height_mm:g}"
             if vector_line_width is not None:
                 settings.update(line_width=vector_line_width, initial_layer_line_width=vector_line_width)
-        if self.flat_face_up:
-            settings.update(top_shell_layers="1", top_surface_pattern="monotonicline")
+        elif self.coating_height_mm > 0.0:
+            settings["initial_layer_height"] = f"{self.initial_layer_height_mm:g}"
+        if not self.relief and not self.surface and (
+            self.structure.face in {"down", "double"} or self.flat_face_up
+        ):
+            layers = str(self.optical_layers)
+            settings.update(
+                infill_direction="0",
+                internal_solid_infill_pattern="monotonic",
+                bottom_shell_thickness="0",
+                top_shell_thickness="0",
+            )
+            if self.structure.face == "down":
+                settings["bottom_shell_layers"] = layers
+            elif self.flat_face_up:
+                settings.update(top_shell_layers=layers, top_surface_pattern="monotonicline")
+            else:
+                settings.update(bottom_shell_layers=layers, top_shell_layers=layers, top_surface_pattern="monotonicline")
         return settings
 
     def mesh_metadata(self) -> dict[str, object]:
@@ -356,7 +383,7 @@ def resolve_export_plan(params: Mapping[str, Any]) -> ExportPlan:
     if face in {"down", "up", "double"}:
         structure = PrintStructure(structure.mode, face)
     coating = (resolve_coating_height_mm(params.get("coating_height_mm"))
-               if params.get("enable_coating") and not surface else 0.0)
+               if params.get("enable_coating") else 0.0)
     thickness = float(params.get("spacer_thick") or 0)
     if params.get("enable_fridge_magnet") and params.get("fridge_magnets"):
         thickness = max(thickness, minimum_magnet_backing_mm(params["fridge_magnets"], layer_height_mm=layer))
@@ -369,7 +396,7 @@ def resolve_export_plan(params: Mapping[str, Any]) -> ExportPlan:
     split_backing = params.get("backing_output") == "separate_project" and not surface
     layer_modifier = not (surface or relief or split_backing) and bool(params.get("enable_base_layer_height_modifier", True))
     flat_face_up = structure.face == "up" and not (surface or five_color or cloisonne or relief)
-    initial_layer = layer
+    initial_layer = coating if surface and coating > 0.0 else layer
     planes: set[float] = set()
     # Cavity floor and roof are measured from the bed-side edge of the backing.
     if params.get("enable_fridge_magnet"):

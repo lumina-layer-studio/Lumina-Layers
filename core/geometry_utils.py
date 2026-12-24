@@ -3,12 +3,17 @@ Lumina Studio - Geometry Utilities
 Geometry utilities module - Pure functional geometry calculation tools
 """
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import numpy as np
 from shapely.geometry import Polygon
-import trimesh
-from trimesh.creation import extrude_polygon
 
 from api.structured_logging import get_logger
+
+if TYPE_CHECKING:
+    import trimesh
 
 log = get_logger(__name__)
 
@@ -80,6 +85,8 @@ def create_keychain_loop(
     Returns:
         trimesh.Trimesh: Loop mesh object. (挂孔网格对象)
     """
+    from trimesh.creation import extrude_polygon
+
     log.debug(
         "Creating keychain loop mesh",
         extra={

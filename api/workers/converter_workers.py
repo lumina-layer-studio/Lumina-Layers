@@ -509,6 +509,8 @@ def worker_generate_preview(
     svg_hole_max_width_mm: float = 0.1,
     materials_dir: str | None = None,
     material_backing_material_dir_name: str | None = None,
+    enable_inner_outline: bool | None = None,
+    inner_outline_width: float = 2.0,
 ) -> dict:
     """Execute preview generation in a worker process.
     在工作进程中执行预览生成。
@@ -591,6 +593,8 @@ def worker_generate_preview(
             "enable_cleanup": enable_cleanup,
             "enable_outline": enable_outline,
             "outline_width": outline_width,
+            "enable_inner_outline": enable_inner_outline,
+            "inner_outline_width": inner_outline_width,
             "svg_pixels_per_mm": svg_pixels_per_mm,
             "material_source": material_source,
             "selected_material_count": len(selected_materials or []),
@@ -618,6 +622,8 @@ def worker_generate_preview(
             enable_cleanup=enable_cleanup,
             enable_outline=enable_outline,
             outline_width=outline_width,
+            enable_inner_outline=enable_inner_outline,
+            inner_outline_width=inner_outline_width,
             svg_pixels_per_mm=svg_pixels_per_mm,
             svg_hole_compensation_enabled=svg_hole_compensation_enabled,
             svg_hole_max_area_mm2=svg_hole_max_area_mm2,
@@ -989,6 +995,8 @@ def worker_batch_convert_item(
     face_orientation: Literal["down", "up"] | None = None,
     material_backing_material_dir_name: str | None = None,
     outline_through_backing: bool = False,
+    enable_inner_outline: bool | None = None,
+    inner_outline_width: float = 2.0,
 ) -> dict:
     """Execute a single batch conversion item in a worker process.
     在工作进程中执行单个批量转换项。
@@ -1148,6 +1156,8 @@ def worker_batch_convert_item(
         coating_material=coating_material,
         enable_outline=enable_outline,
         outline_width=outline_width,
+        enable_inner_outline=enable_inner_outline,
+        inner_outline_width=inner_outline_width,
         **(cloisonne_options or {}),
         batch_preview=True,
         embed_lumina_materials_metadata=False,
@@ -1340,6 +1350,9 @@ def worker_generate_model(
             "fridge_magnet_count": len(normalized_params.get("fridge_magnets") or []),
             "enable_relief": normalized_params.get("enable_relief"),
             "enable_outline": normalized_params.get("enable_outline"),
+            "outline_width": normalized_params.get("outline_width"),
+            "enable_inner_outline": normalized_params.get("enable_inner_outline"),
+            "inner_outline_width": normalized_params.get("inner_outline_width"),
             "enable_cloisonne": normalized_params.get("enable_cloisonne"),
         },
     )
@@ -1359,20 +1372,28 @@ def worker_generate_model(
     )
     if (
         _modeling_mode_value == "vector"
-        and bool(normalized_params.get("enable_outline"))
+        and (
+            normalized_params.get("enable_outline")
+            or normalized_params.get("enable_inner_outline")
+        )
     ):
-        _outline_width_raw = normalized_params.get("outline_width")
+        from core.outline_geometry import outline_widths
+
         try:
-            _outline_width_value: float | None = float(_outline_width_raw)
+            outer_width, inner_width = outline_widths(normalized_params)
         except (TypeError, ValueError):
-            _outline_width_value = None
+            # Diagnostics must not fail a request before the converter can
+            # validate its parameters.
+            outer_width = inner_width = 0.0
         log.debug(
             "Vector outline normalized",
             extra={
                 "event": "vector_outline_normalized",
                 "modeling_mode": "vector",
-                "enable_outline": True,
-                "outline_width": _outline_width_value,
+                "enable_outline": bool(outer_width),
+                "outline_width": outer_width or None,
+                "enable_inner_outline": bool(inner_width),
+                "inner_outline_width": inner_width or None,
             },
         )
     export_transform_metadata: dict[str, object] = {}
@@ -1425,6 +1446,8 @@ def worker_generate_model(
         "glb_path": glb_path,
         "status_msg": status_msg,
     }
+    if preview := managed_download.get("library_preview_path"):
+        result["library_preview_path"] = preview
     if threemf_path and "filename" in managed_download:
         stem = os.path.splitext(managed_download["filename"])[0]
         result["download_filename"] = stem + os.path.splitext(threemf_path)[1]
@@ -1505,7 +1528,6 @@ def worker_generate_model_surface_overlay(
     converter_params["structure_mode"] = "Single-sided"
     converter_params["enable_relief"] = False
     converter_params["enable_cloisonne"] = False
-    converter_params["enable_coating"] = False
     if int(converter_params.get("backing_infill_density_percent", 100)) < 100:
         raise ValueError(
             "Sparse backing infill is not supported for model surface generation."
@@ -1536,7 +1558,9 @@ def worker_generate_model_surface_overlay(
         },
     )
     try:
+        preview_output = {}
         overlay = build_surface_overlay_scene(
+            preview_output=preview_output,
             model_path=model_path,
             artwork_image_path=image_path,
             lut_path=lut_path,
@@ -1584,6 +1608,10 @@ def worker_generate_model_surface_overlay(
             enable_wipe_tower_auto_placement=bool(
                 converter_params.get("enable_wipe_tower_auto_placement", True)
             ),
+            coating_height_mm=plan.coating_height_mm,
+            face_orientation="down",
+            base_height_mm=plan.base_height_mm,
+            color_height_mm=plan.color_height_mm,
         )
         export_ready = True
     except (CoreError, MemoryError, ValueError, TypeError, KeyError, OSError, RuntimeError) as exc:
@@ -1609,11 +1637,15 @@ def worker_generate_model_surface_overlay(
             "slot_count": len(overlay.slot_names),
         },
     )
-    return {
+    from core.pipeline.library_preview import save_preview
+
+    result = {
         "threemf_path": out_path,
         "glb_path": None,
         "status_msg": "Surface overlay model generated",
     }
+    save_preview(result, preview_output.get("glb"))
+    return result
 
 
 def _resolve_model_surface_cover_source(
@@ -1697,6 +1729,7 @@ def worker_generate_large_format_svg_native(
         _update_bambu_base_layer_ctx_for_vector,
     )
     from core.print_layers import resolve_coating_height_mm
+    from core.outline_geometry import outline_widths
     from core.vector_structure import resolve_structure_plan
     from core.vector_engine import (
         VectorProcessor, flat_print_layers, relief_frame_bands,
@@ -1960,11 +1993,13 @@ def worker_generate_large_format_svg_native(
     )
 
     vector_processor.face_orientation = worker_ctx["bambu_face_orientation"]
-    vector_processor.enable_outline = bool(params.get("enable_outline", False))
-    vector_processor.outline_width_mm = float(params.get("outline_width", 2.0))
+    outer_width, inner_width = outline_widths(params)
+    vector_processor.enable_outline = bool(outer_width or inner_width)
+    vector_processor.outline_width_mm = outer_width
+    vector_processor.inner_outline_width_mm = inner_width
     vector_processor.enable_coating = bool(params.get("enable_coating", False))
     analysis.structure_plan = resolve_structure_plan(
-        analysis, vector_processor.outline_width_mm if vector_processor.enable_outline else 0.0,
+        analysis, outer_width, inner_width,
     )
     separate_backing = bool(params.get("separate_backing"))
     through = bool(params.get("outline_through_backing"))

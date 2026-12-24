@@ -657,8 +657,8 @@ export const translations: Record<string, TranslationEntry> = {
     en: "Submit a bug ticket? It includes this error and your recent actions to help the developer find the cause.",
   },
   error_ticket_prompt_local: {
-    zh: "可以在 GitHub 提交问题，也可以先下载脱敏诊断包。应用不会自动上传。",
-    en: "Report this on GitHub or download a redacted diagnostics ZIP first. Nothing is uploaded automatically.",
+    zh: "可以在 GitHub 提交问题，也可以先下载完整诊断包。应用不会自动上传。",
+    en: "Report this on GitHub or download the complete diagnostics ZIP first. Nothing is uploaded automatically.",
   },
   error_ticket_prompt_submit: { zh: "提交工单", en: "Submit ticket" },
   error_ticket_prompt_dismiss: { zh: "暂不", en: "Not now" },
@@ -1876,6 +1876,14 @@ export const translations: Record<string, TranslationEntry> = {
     zh: "已过滤小倒角",
     en: "small bevels filtered",
   },
+  model_surface_show_all_selectable_faces: {
+    zh: "显示全部可选面",
+    en: "Show All Selectable Faces",
+  },
+  model_surface_show_all_selectable_faces_hint: {
+    zh: "在平面组选面时，用浅色半透明提示标出全部可选平面。",
+    en: "Show a light translucent hint on every selectable plane while choosing plane groups.",
+  },
   model_surface_selected_panel: {
     zh: "已选贴图平面",
     en: "Texture surface selected",
@@ -1957,11 +1965,11 @@ export const translations: Record<string, TranslationEntry> = {
     en: "Search GitHub Issues for similar reports. When opening an issue, describe the steps to reproduce it, what you expected and what happened.",
   },
   bug_report_issue_privacy: {
-    zh: "反馈上传已关闭。可在本地生成脱敏诊断包，只包含版本、当前页面、近期操作类型和 HTTP 状态码。Issue 公开可见，请检查后再自行附上 ZIP。",
-    en: "Uploads are disabled. The optional local ZIP contains only the version, current tab, recent action types and HTTP status codes. Issues are public. Review the ZIP before attaching it yourself.",
+    zh: "反馈上传已关闭。可在本地生成完整诊断包，包含版本、当前页面、近期操作、设置、错误详情和会话上下文。Issue 公开可见，请检查后再自行附上 ZIP。",
+    en: "Uploads are disabled. The optional local ZIP contains the version, current tab, recent operations, settings, error details and session context. Issues are public. Review the ZIP before attaching it yourself.",
   },
   bug_report_issue_preview: { zh: "预览诊断包内容", en: "Preview diagnostics" },
-  bug_report_issue_download: { zh: "下载脱敏诊断包", en: "Download redacted ZIP" },
+  bug_report_issue_download: { zh: "下载完整诊断包", en: "Download complete ZIP" },
   bug_report_issue_open: { zh: "前往 GitHub Issues", en: "Open GitHub Issues" },
   bug_report_issue_download_failed: {
     zh: "下载失败，请重试或从预览中复制诊断信息。",
@@ -2887,6 +2895,78 @@ export const translations: Record<string, TranslationEntry> = {
     zh: "按住按钮或按住 Shift 键查看原图",
     en: "Hold this button or hold Shift to view the original image",
   },
+  color_2d_view_design: {
+    zh: "原图预览",
+    en: "Original",
+  },
+  color_2d_view_print_preview: {
+    zh: "模拟打印",
+    en: "Simulated Print",
+  },
+  color_2d_view_mode_group: {
+    zh: "2D 预览视图模式",
+    en: "2D preview view mode",
+  },
+  color_2d_nozzle_compare_group: {
+    zh: "模拟打印喷嘴口径",
+    en: "Simulated print nozzle size",
+  },
+  color_2d_physical_readout_arachne: {
+    zh: "{nozzle} mm 喷嘴 · 最细线宽 ~{feature} mm · {width}×{height} mm",
+    en: "{nozzle} mm nozzle · min line ~{feature} mm · {width}×{height} mm",
+  },
+  color_2d_physical_readout_classic: {
+    zh: "{nozzle} mm 喷嘴 · 线宽 ~{feature} mm · {width}×{height} mm",
+    en: "{nozzle} mm nozzle · line width ~{feature} mm · {width}×{height} mm",
+  },
+  color_2d_process_source_default_arachne: {
+    zh: "当前按默认工艺参数模拟",
+    en: "Simulated with default slicer process",
+  },
+  color_2d_process_source_default_classic: {
+    zh: "当前按默认工艺参数模拟（经典墙）",
+    en: "Simulated with default slicer process (Classic)",
+  },
+  color_2d_process_source_template_arachne: {
+    zh: "当前按自定义模板工艺参数模拟（最细特征 {pct}%）",
+    en: "Simulated with custom template process (min feature {pct}%)",
+  },
+  color_2d_process_source_template_classic: {
+    zh: "当前按自定义模板工艺参数模拟（经典墙）",
+    en: "Simulated with custom template process (Classic)",
+  },
+  small_format_recommend_vector_svg: {
+    zh: "当前画幅 {width}×{height} mm（{nozzle} mm 喷嘴）细微色块接近首层极限；当前模式可正常导出，优先推荐矢量模式（或 0.2 mm 喷嘴）使轮廓更干净。",
+    en: "At {width}×{height} mm ({nozzle} mm nozzle), fine details approach first-layer limits; the current mode exports normally, while Vector mode (or a 0.2 mm nozzle) is recommended for cleaner contours.",
+  },
+  small_format_recommend_vector_bitmap: {
+    zh: "当前画幅 {width}×{height} mm（{nozzle} mm 喷嘴）细微色块接近首层极限；当前模式可正常导出，优先推荐先转为矢量（或换 0.2 mm 喷嘴）以减少杂色。",
+    en: "At {width}×{height} mm ({nozzle} mm nozzle), fine details approach first-layer limits; the current mode exports normally, while vectorizing first (or using a 0.2 mm nozzle) is recommended to reduce color noise.",
+  },
+  small_format_already_vector_finer_nozzle: {
+    zh: "当前小画幅已启用矢量平滑轮廓；若含极细瞳孔或发丝，可切换 0.2 mm 喷嘴对比模拟打印效果。",
+    en: "Vector smooth contours are active for this small print; switch to a 0.2 mm nozzle to compare simulated print results.",
+  },
+  small_format_action_switch_vector: {
+    zh: "切到矢量模式",
+    en: "Switch to Vector",
+  },
+  small_format_action_vectorize: {
+    zh: "转为矢量",
+    en: "Vectorize",
+  },
+  small_format_action_try_02_nozzle: {
+    zh: "对比 0.2 mm",
+    en: "Try 0.2 mm",
+  },
+  small_format_action_open_print_preview: {
+    zh: "模拟打印",
+    en: "Simulated Print",
+  },
+  small_format_action_dismiss: {
+    zh: "关闭小尺寸提示",
+    en: "Dismiss small-size tip",
+  },
   preview_debug_action_2d: {
     zh: "操作栏 2D 小预览",
     en: "ActionBar Mini Preview",
@@ -2967,6 +3047,7 @@ export const translations: Record<string, TranslationEntry> = {
     zh: "云端耗材库",
     en: "Cloud Material Library",
   },
+  "tab.materialMeasurements": { zh: "测量记录", en: "Measurements" },
   "tab.materialRecipe": {
     zh: "配方查询",
     en: "Recipe Query",
@@ -4790,8 +4871,8 @@ export const translations: Record<string, TranslationEntry> = {
     en: "Upload a heightmap and generate its height mapping before generating the model.",
   },
   outline_width: {
-    zh: "外轮廓厚度",
-    en: "Outline Width",
+    zh: "外轮廓宽度",
+    en: "Outer Outline Width",
   },
   cloisonne_wire_source: {
     zh: "金丝来源",
@@ -7223,313 +7304,13 @@ export const translations: Record<string, TranslationEntry> = {
     zh: "设置项旁边的问号图标可以查看说明和在线文档；右上角这个菜单里的“反馈问题”可以把问题发给开发者。\n想再看一遍这份引导，随时打开这个菜单选择“新手引导”。祝打印顺利！",
     en: "The question-mark icons next to settings show explanations and link to the online docs, and Report a bug in this menu at the top right sends problems to the developers.\nTo see this tour again, open this menu and choose Beginner tour any time. Happy printing!",
   },
-  tutorial_final_esc_tip: {
-    zh: "小贴士：以后重装、换电脑或清空缓存再次弹出本指引时，连续按 5 次 Esc 即可直接跳过。",
-    en: "Tip: If this guide appears again later (e.g. after reinstalling, switching devices, or clearing cache), press Esc 5 times in a row to skip it.",
-  },
-  material_workbench_materials_header: {
-    zh: "耗材组合",
-    en: "Material combination",
-  },
-  material_workbench_layers_header: {
-    zh: "层数设置",
-    en: "Layers",
-  },
-  material_workbench_use_converter: {
-    zh: "使用转换器当前选择",
-    en: "Use converter selection",
-  },
-  material_workbench_empty_hint: {
-    zh: "请先选择至少一种耗材。",
-    en: "Select at least one material first.",
-  },
-  material_gamut_title: {
-    zh: "色域覆盖",
-    en: "Gamut coverage",
-  },
-  material_gamut_description: {
-    zh: "查看这个耗材组合能打印出 sRGB 中多大比例的颜色，以及每种耗材的贡献。",
-    en: "See how much of the sRGB color range this material combination can print, and what each material adds.",
-  },
-  material_gamut_calculate: {
-    zh: "计算覆盖率",
-    en: "Calculate coverage",
-  },
-  material_gamut_calculating: {
-    zh: "正在计算…",
-    en: "Calculating…",
-  },
-  material_gamut_empty_state: {
-    zh: "选择耗材组合后点击“计算覆盖率”。",
-    en: "Choose a material combination, then select “Calculate coverage”.",
-  },
-  material_gamut_stale_hint: {
-    zh: "设置已更改，下方结果对应的是之前的组合。",
-    en: "Settings changed. The results below are for the previous combination.",
-  },
-  material_gamut_dynamic_first_run_hint: {
-    zh: "动态模式首次计算需要构建候选目录，可能需要 10–30 秒；结果会保存，转换时直接复用。",
-    en: "The first dynamic calculation builds the candidate catalog, which can take 10–30 s. It is saved and reused by conversion.",
-  },
-  material_gamut_failed: {
-    zh: "覆盖率计算失败：{message}",
-    en: "Coverage calculation failed: {message}",
-  },
-  material_gamut_result_label: {
-    zh: "sRGB 覆盖率",
-    en: "sRGB coverage",
-  },
-  material_gamut_result_detail: {
-    zh: "触达 {reached} / {total} 个色彩单元（每格 {cell} ΔE），共 {colors} 种可打印颜色",
-    en: "{reached} of {total} color cells reached ({cell} ΔE per cell) · {colors} printable colors",
-  },
-  material_gamut_exact_badge: {
-    zh: "候选完整",
-    en: "Complete candidates",
-  },
-  material_gamut_estimated_badge: {
-    zh: "候选近似",
-    en: "Approximate candidates",
-  },
-  material_gamut_exact_tooltip: {
-    zh: "已保留全部可能叠层的颜色。匹配误差仍采用近邻估计。",
-    en: "Colors from every possible stack are retained. Match error still uses a nearest-neighbor estimate.",
-  },
-  material_gamut_estimated_tooltip: {
-    zh: "结果基于采样或分桶后保留的候选颜色，可能遗漏可达颜色。",
-    en: "Results use sampled or bucketed candidate colors and may omit reachable colors.",
-  },
-  material_gamut_source_exhaustive_cache: {
-    zh: "来自已保存的穷举缓存",
-    en: "From the saved exhaustive cache",
-  },
-  material_gamut_source_saved_smart_cache: {
-    zh: "来自已保存的智能缓存（{budget}）",
-    en: "From the saved smart cache ({budget})",
-  },
-  material_gamut_source_quick_sample: {
-    zh: "来自快速采样（{budget}，未保存）",
-    en: "From a quick sample ({budget}, not saved)",
-  },
-  material_gamut_source_dynamic_catalog: {
-    zh: "来自转换使用的动态层数目录",
-    en: "From the dynamic-layer catalog conversion uses",
-  },
-  material_gamut_accuracy_header: {
-    zh: "匹配误差估计",
-    en: "Estimated match error",
-  },
-  material_gamut_accuracy_description: {
-    zh: "以邻近可打印颜色估计平均色差（ΔE00），越小越接近；不保证为全局最小色差。",
-    en: "Average ΔE00 estimated from nearby printable colors. Lower is closer; this is not a guaranteed global minimum.",
-  },
-  material_gamut_group_all: {
-    zh: "全部 sRGB",
-    en: "All sRGB",
-  },
-  material_gamut_group_neutral: {
-    zh: "灰、黑、白",
-    en: "Greys, black & white",
-  },
-  material_gamut_group_dark: {
-    zh: "暗色",
-    en: "Dark colors",
-  },
-  material_gamut_group_skin: {
-    zh: "肤色",
-    en: "Skin tones",
-  },
-  material_gamut_group_vivid: {
-    zh: "鲜艳色",
-    en: "Vivid colors",
-  },
-  material_gamut_group_short_neutral: {
-    zh: "灰黑白",
-    en: "Neutrals",
-  },
-  material_gamut_group_short_dark: {
-    zh: "暗色",
-    en: "Dark",
-  },
-  material_gamut_group_short_skin: {
-    zh: "肤色",
-    en: "Skin",
-  },
-  material_gamut_group_short_vivid: {
-    zh: "鲜艳色",
-    en: "Vivid",
-  },
-  material_gamut_delta_e_unit: {
-    zh: "ΔE",
-    en: "ΔE",
-  },
-  material_gamut_no_printable_colors: {
-    zh: "无可打印颜色",
-    en: "Nothing printable",
-  },
-  material_gamut_lightness_range: {
-    zh: "L* {darkest} – {lightest}",
-    en: "L* {darkest} – {lightest}",
-  },
-  material_gamut_lightness_label: {
-    zh: "可打印亮度",
-    en: "Printable lightness",
-  },
-  material_gamut_lightness_black: {
-    zh: "黑",
-    en: "Black",
-  },
-  material_gamut_lightness_white: {
-    zh: "白",
-    en: "White",
-  },
-  material_gamut_layer_caps_header: {
-    zh: "层数越多，颜色越多",
-    en: "More layers, more colors",
-  },
-  material_gamut_layer_caps_description: {
-    zh: "叠层最多使用该层数时的覆盖率。",
-    en: "Coverage when no stack is thicker than this.",
-  },
-  material_gamut_layer_cap_label: {
-    zh: "最多 {count} 层",
-    en: "Up to {count} layers",
-  },
-  material_gamut_contrib_header: {
-    zh: "各耗材的贡献",
-    en: "Contribution of each material",
-  },
-  material_gamut_contrib_description: {
-    zh: "去掉某个耗材后各类颜色变差多少（在 {layers} 层下比较）。数字是色差增加量，底色越深损失越大。",
-    en: "How much worse each color group gets without a material (compared at {layers} layers). Numbers are the rise in ΔE; darker cells mean a bigger loss.",
-  },
-  material_gamut_contrib_loading: {
-    zh: "正在逐个比较耗材…",
-    en: "Comparing materials one by one…",
-  },
-  material_gamut_contrib_failed: {
-    zh: "耗材贡献计算失败，请重试。",
-    en: "Could not compare the materials. Try again.",
-  },
-  material_gamut_contrib_baseline: {
-    zh: "全部耗材",
-    en: "All materials",
-  },
-  material_gamut_contrib_col_material: {
-    zh: "耗材",
-    en: "Material",
-  },
-  material_gamut_contrib_col_darkest: {
-    zh: "最暗 L*",
-    en: "Darkest L*",
-  },
-  material_gamut_contrib_col_coverage: {
-    zh: "覆盖率",
-    en: "Coverage",
-  },
-  material_gamut_contrib_no_change: {
-    zh: "—",
-    en: "—",
-  },
-  material_gamut_charts_header: {
-    zh: "色彩分布",
-    en: "Color distribution",
-  },
-  material_cache_title: {
-    zh: "求解缓存",
-    en: "Solver cache",
-  },
-  material_cache_description: {
-    zh: "提前构建并保存候选颜色，转换时直接复用，避免首次转换时等待构建。",
-    en: "Build and save candidate colors ahead of time so conversions reuse them instead of building them on the first run.",
-  },
-  material_cache_dynamic_title: {
-    zh: "动态层数缓存",
-    en: "Dynamic layer cache",
-  },
-  material_cache_dynamic_description: {
-    zh: "动态层数会为范围内的每个层数构建候选，再用基板耗材补齐并合并成一个目录。预构建会同时保存这两部分，之后转换只需读取。",
-    en: "Dynamic layer mode builds candidates for every layer count in the range, pads them with the backing material, and merges them into one catalog. Preparing saves both, so conversions only need to load them.",
-  },
-  material_cache_dynamic_status_checking: {
-    zh: "检查中…",
-    en: "Checking…",
-  },
-  material_cache_dynamic_status_ready: {
-    zh: "已就绪",
-    en: "Ready",
-  },
-  material_cache_dynamic_status_missing: {
-    zh: "未预构建",
-    en: "Not prepared",
-  },
-  material_cache_dynamic_status_error: {
-    zh: "无法读取",
-    en: "Unavailable",
-  },
-  material_cache_dynamic_layers_label: {
-    zh: "已保存的逐层候选",
-    en: "Saved per-layer candidates",
-  },
-  material_cache_dynamic_layers_value: {
-    zh: "{saved} / {total} 个层数",
-    en: "{saved} of {total} layer counts",
-  },
-  material_cache_dynamic_catalog_label: {
-    zh: "合并目录",
-    en: "Merged catalog",
-  },
-  material_cache_dynamic_catalog_value: {
-    zh: "{size} MB · {time}",
-    en: "{size} MB · {time}",
-  },
-  material_cache_dynamic_catalog_missing: {
-    zh: "未保存",
-    en: "Not saved",
-  },
-  material_cache_dynamic_partial_hint: {
-    zh: "合并目录未保存，但已有 {saved} 个层数的候选可复用，转换时只需重新合并（约数秒）。",
-    en: "The merged catalog isn't saved, but candidates for {saved} layer counts can be reused, so conversion only re-merges them (a few seconds).",
-  },
-  material_cache_dynamic_prepare_button: {
-    zh: "预构建",
-    en: "Prepare",
-  },
-  material_cache_dynamic_preparing: {
-    zh: "正在预构建…",
-    en: "Preparing…",
-  },
-  material_cache_dynamic_prepare_hint: {
-    zh: "通常需要 10–40 秒，取决于耗材数量和层数范围。",
-    en: "Usually takes 10–40 s, depending on the number of materials and the layer range.",
-  },
-  material_cache_dynamic_prepared: {
-    zh: "预构建完成，用时 {seconds} 秒。",
-    en: "Prepared in {seconds} s.",
-  },
-  material_cache_dynamic_already_prepared: {
-    zh: "已经预构建过，无需重建。",
-    en: "Already prepared. Nothing to rebuild.",
-  },
-  material_cache_dynamic_delete_button: {
-    zh: "删除预构建缓存",
-    en: "Delete prepared cache",
-  },
-  material_cache_dynamic_deleted: {
-    zh: "预构建缓存已删除。",
-    en: "Prepared cache deleted.",
-  },
-  material_cache_dynamic_nothing_deleted: {
-    zh: "没有可删除的预构建缓存，手动智能缓存已保留。",
-    en: "No prepared cache to delete. Manual smart caches were kept.",
-  },
-  material_cache_dynamic_confirm_delete: {
-    zh: "删除为这组设置预构建的合并目录和逐层候选？下次转换会按需重新构建（首次会变慢）。",
-    en: "Delete the merged catalog and per-layer candidates prepared for these settings? The next conversion rebuilds what it needs (slower the first time).",
-  },
-  material_cache_dynamic_failed: {
-    zh: "操作失败，请检查耗材与缓存目录后重试。",
-    en: "The operation failed. Check the materials and cache storage, then try again.",
+  "workshop.form.title": {
+    zh: "创作形态",
+    en: "Creative Form",
+  },
+  "workshop.form.missing": {
+    zh: "此项目需要的形态插件不可用。请安装或启用匹配的版本，或创建基础平面副本后再导出。",
+    en: "The form plugin for this project is unavailable. Install or enable the matching version, or create a flat copy before exporting.",
   },
   btn_redo: { zh: "重做", en: "Redo" },
   btn_undo: { zh: "撤销", en: "Undo" },
@@ -7770,6 +7551,8 @@ export const translations: Record<string, TranslationEntry> = {
     zh: "正在生成预测预览…",
     en: "Generating predicted preview…",
   },
+
+  studio_outline_enable: { zh: "启用外轮廓", en: "Enable Outer Outline" },
 
   // Additional studio/plate i18n keys (dotted & nested)
   project_plate_puzzle_unsupported: {

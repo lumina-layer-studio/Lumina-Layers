@@ -71,8 +71,10 @@ from shapely.strtree import STRtree
 from shapely.validation import make_valid
 from shapely import (
     difference as grid_difference,
+    get_coordinates,
     get_precision,
     intersection as grid_intersection,
+    orient_polygons,
     set_precision,
     union_all,
 )
@@ -262,6 +264,229 @@ def _estimate_relief_backing_run_count(
         distinct_level_count = max(1, len(total_layer_levels))
 
     return distinct_level_count * (distinct_level_count + 1) // 2
+
+
+_NATIVE_MAX_GRID_COORD = 1 << 28
+
+
+class _NativeMeshFallback(Exception):
+    """Signal fallback from native C++ layer meshing to the Python path."""
+
+
+def _coalesce_unmerged_slabs(slabs_by_slot: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Union slabs sharing (z_offset, height) per slot before Python fallback."""
+    out: dict[str, dict[str, Any]] = {}
+    for name, data in slabs_by_slot.items():
+        slabs = data.get("slabs")
+        if not isinstance(slabs, (list, tuple)) or len(slabs) <= 1:
+            out[name] = data
+            continue
+        grouped: dict[tuple[float, float], list[dict[str, Any]]] = {}
+        for slab in slabs:
+            grouped.setdefault((float(slab["z_offset"]), float(slab["height"])), []).append(slab)
+        if all(len(group) == 1 for group in grouped.values()):
+            out[name] = data
+            continue
+        merged_slabs = []
+        for (z_offset, height), group in grouped.items():
+            if len(group) == 1:
+                merged_slabs.append(group[0])
+                continue
+            merged_geom = _union_run_group_geometries([s["geometry"] for s in group])
+            if merged_geom is None or merged_geom.is_empty:
+                continue
+            entry = {"geometry": merged_geom, "z_offset": z_offset, "height": height}
+            if PRINT_GRID_KEY in group[0]:
+                entry[PRINT_GRID_KEY] = group[0][PRINT_GRID_KEY]
+            merged_slabs.append(entry)
+        out[name] = {**data, "slabs": merged_slabs}
+    return out
+
+
+def _materialize_native_layer_meshes(
+    slabs_by_slot: dict[str, dict[str, Any]],
+    *,
+    geometry_policy: VectorLayerGeometryPolicy | None = None,
+    timings: dict | None = None,
+) -> dict[str, dict[str, Any]] | None:
+    """Build all print-grid material volumes in one C++ build_layer_meshes call."""
+    try:
+        import lumina_svg_core
+    except ImportError:
+        return None
+    build_layer_meshes = getattr(lumina_svg_core, "build_layer_meshes", None)
+    if not callable(build_layer_meshes):
+        return None
+
+    items = [(name, data) for name, data in slabs_by_slot.items() if data.get("slabs")]
+    if not items:
+        return {}
+
+    expected_grid = float(geometry_policy.grid_mm) if geometry_policy is not None else None
+    grid_mm: float | None = None
+    xy_parts: list[np.ndarray] = []
+    ring_offsets = [0]
+    polygon_offsets = [0]
+    region_offsets = [0]
+    region_by_geom_id: dict[int, int] = {}
+    pending_runs: list[tuple[int, int, float, float]] = []
+    z_values: set[float] = set()
+
+    try:
+        for slot_idx, (_name, data) in enumerate(items):
+            slabs = data["slabs"]
+            if not isinstance(slabs, (list, tuple)):
+                return None
+            for slab in slabs:
+                if PRINT_GRID_KEY not in slab:
+                    return None
+                slab_grid = float(slab[PRINT_GRID_KEY])
+                if not math.isfinite(slab_grid) or slab_grid <= 0.0:
+                    return None
+                if expected_grid is not None and slab_grid != expected_grid:
+                    return None
+                if grid_mm is None:
+                    grid_mm = slab_grid
+                elif slab_grid != grid_mm:
+                    return None
+
+                geom = slab.get("geometry")
+                if geom is None or geom.is_empty:
+                    continue
+                z0 = float(slab["z_offset"])
+                height = float(slab["height"])
+                z1 = z0 + height
+                if not (math.isfinite(z0) and math.isfinite(height) and height > 0.0 and z1 > z0):
+                    continue
+                if np.float32(z0) == np.float32(z1):
+                    return None
+
+                geom_key = id(geom)
+                reg_idx = region_by_geom_id.get(geom_key)
+                if reg_idx is None:
+                    area = VectorProcessor._extract_polygonal_geometry(geom)
+                    if area is None or area.is_empty:
+                        continue
+                    oriented = orient_polygons(area)
+                    parts = (oriented,) if isinstance(oriented, Polygon) else oriented.geoms
+                    poly_start = len(polygon_offsets) - 1
+                    for part in parts:
+                        if not isinstance(part, Polygon) or part.is_empty:
+                            continue
+                        ring_start = len(ring_offsets) - 1
+                        for ring_idx, ring in enumerate((part.exterior, *part.interiors)):
+                            coords = get_coordinates(ring)
+                            if (
+                                coords.size == 0
+                                or not np.all(np.isfinite(coords))
+                                or not np.array_equal(coords, np.rint(coords))
+                                or np.any(np.abs(coords) > _NATIVE_MAX_GRID_COORD)
+                            ):
+                                raise _NativeMeshFallback()
+                            pts = np.rint(coords).astype(np.int64)
+                            if len(pts) > 1 and pts[0, 0] == pts[-1, 0] and pts[0, 1] == pts[-1, 1]:
+                                pts = pts[:-1]
+                            if len(pts) < 3:
+                                if ring_idx == 0:
+                                    break
+                                continue
+                            xy_parts.append(pts)
+                            ring_offsets.append(ring_offsets[-1] + len(pts))
+                        if len(ring_offsets) - 1 > ring_start:
+                            polygon_offsets.append(len(ring_offsets) - 1)
+                    if len(polygon_offsets) - 1 == poly_start:
+                        continue
+                    reg_idx = len(region_offsets) - 1
+                    region_offsets.append(len(polygon_offsets) - 1)
+                    region_by_geom_id[geom_key] = reg_idx
+
+                z_values.add(z0)
+                z_values.add(z1)
+                pending_runs.append((reg_idx, slot_idx, z0, z1))
+    except _NativeMeshFallback:
+        return None
+
+    if not pending_runs or grid_mm is None:
+        return {}
+
+    z_planes_list: list[float] = []
+    z_index: dict[float, int] = {}
+    for z in sorted(z_values):
+        if z_planes_list and z - z_planes_list[-1] <= 1e-9:
+            z_index[z] = len(z_planes_list) - 1
+        else:
+            z_index[z] = len(z_planes_list)
+            z_planes_list.append(z)
+    z_planes = np.asarray(z_planes_list, dtype=np.float64)
+    runs = np.asarray(
+        [
+            (reg, slot, z_index[z0], z_index[z1])
+            for reg, slot, z0, z1 in pending_runs
+            if z_index[z1] > z_index[z0]
+        ],
+        dtype=np.int64,
+    )
+    if runs.size == 0:
+        return {}
+    xy = np.vstack(xy_parts).astype(np.int64, copy=False)
+
+    try:
+        result = build_layer_meshes(
+            xy,
+            np.asarray(ring_offsets, dtype=np.int64),
+            np.asarray(polygon_offsets, dtype=np.int64),
+            np.asarray(region_offsets, dtype=np.int64),
+            runs,
+            z_planes,
+            float(grid_mm),
+            workers=0,
+            allow_overlap=False,
+        )
+    except Exception as exc:
+        _log.debug("Native build_layer_meshes fallback: %s", exc)
+        return None
+
+    z_planes_f32 = np.asarray(z_planes, dtype=np.float32)
+    z_f32_to_f64 = {float(zf): float(zd) for zf, zd in zip(z_planes_f32, z_planes, strict=True)}
+    slot_by_idx = {int(s.slot_index): s for s in result.slots}
+    out: dict[str, dict[str, Any]] = {}
+    for slot_idx, (name, data) in enumerate(items):
+        slot_mesh = slot_by_idx.get(slot_idx)
+        if slot_mesh is None or slot_mesh.face_count == 0:
+            continue
+        vertices = np.array(slot_mesh.vertices, dtype=np.float64, copy=True)
+        if vertices.size:
+            raw_z = slot_mesh.vertices[:, 2]
+            z_idx = np.searchsorted(z_planes_f32, raw_z)
+            z_idx = np.clip(z_idx, 0, len(z_planes_f32) - 1)
+            matched = z_planes_f32[z_idx] == raw_z
+            if np.all(matched):
+                vertices[:, 2] = z_planes[z_idx]
+            else:
+                vertices[:, 2] = [z_f32_to_f64.get(float(v), float(v)) for v in raw_z]
+        mesh = trimesh.Trimesh(
+            vertices=vertices,
+            faces=np.array(slot_mesh.faces, dtype=np.uint32, copy=True),
+            process=False,
+        )
+        mesh.metadata["vector_layer_geometry"] = {
+            "grid_mm": float(grid_mm),
+            "component_count": int(slot_mesh.component_count),
+            "mesh_vertex_count": int(slot_mesh.vertex_count),
+            "mesh_face_count": int(slot_mesh.face_count),
+        }
+        entry = {k: v for k, v in data.items() if k != "slabs"}
+        entry["meshes"] = [mesh]
+        out[name] = entry
+
+    if timings is not None:
+        timings.update({
+            "native_layer_meshes_workers": int(result.worker_count),
+            "native_layer_meshes_fast_groups": int(result.fast_merge_groups),
+            "native_layer_meshes_clipper_groups": int(result.clipper_merge_groups),
+            "native_layer_meshes_coalesced_slabs": int(result.coalesced_slab_count),
+        })
+    return out
 
 
 def _union_run_group_geometries(
@@ -935,6 +1160,25 @@ VECTOR_HANDLED_ERRORS = (
     ShapelyError,
 )
 VECTOR_FATAL_ERRORS = (MemoryError,)
+
+
+def _stroke_buffer_styles(element: object) -> tuple[str, str]:
+    """Read SVG cap and join values with the same defaults for every stroke path."""
+    try:
+        linecap = str(getattr(element, "stroke_linecap", None) or "round").strip().lower()
+    except VECTOR_FATAL_ERRORS:
+        raise
+    except (AttributeError, TypeError, ValueError):
+        linecap = "round"
+    try:
+        linejoin = str(getattr(element, "stroke_linejoin", None) or "round").strip().lower()
+    except VECTOR_FATAL_ERRORS:
+        raise
+    except (AttributeError, TypeError, ValueError):
+        linejoin = "round"
+    cap_style = "flat" if linecap == "butt" else ("square" if linecap == "square" else "round")
+    join_style = "mitre" if linejoin == "miter" else linejoin
+    return cap_style, join_style
 
 _OCCLUSION_PARALLEL_MIN_SHAPES = 64
 _OCCLUSION_QUERY_CHUNKS_PER_WORKER = 8
@@ -2354,9 +2598,80 @@ def _vector_parse_clip_cache_provenance(cache_key):
     return canonical_key
 
 
-def _copy_vector_parse_clip_cache_entry(cache_entry):
+def _svg_domain_cache_key(
+    domain: Any,
+) -> tuple[float, float, float] | None:
+    if isinstance(domain, SvgCoordinateDomain):
+        return (
+            float(domain.grid_size),
+            float(domain.mm_per_unit),
+            float(domain.source_units_per_unit),
+        )
+    return None
+
+
+def _copy_hole_compensation_cache(
+    comp_cache: Any, domain: Any
+) -> dict[Any, dict[str, Any]]:
+    if not isinstance(comp_cache, dict) or not comp_cache:
+        return {}
+    copied = {}
+    for key, value in comp_cache.items():
+        if not isinstance(value, dict):
+            continue
+        patches = [dict(p) for p in (value.get("patches") or ())]
+        regions_override = (
+            [dict(r) for r in value["regions_override"]]
+            if value.get("regions_override") is not None
+            else None
+        )
+        silhouette = value.get("silhouette")
+        if isinstance(domain, SvgCoordinateDomain):
+            if patches:
+                patches = domain.restore_records(patches)
+            if regions_override is not None:
+                regions_override = domain.restore_records(regions_override)
+            if silhouette is not None:
+                silhouette = domain.restore_precision(silhouette)
+        copied[key] = {
+            "patches": patches,
+            "regions_override": regions_override,
+            "silhouette": silhouette,
+            "filled_holes": int(value.get("filled_holes", 0)),
+            "added_area_mm2": float(value.get("added_area_mm2", 0.0)),
+            "unprintable_fragments": list(value.get("unprintable_fragments") or ()),
+        }
+    return copied
+
+
+def _copy_structure_body_cache(
+    body_cache: Any, domain: Any
+) -> dict[Any, Any]:
+    if not isinstance(body_cache, dict) or not body_cache:
+        return {}
+    copied = {}
+    for key, value in body_cache.items():
+        if not isinstance(key, tuple) or not key:
+            continue
+        tag = key[0]
+        if tag == "body" and isinstance(domain, SvgCoordinateDomain):
+            copied[key] = domain.restore_precision(value)
+        elif tag == "outline" and isinstance(value, tuple) and len(value) == 3:
+            if isinstance(domain, SvgCoordinateDomain):
+                copied[key] = tuple(domain.restore_precision(g) for g in value)
+            else:
+                copied[key] = value
+        else:
+            copied[key] = value
+    return copied
+
+
+def _copy_vector_parse_clip_cache_entry(
+    cache_entry: dict[str, Any],
+) -> dict[str, Any]:
     """Return a mutation-isolated shallow copy of a parse/clip cache entry."""
 
+    domain = cache_entry.get("svg_coordinate_domain")
     copied = {
         "shape_data": [
             dict(item)
@@ -2374,13 +2689,22 @@ def _copy_vector_parse_clip_cache_entry(cache_entry):
         "geometry_stage_timings": dict(
             cache_entry.get("geometry_stage_timings") or {}
         ),
-        "svg_coordinate_domain": cache_entry.get("svg_coordinate_domain"),
+        "svg_coordinate_domain": domain,
     }
-    domain = copied["svg_coordinate_domain"]
     if isinstance(domain, SvgCoordinateDomain):
         copied["shape_data"] = domain.restore_records(copied["shape_data"], "poly")
         copied["clipped_shapes"] = domain.restore_records(copied["clipped_shapes"])
         copied["silhouette"] = domain.restore_precision(copied["silhouette"])
+    comp_cache = _copy_hole_compensation_cache(
+        cache_entry.get("hole_compensation_cache"), domain
+    )
+    if comp_cache:
+        copied["hole_compensation_cache"] = comp_cache
+    body_cache = _copy_structure_body_cache(
+        cache_entry.get("structure_body_cache"), domain
+    )
+    if body_cache:
+        copied["structure_body_cache"] = body_cache
     return copied
 
 
@@ -2502,6 +2826,8 @@ class VectorAnalysis:
     coordinate_domain: LayeredCoordinateDomain | None = None
     svg_coordinate_domain: SvgCoordinateDomain | None = None
     flat_tile_layers: int | None = None
+    structure_cache: dict | None = None
+    structure_cache_source: tuple | None = None
 
     def __setstate__(self, state: dict) -> None:
         """Restore explicit topology precision after a cache/spawn round trip.
@@ -4208,6 +4534,7 @@ class VectorProcessor:
         self.coating_material = None
         self.enable_outline = False
         self.outline_width_mm = 0.0
+        self.inner_outline_width_mm: float | None = None
         self.expand_stroke_to_fill = False
         self.svg_hole_compensation_enabled = False
         self.svg_hole_max_area_mm2 = 0.5
@@ -5283,31 +5610,95 @@ class VectorProcessor:
 
         # Keep pure parse caches independent of compensation settings. Apply the
         # optional edit once, before both material mapping and 2D preview output.
+        live_cache_entry = (
+            _VECTOR_PARSE_CLIP_CACHE.get(cache_key) if cache_key is not None else None
+        )
+        silhouette_variant: Any = "raw"
         if bool(getattr(self, "svg_hole_compensation_enabled", False)):
             from core.svg_hole_compensation import (
                 compensate_svg_regions, compensate_svg_regions_in_domain,
             )
 
-            try:
-                compensate = (compensate_svg_regions_in_domain
-                              if svg_coordinate_domain is not None else compensate_svg_regions)
-                coordinate_options = ({"domain": svg_coordinate_domain}
-                                      if svg_coordinate_domain is not None
-                                      else {"scale_factor": scale_factor})
-                compensated = compensate(
-                    clipped_shapes,
-                    silhouette=silhouette,
-                    **coordinate_options,
-                    max_hole_area_mm2=self.svg_hole_max_area_mm2,
-                    max_hole_width_mm=self.svg_hole_max_width_mm,
+            comp_key = (
+                _svg_domain_cache_key(svg_coordinate_domain),
+                float(scale_factor),
+                float(self.svg_hole_max_area_mm2),
+                float(self.svg_hole_max_width_mm),
+            )
+            comp_cache = (
+                live_cache_entry.setdefault("hole_compensation_cache", {})
+                if live_cache_entry is not None
+                else None
+            )
+            cached_comp = (
+                comp_cache.get(comp_key)
+                if isinstance(comp_cache, dict)
+                else None
+            )
+            if isinstance(cached_comp, dict):
+                if cached_comp.get("regions_override") is not None:
+                    clipped_shapes = [dict(r) for r in cached_comp["regions_override"]]
+                elif cached_comp.get("patches"):
+                    clipped_shapes = [
+                        *clipped_shapes,
+                        *(dict(p) for p in cached_comp["patches"]),
+                    ]
+                filled_holes = int(cached_comp.get("filled_holes", 0))
+                if filled_holes > 0 and cached_comp.get("silhouette") is not None:
+                    silhouette = cached_comp["silhouette"]
+                    silhouette_variant = ("compensated", comp_key)
+                stage_timings["svg_hole_compensation_s"] = 0.0
+                stage_timings["svg_holes_filled"] = filled_holes
+                stage_timings["svg_hole_added_area_mm2"] = float(
+                    cached_comp.get("added_area_mm2", 0.0)
                 )
-            except ImportError as exc:
-                raise CoreDependencyError(str(exc)) from exc
-            clipped_shapes = compensated.regions
-            silhouette = compensated.silhouette
-            stage_timings["svg_hole_compensation_s"] = compensated.elapsed_seconds
-            stage_timings["svg_holes_filled"] = compensated.filled_holes
-            stage_timings["svg_hole_added_area_mm2"] = compensated.added_area_mm2
+            else:
+                try:
+                    compensate = (compensate_svg_regions_in_domain
+                                  if svg_coordinate_domain is not None else compensate_svg_regions)
+                    coordinate_options = ({"domain": svg_coordinate_domain}
+                                          if svg_coordinate_domain is not None
+                                          else {"scale_factor": scale_factor})
+                    compensated = compensate(
+                        clipped_shapes,
+                        silhouette=silhouette,
+                        **coordinate_options,
+                        max_hole_area_mm2=self.svg_hole_max_area_mm2,
+                        max_hole_width_mm=self.svg_hole_max_width_mm,
+                    )
+                except ImportError as exc:
+                    raise CoreDependencyError(str(exc)) from exc
+                clipped_shapes = compensated.regions
+                silhouette = compensated.silhouette
+                if compensated.filled_holes > 0:
+                    silhouette_variant = ("compensated", comp_key)
+                stage_timings["svg_hole_compensation_s"] = compensated.elapsed_seconds
+                stage_timings["svg_holes_filled"] = compensated.filled_holes
+                stage_timings["svg_hole_added_area_mm2"] = compensated.added_area_mm2
+                if isinstance(comp_cache, dict):
+                    if len(comp_cache) >= 4:
+                        comp_cache.pop(next(iter(comp_cache)))
+                    has_fragments = bool(compensated.unprintable_fragments)
+                    comp_cache[comp_key] = {
+                        "patches": (
+                            []
+                            if has_fragments
+                            else [dict(p) for p in compensated.patches]
+                        ),
+                        "regions_override": (
+                            [dict(r) for r in compensated.regions]
+                            if has_fragments
+                            else None
+                        ),
+                        "silhouette": (
+                            compensated.silhouette
+                            if compensated.filled_holes > 0
+                            else None
+                        ),
+                        "filled_holes": int(compensated.filled_holes),
+                        "added_area_mm2": float(compensated.added_area_mm2),
+                        "unprintable_fragments": list(compensated.unprintable_fragments),
+                    }
 
         # === Stage 3: Resolve color system config ===
         # --- Diagnostic: geometry fingerprint for 5-vs-7 layer comparison ---
@@ -5629,6 +6020,16 @@ class VectorProcessor:
                 "material_solver_info",
                 None,
             ),
+            structure_cache=(
+                live_cache_entry.setdefault("structure_body_cache", {})
+                if live_cache_entry is not None
+                else None
+            ),
+            structure_cache_source=(
+                (silhouette, silhouette_variant)
+                if live_cache_entry is not None
+                else None
+            ),
         )
 
     def build_mesh(
@@ -5847,6 +6248,7 @@ class VectorProcessor:
         through = not separate_backing or outline_through_backing
         structure = resolve_structure_plan(
             analysis, float(outline_width_mm) if enable_outline else 0.0,
+            getattr(self, "inner_outline_width_mm", None) if enable_outline else 0.0,
         )
 
         t0 = time.perf_counter()
@@ -6606,23 +7008,20 @@ class VectorProcessor:
             ppm = w_px / w_mm
 
         coord_scale = sf * ppm
-        # Keep transparent SVG background visually white in raw matched-RGB
-        # consumers. ``mask_solid`` / ``material_matrix`` still mark those
-        # pixels as air, so this does not turn the exterior canvas into print
-        # geometry. It only prevents unpainted SVG negative space from being
-        # displayed as default black when a caller previews ``matched_rgb``
-        # without compositing alpha.
-        matched_rgb = np.full((h_px, w_px, 3), 255, dtype=np.uint8)
-        height_identity_rgb = np.full((h_px, w_px, 3), 255, dtype=np.uint8)
-        quantized_image = np.full((h_px, w_px, 3), 255, dtype=np.uint8)
-        mask_solid = np.zeros((h_px, w_px), dtype=bool)
         material_matrix_dtype = _material_matrix_dtype_for_vector_analysis(analysis)
-        material_matrix = np.full(
-            (h_px, w_px, analysis.num_layers),
-            -1,
-            dtype=material_matrix_dtype,
+
+        # Keep transparent SVG background visually white in raw matched-RGB
+        # consumers while deferring full-grid channel materialisation to one
+        # indexed gather from ``shape_id_map`` (index 0 = background).
+        shape_id_map = np.zeros((h_px, w_px), dtype=np.int32)
+        num_shapes = len(analysis.matched_shapes)
+        matched_lut = np.full((num_shapes + 1, 3), 255, dtype=np.uint8)
+        height_lut = np.full((num_shapes + 1, 3), 255, dtype=np.uint8)
+        source_lut = np.full((num_shapes + 1, 3), 255, dtype=np.uint8)
+        recipe_lut = np.full(
+            (num_shapes + 1, analysis.num_layers), -1, dtype=material_matrix_dtype
         )
-        original_material_matrix = np.full_like(material_matrix, -1)
+        orig_recipe_lut = np.full_like(recipe_lut, -1)
 
         ss = max(1, int(supersample_preview))
         ss_h = h_px * ss
@@ -6793,7 +7192,7 @@ class VectorProcessor:
             if _local_mask_any(region_mask):
                 _apply_local_mask_or(backing_mask, region_mask)
 
-        for shape in analysis.matched_shapes:
+        for shape_idx, shape in enumerate(analysis.matched_shapes, 1):
             geom = shape.get("geometry")
             if geom is None or geom.is_empty:
                 continue
@@ -6814,22 +7213,30 @@ class VectorProcessor:
                 dtype=np.uint8,
             )
 
+            matched_lut[shape_idx] = matched_color
+            source_lut[shape_idx] = source_color
+            height_lut[shape_idx] = height_identity_color
+
             recipe = shape.get("recipe") or []
-            recipe_full = np.full(
-                (analysis.num_layers,),
-                -1,
-                dtype=material_matrix_dtype,
-            )
             for idx, value in enumerate(recipe[: analysis.num_layers]):
-                recipe_full[idx] = int(value)
+                recipe_lut[shape_idx, idx] = int(value)
             original_recipe = shape.get("original_recipe") or recipe
-            original_recipe_full = np.full(
-                (analysis.num_layers,),
-                -1,
-                dtype=material_matrix_dtype,
-            )
             for idx, value in enumerate(original_recipe[: analysis.num_layers]):
-                original_recipe_full[idx] = int(value)
+                orig_recipe_lut[shape_idx, idx] = int(value)
+
+            rgba_color = (
+                np.array(
+                    [matched_color[0], matched_color[1], matched_color[2], 255],
+                    dtype=np.uint8,
+                )
+                if preview_rgba_ss is not None
+                else None
+            )
+            rgba_tuple = (
+                (int(matched_color[0]), int(matched_color[1]), int(matched_color[2]), 255)
+                if preview_rgba_ss is not None
+                else None
+            )
 
             for poly in _iter_polygons(geom):
                 if poly.is_empty:
@@ -6838,20 +7245,7 @@ class VectorProcessor:
                 if not _local_mask_any(region_mask):
                     continue
 
-                _assign_local_mask(matched_rgb, region_mask, matched_color)
-                _assign_local_mask(
-                    height_identity_rgb,
-                    region_mask,
-                    height_identity_color,
-                )
-                _assign_local_mask(quantized_image, region_mask, source_color)
-                _assign_local_mask(mask_solid, region_mask, True)
-                _assign_local_mask(material_matrix, region_mask, recipe_full)
-                _assign_local_mask(
-                    original_material_matrix,
-                    region_mask,
-                    original_recipe_full,
-                )
+                _assign_local_mask(shape_id_map, region_mask, shape_idx)
 
                 if preview_rgba_ss is not None:
                     # preview_rgba is display-only and already supersampled +
@@ -6859,10 +7253,31 @@ class VectorProcessor:
                     # avoid nesting another supersample pass.
                     # preview_rgba 仅用于显示且已超采样 + INTER_AREA 降采样，
                     # 这里用普通填充，避免再嵌套一层超采样。
-                    ss_mask = _polygon_mask_plain(poly, ss_h, ss_w, ss_coord_scale)
-                    if _local_mask_any(ss_mask):
-                        _assign_local_mask(preview_rgba_ss[:, :, :3], ss_mask, matched_color)
-                        _assign_local_mask(preview_rgba_ss[:, :, 3], ss_mask, 255)
+                    if not poly.interiors:
+                        ext_pts = _coords_to_pts(np.array(poly.exterior.coords), ss_coord_scale)
+                        if ext_pts is not None:
+                            cv2.fillPoly(preview_rgba_ss, [ext_pts], rgba_tuple)
+                    else:
+                        ss_mask = _polygon_mask_plain(poly, ss_h, ss_w, ss_coord_scale)
+                        if _local_mask_any(ss_mask):
+                            _assign_local_mask(preview_rgba_ss, ss_mask, rgba_color)
+
+        mask_solid = shape_id_map > 0
+        matched_rgb = matched_lut[shape_id_map]
+        if np.array_equal(height_lut, matched_lut):
+            height_identity_rgb = matched_rgb
+        else:
+            height_identity_rgb = height_lut[shape_id_map]
+            if np.array_equal(matched_rgb, height_identity_rgb):
+                matched_rgb = height_identity_rgb
+        quantized_image = source_lut[shape_id_map]
+        original_material_matrix = orig_recipe_lut[shape_id_map]
+        if np.array_equal(recipe_lut, orig_recipe_lut):
+            material_matrix = original_material_matrix
+        else:
+            material_matrix = recipe_lut[shape_id_map]
+            if np.array_equal(material_matrix, original_material_matrix):
+                material_matrix = original_material_matrix
 
         if preview_rgba_ss is not None:
             preview_rgba = cv2.resize(
@@ -7502,17 +7917,17 @@ class VectorProcessor:
 
     @staticmethod
     def _run_length_extrude(
-        matched_shapes,
-        num_layers,
-        layer_h,
-        num_channels,
-        slot_names,
-        scale_factor,
-        face_up=False,
-        optical_z_base=0.0,
-        defer_materialization=False,
+        matched_shapes: Iterable[dict[str, Any]],
+        num_layers: int,
+        layer_h: float,
+        num_channels: int,
+        slot_names: Sequence[str],
+        scale_factor: float,
+        face_up: bool = False,
+        optical_z_base: float = 0.0,
+        defer_materialization: bool = False,
         geometry_policy: VectorLayerGeometryPolicy | None = None,
-    ):
+    ) -> dict[str, dict[str, Any]]:
         """Collect each material's runs and build one stepped solid.
 
         Shapes sharing the same material and Z run are unioned in 2D.  All of
@@ -7636,8 +8051,7 @@ class VectorProcessor:
             source_geoms = tuple(
                 geom for geom in geoms if geom is not None and not geom.is_empty
             )
-            run_geometry = _union_run_group_geometries(source_geoms)
-            if run_geometry is None or run_geometry.is_empty:
+            if not source_geoms:
                 continue
 
             if face_up:
@@ -7651,15 +8065,27 @@ class VectorProcessor:
 
             slabs = slabs_by_slot[slot_name]["slabs"]
             assert isinstance(slabs, list)
-            slabs.append(
-                {
-                    "geometry": run_geometry,
-                    "z_offset": float(z_bot),
-                    "height": float(height),
-                    **({PRINT_GRID_KEY: float(print_grid_mm)}
-                       if print_grid_mm is not None else {}),
-                }
-            )
+            if print_grid_mm is not None:
+                for geom in source_geoms:
+                    slabs.append(
+                        {
+                            "geometry": geom,
+                            "z_offset": float(z_bot),
+                            "height": float(height),
+                            PRINT_GRID_KEY: float(print_grid_mm),
+                        }
+                    )
+            else:
+                run_geometry = _union_run_group_geometries(source_geoms)
+                if run_geometry is None or run_geometry.is_empty:
+                    continue
+                slabs.append(
+                    {
+                        "geometry": run_geometry,
+                        "z_offset": float(z_bot),
+                        "height": float(height),
+                    }
+                )
             for layer_idx in range(int(run_start), int(run_end) + 1):
                 layer_hist = stage_d_hist.setdefault(int(layer_idx), {})
                 layer_hist[int(ch)] = layer_hist.get(int(ch), 0) + 1
@@ -7695,15 +8121,23 @@ class VectorProcessor:
 
     @staticmethod
     def _materialize_vector_slabs(
-        slabs_by_slot,
+        slabs_by_slot: dict[str, dict[str, Any]],
         *,
-        scale_factor,
+        scale_factor: float,
         geometry_policy: VectorLayerGeometryPolicy | None = None,
         timings: dict | None = None,
-    ):
+    ) -> dict[str, dict[str, Any]]:
         """Build independent material volumes with bounded parallelism."""
+        native_result = _materialize_native_layer_meshes(
+            slabs_by_slot,
+            geometry_policy=geometry_policy,
+            timings=timings,
+        )
+        if native_result is not None:
+            return native_result
         return materialize_material_meshes(
-            slabs_by_slot, scale_factor=scale_factor,
+            _coalesce_unmerged_slabs(slabs_by_slot),
+            scale_factor=scale_factor,
             geometry_policy=geometry_policy,
             serial_builder=build_vector_layered_volume, timings=timings,
         )
@@ -9332,20 +9766,7 @@ class VectorProcessor:
                             continue
 
                     if stroke_rgb is not None and stroke_width > 0.0:
-                        try:
-                            linecap = str(getattr(element, "stroke_linecap", None) or "round").strip().lower()
-                        except VECTOR_FATAL_ERRORS:
-                            raise
-                        except Exception:
-                            linecap = "round"
-                        try:
-                            linejoin = str(getattr(element, "stroke_linejoin", None) or "round").strip().lower()
-                        except VECTOR_FATAL_ERRORS:
-                            raise
-                        except Exception:
-                            linejoin = "round"
-                        cap_style = "flat" if linecap == "butt" else ("square" if linecap == "square" else "round")
-                        join_style = "mitre" if linejoin == "miter" else linejoin
+                        cap_style, join_style = _stroke_buffer_styles(element)
                         stroke_geom = _sample_path_to_stroke_geometry(
                             element,
                             stroke_width,
@@ -9420,16 +9841,7 @@ class VectorProcessor:
                             element = Path(element)
                         except (AttributeError, TypeError, ValueError, NotImplementedError):
                             continue
-                    try:
-                        linecap = str(getattr(element, "stroke_linecap", None) or "round").strip().lower()
-                    except (AttributeError, TypeError, ValueError):
-                        linecap = "round"
-                    try:
-                        linejoin = str(getattr(element, "stroke_linejoin", None) or "round").strip().lower()
-                    except (AttributeError, TypeError, ValueError):
-                        linejoin = "round"
-                    cap_style = "flat" if linecap == "butt" else ("square" if linecap == "square" else "round")
-                    join_style = "mitre" if linejoin == "miter" else linejoin
+                    cap_style, join_style = _stroke_buffer_styles(element)
                     stroke_geom = _sample_path_to_stroke_geometry(
                         element,
                         stroke_width,

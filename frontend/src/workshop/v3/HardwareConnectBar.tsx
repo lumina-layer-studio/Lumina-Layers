@@ -1,8 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useI18n } from "../../i18n/context";
 import Button from "../../components/ui/Button";
 import { workshopSerialCoordinator } from "../serial/serialBridge";
 import type { HelloProbeOutcome, SerialErrorCode, SerialTransportKind } from "../serial/types";
-import { evaluateWorkshopVersionPolicy } from "./policy";
+import { verifyInstalledModule, type LiveHandoffVerificationResult, type V3CatalogResponseDto } from "./installedModules";
+
+export type { LiveHandoffVerificationResult, V3CatalogResponseDto } from "./installedModules";
 
 export interface HardwareMatchCandidateDto {
   module_id: string;
@@ -19,61 +22,6 @@ export interface HardwareMatchCandidateDto {
   device_hint_match: boolean;
   action: "connect" | "enable_and_connect" | "update_and_connect" | "install_and_connect" | "offline_install_later";
   last_verified_at: string | null;
-}
-
-interface CatalogV3Version {
-  version: string;
-  sha256: string;
-  manifestSha256: string;
-  nativeApi: { min: string; maxExclusive: string };
-  luminaVersion: { min: string; maxExclusive?: string | null };
-  requiredCapabilities?: string[];
-  platforms?: string[];
-  hardwareMatch?: { device_models?: string[] } | null;
-  reviewScope?: string[];
-  state: "active" | "deprecated" | "blocked";
-  revocation?: { reasonCode?: string; severity?: string } | null;
-}
-
-interface CatalogV3Module {
-  moduleId: string;
-  publisher: string;
-  name: { "zh-CN": string; "en-US": string };
-  summary: { "zh-CN": string; "en-US": string };
-  versions: CatalogV3Version[];
-}
-
-interface InstalledV3SnapshotDto {
-  module_id: string;
-  version: string;
-  source: string;
-  enabled: boolean;
-  intact: boolean;
-  package_sha256: string;
-  manifest_sha256: string;
-  entry?: string | null;
-}
-
-interface EffectiveRevocationDto {
-  moduleId: string;
-  version: string;
-  reasonCode: string;
-  severity: string;
-  revokedAtSequence?: number;
-}
-
-export interface V3CatalogResponseDto {
-  verified: boolean;
-  last_verified_at: string | null;
-  host_native_api: string;
-  host_lumina_version: string;
-  index: {
-    schemaVersion: number;
-    sequence: number;
-    modules: CatalogV3Module[];
-  } | null;
-  effective_revocations?: Record<string, EffectiveRevocationDto>;
-  installed: Record<string, InstalledV3SnapshotDto>;
 }
 
 const SUPPORTED_CAPS = new Set(["serial", "materials", "optical", "ui", "storage", "workflow/1"]);
@@ -132,16 +80,8 @@ export function compareSemver(a: string, b: string): number {
   return 0;
 }
 
-export interface LiveHandoffVerificationResult {
-  ok: boolean;
-  reason?: string;
-  entry?: string;
-  nativeApi?: { min: string; maxExclusive: string };
-}
-
 /**
- * Live server-side re-verification right before handing off a serial lease to a plugin.
- * Verifies exact enabled version, package/manifest SHA-256 digests, integrity, and effective revocations.
+ * Check installed & enabled state right before handing off a serial lease to a plugin.
  */
 export async function verifyV3ModuleBeforeHandoff(
   moduleId: string,
@@ -154,91 +94,17 @@ export async function verifyV3ModuleBeforeHandoff(
     return { ok: false, reason: `catalog_unavailable_${resp.status}` };
   }
   const catalog = (await resp.json()) as V3CatalogResponseDto;
-  const inst = catalog.installed?.[moduleId];
-  if (!inst) {
-    return { ok: false, reason: "module_not_installed" };
-  }
-  if (!inst.enabled) {
-    return { ok: false, reason: "module_not_enabled" };
-  }
-  if (!inst.intact) {
-    return { ok: false, reason: "module_integrity_failed" };
-  }
-  if (inst.version !== expectedVersion) {
-    return { ok: false, reason: "module_version_mismatch" };
-  }
-  if (activeInstanceVersion && activeInstanceVersion !== inst.version) {
-    return { ok: false, reason: "active_instance_version_stale" };
-  }
-  const revKey = `${moduleId}@${inst.version}`;
-  const ledgerRev = catalog.effective_revocations?.[revKey];
-  if (ledgerRev) {
-    const policy = evaluateWorkshopVersionPolicy({
-      state: "blocked",
-      revocationReasonCode: ledgerRev.reasonCode,
-      revocationSeverity: ledgerRev.severity,
-      operation: "run_existing",
-      installedIntact: inst.intact,
-    });
-    if (!policy.allowed) {
-      return { ok: false, reason: `module_revoked_${ledgerRev.reasonCode}` };
-    }
-  }
-  let verifiedEntry: string | undefined =
-    typeof inst.entry === "string" && inst.entry.trim().length > 0
-      ? inst.entry
-      : undefined;
-  let verifiedNativeApi: { min: string; maxExclusive: string } | undefined;
-  if (inst.source === "registry") {
-    if (!catalog.verified || !catalog.index) {
-      return { ok: false, reason: "catalog_unverified" };
-    }
-    const mod = catalog.index.modules.find((m) => m.moduleId === moduleId);
-    const regVer = mod?.versions.find((v) => v.version === inst.version);
-    if (!regVer) {
-      return { ok: false, reason: "version_not_in_verified_catalog" };
-    }
-    if (
-      regVer.sha256 !== inst.package_sha256
-      || regVer.manifestSha256 !== inst.manifest_sha256
-    ) {
-      return { ok: false, reason: "module_digest_mismatch" };
-    }
-    const policy = evaluateWorkshopVersionPolicy({
-      state: regVer.state,
-      revocationReasonCode: regVer.revocation?.reasonCode ?? null,
-      revocationSeverity: regVer.revocation?.severity ?? null,
-      operation: "run_existing",
-      installedIntact: inst.intact,
-    });
-    if (!policy.allowed) {
-      return { ok: false, reason: "module_blocked_by_policy" };
-    }
-    if (typeof (regVer as { entry?: unknown }).entry === "string") {
-      verifiedEntry = (regVer as { entry?: string }).entry;
-    }
-    if (regVer.nativeApi && typeof regVer.nativeApi.min === "string") {
-      verifiedNativeApi = {
-        min: regVer.nativeApi.min,
-        maxExclusive: regVer.nativeApi.maxExclusive || "2.0.0",
-      };
-    }
-  }
-  return { ok: true, entry: verifiedEntry, nativeApi: verifiedNativeApi };
+  return verifyInstalledModule(catalog, moduleId, expectedVersion, activeInstanceVersion);
 }
 
-function versionInRange(hostVersion: string, range: { min: string; maxExclusive?: string | null }): boolean {
+function versionInRange(hostVersion: string, range?: { min: string; maxExclusive?: string | null } | null): boolean {
+  if (!range) return true;
   if (compareSemver(hostVersion, range.min) < 0) return false;
   if (range.maxExclusive && compareSemver(hostVersion, range.maxExclusive) >= 0) return false;
   return true;
 }
 
-function hasHardwareReviewScope(scope?: string[]): boolean {
-  if (!Array.isArray(scope)) return false;
-  return scope.includes("native-frontend") && scope.includes("hardware-match");
-}
-
-function detectClientPlatform(): "darwin" | "win32" | "linux" | "web" {
+export function detectClientPlatform(): "darwin" | "win32" | "linux" | "web" {
   if (typeof window === "undefined") return "web";
   const hasElectron = Boolean((window as unknown as { electronAPI?: unknown }).electronAPI);
   if (!hasElectron) return "web";
@@ -259,11 +125,10 @@ export function matchHardwareCandidatesLocally(
   platform: "darwin" | "win32" | "linux" | "web",
   online: boolean,
 ): HardwareMatchCandidateDto[] {
-  if (!catalog.verified || !catalog.index) return [];
+  if (!catalog.index) return [];
   const hostNativeApi = catalog.host_native_api || "1.0.0";
   const hostLuminaVersion = catalog.host_lumina_version || "2.0.1";
   const installed = catalog.installed ?? {};
-  const effectiveRevocations = catalog.effective_revocations ?? {};
   const candidates: HardwareMatchCandidateDto[] = [];
 
   for (const mod of catalog.index.modules ?? []) {
@@ -271,49 +136,34 @@ export function matchHardwareCandidatesLocally(
     const instIsRegistry = Boolean(inst && inst.source === "registry");
     let matchedInstalled = false;
 
-    if (instIsRegistry && inst && inst.intact) {
+    if (instIsRegistry && inst) {
       const regVer = mod.versions.find((v) => v.version === inst.version);
       if (
         regVer
-        && regVer.sha256 === inst.package_sha256
-        && regVer.manifestSha256 === inst.manifest_sha256
         && regVer.hardwareMatch?.device_models?.includes(deviceModel)
-        && (regVer.platforms ?? []).includes(platform)
+        && (regVer.platforms ?? ["darwin", "win32", "linux", "web"]).includes(platform)
         && versionInRange(hostNativeApi, regVer.nativeApi)
         && versionInRange(hostLuminaVersion, regVer.luminaVersion)
-        && hasHardwareReviewScope(regVer.reviewScope)
+        && (regVer.requiredCapabilities ?? []).includes("serial")
         && (regVer.requiredCapabilities ?? []).every((c) => SUPPORTED_CAPS.has(c))
       ) {
-        const ledgerRev = effectiveRevocations[`${mod.moduleId}@${inst.version}`];
-        const effState = ledgerRev ? "blocked" : regVer.state;
-        const effReason = ledgerRev?.reasonCode ?? regVer.revocation?.reasonCode ?? null;
-        const effSeverity = ledgerRev?.severity ?? regVer.revocation?.severity ?? null;
-        const policy = evaluateWorkshopVersionPolicy({
-          state: effState,
-          revocationReasonCode: effReason,
-          revocationSeverity: effSeverity,
-          operation: "auto_recommend",
-          installedIntact: inst.intact,
+        matchedInstalled = true;
+        candidates.push({
+          module_id: mod.moduleId,
+          publisher: mod.publisher,
+          name: mod.name,
+          summary: mod.summary,
+          version: inst.version,
+          installed: true,
+          installed_version: inst.version,
+          enabled: inst.enabled,
+          update_required: false,
+          same_context_code_warning: true,
+          required_capabilities: regVer.requiredCapabilities ?? [],
+          device_hint_match: pluginIdHint === mod.moduleId,
+          action: inst.enabled ? "connect" : "enable_and_connect",
+          last_verified_at: catalog.last_verified_at,
         });
-        if (policy.allowed) {
-          matchedInstalled = true;
-          candidates.push({
-            module_id: mod.moduleId,
-            publisher: mod.publisher,
-            name: mod.name,
-            summary: mod.summary,
-            version: inst.version,
-            installed: true,
-            installed_version: inst.version,
-            enabled: inst.enabled,
-            update_required: false,
-            same_context_code_warning: true,
-            required_capabilities: regVer.requiredCapabilities ?? [],
-            device_hint_match: pluginIdHint === mod.moduleId,
-            action: inst.enabled ? "connect" : "enable_and_connect",
-            last_verified_at: catalog.last_verified_at,
-          });
-        }
       }
     }
 
@@ -321,21 +171,12 @@ export function matchHardwareCandidatesLocally(
 
     const eligible = mod.versions.filter((ver) => {
       if (!ver.hardwareMatch?.device_models?.includes(deviceModel)) return false;
-      if (!(ver.platforms ?? []).includes(platform)) return false;
+      if (!(ver.platforms ?? ["darwin", "win32", "linux", "web"]).includes(platform)) return false;
       if (!versionInRange(hostNativeApi, ver.nativeApi)) return false;
       if (!versionInRange(hostLuminaVersion, ver.luminaVersion)) return false;
-      if (!hasHardwareReviewScope(ver.reviewScope)) return false;
+      if (!(ver.requiredCapabilities ?? []).includes("serial")) return false;
       if (!(ver.requiredCapabilities ?? []).every((c) => SUPPORTED_CAPS.has(c))) return false;
-      const ledgerRev = effectiveRevocations[`${mod.moduleId}@${ver.version}`];
-      if (ledgerRev) return false;
-      const policy = evaluateWorkshopVersionPolicy({
-        state: ver.state,
-        revocationReasonCode: ver.revocation?.reasonCode ?? null,
-        revocationSeverity: ver.revocation?.severity ?? null,
-        operation: "auto_recommend",
-        installedIntact: true,
-      });
-      return policy.allowed;
+      return ver.state === undefined || ver.state === "active";
     });
 
     if (eligible.length === 0) continue;
@@ -345,10 +186,8 @@ export function matchHardwareCandidatesLocally(
     let updateRequired = false;
     if (instIsRegistry && inst) {
       const cmp = compareSemver(best.version, inst.version);
-      // Never recommend a downgrade (even when installed copy is damaged/intact=false).
-      if (cmp < 0) continue;
-      if (cmp === 0 && inst.intact) continue;
-      updateRequired = cmp > 0;
+      if (cmp <= 0) continue;
+      updateRequired = true;
     }
 
     const action: HardwareMatchCandidateDto["action"] = !online
@@ -406,7 +245,12 @@ export interface DirectConnectResult {
   error?: string;
 }
 
+export type SerialPluginChoice = Pick<HardwareMatchCandidateDto, "module_id" | "version"> & {
+  action?: HardwareMatchCandidateDto["action"];
+};
+
 interface HardwareConnectBarProps {
+  onSelectDirect?: (plugin: SerialPluginChoice) => Promise<CandidateSelectionResult>;
   language: "zh" | "en";
   onDirectConnect?: () => Promise<DirectConnectResult | void> | DirectConnectResult | void;
   onSelectCandidate?: (
@@ -418,9 +262,13 @@ interface HardwareConnectBarProps {
 export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
   language,
   onDirectConnect,
+  onSelectDirect,
   onSelectCandidate,
 }) => {
   const isZh = language === "zh";
+  const { t } = useI18n();
+  const [installed, setInstalled] = useState<(SerialPluginChoice & { label: string })[]>([]);
+  const [selecting, setSelecting] = useState(false);
   const [transport, setTransport] = useState<SerialTransportKind>("unavailable");
   const [transportError, setTransportError] = useState<SerialErrorCode | null>(null);
   const [probing, setProbing] = useState(false);
@@ -466,6 +314,53 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
     };
   }, []);
 
+  const chooseDirect = async (plugin?: SerialPluginChoice) => {
+    const selectEpoch = ++sessionEpochRef.current;
+    setSelecting(true);
+    setStatusMessage(null);
+    setInstalled([]);
+    try {
+      if (plugin) {
+        const res = await onSelectDirect?.(plugin);
+        if (!mountedRef.current || sessionEpochRef.current !== selectEpoch) return;
+        if (res?.message) setStatusMessage(res.message);
+        return;
+      }
+      const response = await fetch("/api/workshop/v1/v3/catalog");
+      if (!mountedRef.current || sessionEpochRef.current !== selectEpoch) return;
+      if (!response.ok) throw new Error(String(response.status));
+      const catalog = await response.json() as V3CatalogResponseDto;
+      if (!mountedRef.current || sessionEpochRef.current !== selectEpoch) return;
+      const choices = Object.values(catalog.installed).flatMap((inst) => {
+        if (inst.source !== "registry") return [];
+        const verified = verifyInstalledModule(catalog, inst.module_id, inst.version);
+        if (!verified.ok || !verified.requiredCapabilities?.includes("serial")) return [];
+        const mod = catalog.index?.modules.find((item) => item.moduleId === inst.module_id);
+        const name = mod?.name?.[isZh ? "zh-CN" : "en-US"] || inst.module_id;
+        return [{ module_id: inst.module_id, version: inst.version, label: `${name} v${inst.version}` }];
+      });
+      setInstalled(choices);
+      if (!choices.length) setStatusMessage(t("workshop.serial.empty"));
+    } catch (err) {
+      if (!mountedRef.current || sessionEpochRef.current !== selectEpoch) return;
+      setStatusMessage(
+        plugin && err instanceof Error && err.message
+          ? err.message
+          : t("workshop.serial.unavailable"),
+      );
+    } finally {
+      if (mountedRef.current && sessionEpochRef.current === selectEpoch) {
+        setSelecting(false);
+      }
+    }
+  };
+
+  function handleSelectInstalled(plugin: SerialPluginChoice) {
+    return () => {
+      void chooseDirect(plugin);
+    };
+  }
+
   const handleReleaseCurrent = useCallback(async () => {
     if (!probeResult || releasingRef.current) return;
     const releaseEpoch = ++sessionEpochRef.current;
@@ -476,20 +371,17 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
     setReleasing(true);
     handoffInFlightRef.current = false;
     setHandoffInProgress(false);
-    try {
-      await probeResult.release();
-    } finally {
-      if (mountedRef.current && sessionEpochRef.current === releaseEpoch) {
-        releasingRef.current = false;
-        setReleasing(false);
-      }
-    }
+    const released = await probeResult.release().then(() => true, () => false);
     if (!mountedRef.current || sessionEpochRef.current !== releaseEpoch) return;
+    releasingRef.current = false;
+    setReleasing(false);
     activeProbeRef.current = null;
     setProbeResult(null);
     setCandidates([]);
-    setStatusMessage(isZh ? "已释放当前识别会话。" : "Released current identification session.");
-  }, [isZh, probeResult]);
+    setStatusMessage(released
+      ? t("workshop.serial.released")
+      : t("workshop.serial.releaseFailed"));
+  }, [probeResult, t]);
 
   const handleIdentify = useCallback(async () => {
     if (probing || releasingRef.current) return;
@@ -503,6 +395,7 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
       );
       return;
     }
+    setInstalled([]);
     setProbing(true);
     const identifyEpoch = ++sessionEpochRef.current;
     handoffInFlightRef.current = false;
@@ -526,6 +419,10 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
         return;
       }
       if (outcome.status === "error") {
+        if (outcome.error === "serial_close_failed" || outcome.error === "port_faulted_worker_stuck") {
+          setStatusMessage(t("workshop.serial.releaseFailed"));
+          return;
+        }
         if (outcome.error === "serial_no_ports") {
           setStatusMessage(
             isZh
@@ -576,8 +473,8 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
       if (!response.ok) {
         setStatusMessage(
           isZh
-            ? `已识别型号 ${outcome.identity.deviceModel}，但暂无法读取本地签名目录。`
-            : `Identified ${outcome.identity.deviceModel}, but the verified catalog is unavailable.`,
+            ? `已识别型号 ${outcome.identity.deviceModel}，但暂无法读取插件目录。`
+            : `Identified ${outcome.identity.deviceModel}, but the Workshop catalog is unavailable.`,
         );
         return;
       }
@@ -598,10 +495,14 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
       setCandidates(list);
       setLastVerifiedAt(catalog.last_verified_at ?? null);
       if (list.length === 0) {
-        await outcome.release();
+        const released = await outcome.release().then(() => true, () => false);
         if (!mountedRef.current || sessionEpochRef.current !== identifyEpoch) return;
         activeProbeRef.current = null;
         setProbeResult(null);
+        if (!released) {
+          setStatusMessage(t("workshop.serial.releaseFailed"));
+          return;
+        }
         setStatusMessage(
           isZh
             ? `已识别设备型号 ${outcome.identity.deviceModel}，目录中暂无匹配插件，请手动选择。`
@@ -612,13 +513,13 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
       if (err instanceof DOMException && err.name === "AbortError") {
         return;
       }
-      throw err;
+      setStatusMessage(err instanceof Error ? err.message : t("workshop.serial.unavailable"));
     } finally {
       if (mountedRef.current && sessionEpochRef.current === identifyEpoch) {
         setProbing(false);
       }
     }
-  }, [isZh, probeResult, probing]);
+  }, [isZh, probeResult, probing, t]);
 
   const unavailableHint =
     transportError === "serial_binding_missing"
@@ -659,18 +560,28 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
           <Button
             variant="primary"
             size="sm"
-            disabled={transport === "unavailable" || probing || releasing || Boolean(probeResult)}
+            disabled={transport === "unavailable" || probing || releasing || selecting || Boolean(probeResult)}
             onClick={() => void handleIdentify()}
             label={identifyLabel}
           />
+          {onSelectDirect ? (
+            <Button
+              size="sm"
+              loading={selecting}
+              disabled={transport === "unavailable" || probing || releasing || Boolean(probeResult)}
+              onClick={() => void chooseDirect()}
+              label={t("workshop.serial.choose")}
+            />
+          ) : null}
           {onDirectConnect ? (
             <Button
               variant="secondary"
               size="sm"
-              disabled={transport === "unavailable"}
+              disabled={transport === "unavailable" || probing || releasing || selecting || Boolean(probeResult)}
               onClick={() => {
                 void Promise.resolve(onDirectConnect())
                   .then((res) => {
+                    if (!mountedRef.current) return;
                     if (res && typeof res === "object") {
                       if (res.error) {
                         setStatusMessage(res.error);
@@ -680,6 +591,7 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
                     }
                   })
                   .catch((err) => {
+                    if (!mountedRef.current) return;
                     setStatusMessage(
                       err instanceof Error
                         ? err.message
@@ -695,6 +607,18 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
         </div>
       </div>
 
+      {installed.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-2">
+          {installed.map((plugin) => (
+            <Button
+              key={plugin.module_id}
+              size="sm"
+              label={plugin.label}
+              onClick={handleSelectInstalled(plugin)}
+            />
+          ))}
+        </div>
+      )}
       {statusMessage ? (
         <p className="mt-2 text-xs text-[var(--text-secondary)]" role="status">
           {statusMessage}
@@ -747,7 +671,7 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
                     try {
                       await currentProbe.release();
                     } catch {
-                      // Best-effort cleanup so failed handoff never leaves the probe lease occupied.
+                      err = new Error(t("workshop.serial.releaseFailed"));
                     }
                     if (!mountedRef.current || sessionEpochRef.current !== handoffEpoch) {
                       return;

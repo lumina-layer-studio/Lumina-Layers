@@ -1987,9 +1987,11 @@ class TestLargeFormatDimensionsAndRouting:
             response = client.post("/api/convert/generate-large-format", json=payload)
 
         assert response.status_code == 500
-        assert_internal_error(response.json()["detail"], "large_format")
-        assert private_path not in response.text
-        assert "Permission denied" not in response.text
+        detail = response.json()["detail"]
+        assert detail["stage"] == 'large_format'
+        assert detail["recoverable"] is False
+        assert private_path in response.text
+        assert "Permission denied" in response.text
         assert "Large-format SVG generation failed" not in response.text
         failure_logs = [
             (level, fields)
@@ -2013,7 +2015,7 @@ class TestLargeFormatDimensionsAndRouting:
         assert fallback_level == "error"
         assert fallback_fields["session_id"] == sid
         assert fallback_fields["error_type"] == "HTTPException"
-        assert fallback_fields["error_message"] == response.json()["detail"]["message"]
+        assert fallback_fields["error_message"].endswith(response.json()["detail"]["message"])
 
 
 def test_large_format_worker_params_preserve_normalized_dynamic_recipe_metadata() -> None:

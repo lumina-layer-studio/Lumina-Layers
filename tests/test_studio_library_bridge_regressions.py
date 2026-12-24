@@ -22,6 +22,7 @@ import io
 import json
 import os
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -77,6 +78,38 @@ def _build_app(registry: FileRegistry, store: LibraryStore | None) -> TestClient
     app.dependency_overrides[get_file_registry] = lambda: registry
     app.dependency_overrides[get_library_store] = lambda: store
     return TestClient(app)
+
+
+def test_projects_save_windows_stable_read_ignores_fd_vs_lstat_inode_format(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stable Windows save must not fail because handle and path IDs use different formats."""
+    import core.library.store as store_mod
+    from types import SimpleNamespace
+
+    expected = SimpleNamespace(
+        st_mode=stat.S_IFREG | 0o600,
+        st_dev=10,
+        st_ino=20,
+        st_size=4,
+        st_mtime_ns=30,
+    )
+    path_entry = SimpleNamespace(
+        st_mode=expected.st_mode,
+        st_dev=110,
+        st_ino=120,
+        st_size=expected.st_size,
+        st_mtime_ns=expected.st_mtime_ns,
+    )
+    monkeypatch.setattr(store_mod.os, "name", "nt")
+    monkeypatch.setattr(store_mod.os, "lstat", lambda _path: path_entry)
+
+    LibraryStore._assert_path_lstat_matches_stat(
+        Path("C:/Lumina/project.lumina"),
+        expected,
+        "projects-save-regression",
+        "stable read",
+    )
 
 
 def test_p0_1_rejects_traversal_op_ids_and_preserves_outside_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1021,7 +1054,7 @@ def test_r3_p0_1_dir_fd_active_parent_symlink_and_audit_unlink_bound(
             # unlinking keep.tmp removes INSIDE-ORPHAN-B and NEVER touches OUTSIDE-VICTIM-A!
             from core.library.paths import safe_unlink_in_dir
 
-            staging_id = store._dir_identities[store.staging_dir]
+            staging_id = store._verify_dir(store.staging_dir)
             removed = safe_unlink_in_dir(
                 store.staging_dir,
                 "keep.tmp",

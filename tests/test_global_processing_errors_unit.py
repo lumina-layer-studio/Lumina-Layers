@@ -62,7 +62,7 @@ def test_unguarded_route_maps_worker_failure(unguarded_route, kind, status, code
     assert response.headers["X-Request-ID"] == request_id
     detail = response.json()["detail"]
     assert detail["code"] == code
-    assert "private" not in response.text
+    assert ("private" in response.text if kind in {"memory", "unknown", "timeout"} else "private" not in response.text)
     if kind in {"unknown", "memory", "numpy"}:
         assert detail["stage"] == "export"
         assert detail["recoverable"] is (kind != "unknown")

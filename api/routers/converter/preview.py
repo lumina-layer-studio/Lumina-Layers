@@ -822,7 +822,7 @@ def get_bed_preview(
         _handle_core_error(e, "Bed preview generation")
 
     if glb_path is None:
-        raise internal_processing_error("bed_preview")
+        raise internal_processing_error("bed_preview", "Bed preview generation returned no GLB.")
 
     try:
         glb_id = registry.register_path(
@@ -1008,6 +1008,8 @@ async def convert_preview(
     svg_hole_max_width_mm: Annotated[float, Form(ge=0.0, allow_inf_nan=False, description="细缝宽度上限 (mm)")] = 0.1,
     enable_outline: bool = Form(False, description="启用描边"),
     outline_width: float = Form(2.0, ge=0.5, le=10.0, description="描边宽度 (mm)"),
+    enable_inner_outline: bool | None = Form(None, description="内轮廓开关，省略时沿用外轮廓设置"),
+    inner_outline_width: float = Form(2.0, ge=0.5, le=10.0, allow_inf_nan=False, description="内轮廓宽度 (mm)"),
     svg_pixels_per_mm: float = Form(
         SVG_PIXELS_PER_MM_DEFAULT,
         ge=SVG_PIXELS_PER_MM_MIN,
@@ -1317,6 +1319,8 @@ async def convert_preview(
                 "model_margin": model_margin,
                 "enable_outline": enable_outline,
                 "outline_width": outline_width,
+                "enable_inner_outline": enable_inner_outline,
+                "inner_outline_width": inner_outline_width,
                 "svg_pixels_per_mm": svg_pixels_per_mm,
                 "replacement_count": len(parsed_replacement_regions or []),
             },
@@ -1372,6 +1376,7 @@ async def convert_preview(
             svg_hole_max_area_mm2,
             svg_hole_max_width_mm,
             project_resources.materials_dir if project_resources else None, independent,
+            enable_inner_outline, inner_outline_width,
         )
         _t_worker = time.perf_counter() - _worker_t0
         worker_completed = True
@@ -1493,7 +1498,7 @@ async def convert_preview(
                         },
                     )
             if worker_preview_png_path is None:
-                raise internal_processing_error("preview")
+                raise internal_processing_error("preview", "Worker preview did not return a PNG artifact.")
 
             _t = time.perf_counter()
             if worker_cache_artifact_ref is not None:
@@ -1514,17 +1519,15 @@ async def convert_preview(
                 )
             else:
                 if worker_cache_data_path is None:
-                    raise internal_processing_error("preview")
+                    raise internal_processing_error("preview", "Worker preview did not return cache data.")
                 # Load cache_data from disk (worker serialized to .pkl)
                 with open(worker_cache_data_path, "rb") as f:
                     cache_data = pickle.load(f)
             _t_pickle_load = time.perf_counter() - _t
 
-            # The worker saves a bounded screen image, separate from the full
-            # cache grid. Keep Pillow's normal image-read protection enabled.
-            # Copy it so rollback cleanup can close the file on Windows.
-            with Image.open(worker_preview_png_path) as worker_preview_img:
-                preview_img = worker_preview_img.copy()
+            # Reuse the worker-written PNG directly unless color-card mode
+            # replaces preview_img below.
+            preview_img: Image.Image | None = None
 
             status_msg: str = result["status_msg"]
 
@@ -1906,8 +1909,15 @@ async def convert_preview(
                 store.register_temp_file(session_id, worker_gradient_region_id_map_path)
 
             # Register the bounded preview image for general display.
-            preview_bytes = _image_to_png_bytes(preview_img)
-            preview_id = registry.register_bytes(session_id, preview_bytes, "preview.png")
+            if preview_img is not None:
+                preview_bytes = _image_to_png_bytes(preview_img)
+                preview_id = registry.register_bytes(session_id, preview_bytes, "preview.png")
+            else:
+                preview_id = registry.register_path(
+                    session_id,
+                    worker_preview_png_path,
+                    filename="preview.png",
+                )
 
             # Register raw RGBA preview (no bed, pixel-aligned with previewPixelWidth/Height)
             # Used by ColorPreview2D so SVG contour overlays and click coords align.
@@ -2261,7 +2271,7 @@ def get_layer_images(
     session_id: str,
     store: SessionStore = Depends(get_session_store),
     registry: FileRegistry = Depends(get_file_registry),
-):
+) -> dict:
     """Generate per-layer material preview images from cached preview data.
     从缓存的预览数据生成每层材料预览图。
 

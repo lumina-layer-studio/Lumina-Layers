@@ -73,4 +73,49 @@ describe("cloud library detail focus", () => {
     expect(screen.getByText("Details")).toBeInTheDocument();
     expect(focus).toHaveBeenLastCalledWith({ preventScroll });
   });
+
+  it("renders real contributor names with full title and omits empty or placeholder values", () => {
+    const longName = "非常长的社区实测耗材贡献者昵称_CatByCat_2026";
+    render(
+      <CloudLibraryPreview
+        resetKey="contributors"
+        toolbar={null}
+        items={[
+          {
+            key: "with-author",
+            name: "PLA Basic Jade White",
+            subtitle: "Bambu Lab · PLA",
+            contributor: longName,
+            thumbnail: { kind: "materials" },
+            detail: <p>Details</p>,
+          },
+          {
+            key: "placeholder-author",
+            name: "PLA Basic Black",
+            subtitle: "Bambu Lab · PLA",
+            contributor: "原作者未留署名",
+            thumbnail: { kind: "materials" },
+            detail: <p>Details</p>,
+          },
+          {
+            key: "missing-author",
+            name: "PLA Basic Red",
+            subtitle: "Bambu Lab · PLA",
+            thumbnail: { kind: "materials" },
+            detail: <p>Details</p>,
+          },
+        ]}
+      />,
+    );
+
+    const cards = screen.getAllByRole("article");
+    const contributorRow = cards[0].querySelector("[data-testid='library-card-contributor']");
+    expect(contributorRow).not.toBeNull();
+    expect(contributorRow).toHaveTextContent(longName);
+    expect(contributorRow).toHaveAttribute("aria-label", `贡献者：${longName}`);
+    expect(contributorRow?.querySelector(".truncate")).not.toBeNull();
+
+    expect(cards[1].querySelector("[data-testid='library-card-contributor']")).toBeNull();
+    expect(cards[2].querySelector("[data-testid='library-card-contributor']")).toBeNull();
+  });
 });

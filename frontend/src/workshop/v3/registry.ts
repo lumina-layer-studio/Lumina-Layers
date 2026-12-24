@@ -2,7 +2,6 @@ import type { WorkflowProvider, WorkshopFormSelection } from "./workflowTypes";
 
 export type V3ContributionSlot =
   | "workspace.tab"
-  /** Registration-only in v3 foundation phase; materials tab mounting ships in a follow-up PR. */
   | "materials.tab"
   | "converter.form"
   | "converter.controls";
@@ -50,7 +49,12 @@ export class WorkshopV3ContributionRegistry {
   private readonly providers = new Map<string, RegisteredWorkflowProvider>();
   private readonly listeners = new Set<() => void>();
 
+  private revision = 0;
+
+  getRevision = () => this.revision;
+
   private notify(): void {
+    this.revision += 1;
     for (const listener of Array.from(this.listeners)) {
       try {
         listener();

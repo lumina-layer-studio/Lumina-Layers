@@ -7,14 +7,9 @@ import { resolveEffectiveObjectParamsForObject } from "../plate/effectiveObjectP
 import { getProjectWorkspace } from "../plate/workspace";
 import { useConverterStore } from "../stores/converter";
 import ActionBar from "../components/sections/ActionBar";
-import CloisonneSettings from "../components/sections/CloisonneSettings";
-import CoatingSettings from "../components/sections/CoatingSettings";
-import FridgeMagnetSettings from "../components/sections/FridgeMagnetSettings";
-import KeychainLoopSettings from "../components/sections/KeychainLoopSettings";
-import OutlineSettings from "../components/sections/OutlineSettings";
-import PuzzleSettings from "../components/sections/PuzzleSettings";
-import ReliefSettings from "../components/sections/ReliefSettings";
 import Button from "../components/ui/Button";
+import { LazyDomainBoundary } from "../components/LazyDomainBoundary";
+import { LazyCloisonneSettingsWidgetContent, LazyCoatingSettingsWidgetContent, LazyFridgeMagnetSettingsWidgetContent, LazyKeychainLoopWidgetContent, LazyOutlineSettingsWidgetContent, LazyPuzzleSettingsWidgetContent, LazyReliefSettingsWidgetContent } from "../components/lazyDomains";
 import ObjectTransformPanel from "./ObjectTransformPanel";
 import ObjectStackTab from "./ObjectStackTab";
 import EffectiveParamsTable from "./EffectiveParamsTable";
@@ -62,7 +57,7 @@ export default function ObjectInspector({ onObjectContainer }: { onObjectContain
   const previewImageUrl = useConverterStore(state => state.previewImageUrl);
   const previewBaseImageUrl = useConverterStore(state => state.previewBaseImageUrl);
   const sessionId = useConverterStore(state => state.sessionId);
-  const enableOutline = useConverterStore(state => state.enable_outline);
+  const enableOutline = useConverterStore(state => state.enable_outline || state.enable_inner_outline);
   const enableCoating = useConverterStore(state => state.enable_coating);
   const addLoop = useConverterStore(state => state.add_loop);
   const enableFridgeMagnet = useConverterStore(state => state.enable_fridge_magnet);
@@ -122,13 +117,13 @@ export default function ObjectInspector({ onObjectContainer }: { onObjectContain
   );
 
   const featureCards: FeatureCardDescriptor[] = [
-    { id: "outline", titleKey: "widget.outlineSettings", enabled: enableOutline, scope: "object", render: () => <OutlineSettings /> },
-    { id: "coating", titleKey: "widget.coatingSettings", enabled: enableCoating, globalPlateBadge: true, scope: "global", render: () => <CoatingSettings /> },
-    { id: "loop", titleKey: "widget.keychainLoop", enabled: addLoop, scope: "object", render: () => <KeychainLoopSettings /> },
-    { id: "magnet", titleKey: "widget.fridgeMagnetSettings", enabled: enableFridgeMagnet, scope: "object", render: () => <FridgeMagnetSettings /> },
-    { id: "puzzle", titleKey: "widget.puzzleSettings", enabled: puzzleEnabled, scope: "object", render: () => <PuzzleSettings /> },
-    { id: "relief", titleKey: "widget.reliefSettings", enabled: enableRelief, scope: "object", render: () => <ReliefSettings /> },
-    { id: "cloisonne", titleKey: "widget.cloisonneSettings", enabled: enableCloisonne, scope: "object", render: () => <CloisonneSettings /> },
+    { id: "outline", titleKey: "widget.outlineSettings", enabled: enableOutline, scope: "object", render: () => <LazyOutlineSettingsWidgetContent /> },
+    { id: "coating", titleKey: "widget.coatingSettings", enabled: enableCoating, globalPlateBadge: true, scope: "global", render: () => <LazyCoatingSettingsWidgetContent /> },
+    { id: "loop", titleKey: "widget.keychainLoop", enabled: addLoop, scope: "object", render: () => <LazyKeychainLoopWidgetContent /> },
+    { id: "magnet", titleKey: "widget.fridgeMagnetSettings", enabled: enableFridgeMagnet, scope: "object", render: () => <LazyFridgeMagnetSettingsWidgetContent /> },
+    { id: "puzzle", titleKey: "widget.puzzleSettings", enabled: puzzleEnabled, scope: "object", render: () => <LazyPuzzleSettingsWidgetContent /> },
+    { id: "relief", titleKey: "widget.reliefSettings", enabled: enableRelief, scope: "object", render: () => <LazyReliefSettingsWidgetContent /> },
+    { id: "cloisonne", titleKey: "widget.cloisonneSettings", enabled: enableCloisonne, scope: "object", render: () => <LazyCloisonneSettingsWidgetContent /> },
   ];
 
   const scopedFeatureCards = featureCards.filter((card) => card.scope === scope);
@@ -175,7 +170,9 @@ export default function ObjectInspector({ onObjectContainer }: { onObjectContain
             </span>
           </summary>
           <div className="studio-feature-card-body">
-            {feature.render()}
+            <LazyDomainBoundary domain="converterAdvanced" resetKey={feature.id} variant="widget">
+              {feature.render()}
+            </LazyDomainBoundary>
           </div>
         </details>
       ))}

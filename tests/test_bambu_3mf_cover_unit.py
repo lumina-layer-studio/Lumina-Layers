@@ -28,6 +28,7 @@ import os
 from pathlib import Path
 from typing import Callable
 
+import numpy as np
 import pytest
 from hypothesis import HealthCheck, Phase, example, given, settings, strategies as st
 from PIL import Image
@@ -78,6 +79,23 @@ def _bundle_field(bundle: CoverPngBundle, spec: CoverSpec) -> bytes:
 # ---------------------------------------------------------------------------
 # Module-level constants and dataclasses
 # ---------------------------------------------------------------------------
+
+
+def test_merged_plate_preserves_double_precision_at_pixel_centers() -> None:
+    # The left edge lies just beyond the center of column 100. Rounding
+    # vertices to float32 would include this column in both output images.
+    renderer = cover_module.PlatePreviewRenderer([[0, 0], [512, 0], [512, 512], [0, 512]])
+    left = 100.500001
+    vertices = np.array([[left, 100, 1], [104, 100, 1], [104, 104, 1], [left, 104, 1]])
+    faces = np.array([[0, 1, 2], [2, 3, 0]], dtype=np.uint32)
+    renderer.add_mesh(vertices, faces, (30, 60, 90), 0x030201)
+
+    top, pick = renderer.images()
+    expected = np.zeros((512, 512, 4), dtype=np.uint8)
+    expected[408:412, 101:104] = (30, 60, 90, 255)
+    np.testing.assert_array_equal(np.asarray(top), expected)
+    expected[408:412, 101:104] = (1, 2, 3, 255)
+    np.testing.assert_array_equal(np.asarray(pick), expected)
 
 
 class TestCoverSpecConstants:

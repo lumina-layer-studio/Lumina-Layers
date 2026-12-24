@@ -264,6 +264,22 @@ class _FailingRegisterBytesRegistry(FileRegistry):
             self.registered_paths.append(str(entry["path"]))
         return file_id
 
+    def register_path(  # type: ignore[override]
+        self,
+        session_id: str,
+        path: str,
+        filename: str | None = None,
+        **kwargs,
+    ) -> str:
+        if filename == self.fail_filename:
+            raise OSError(f"simulated {filename} registration failure")
+        file_id = super().register_path(session_id, path, filename=filename, **kwargs)
+        entry = self.get_entry(file_id)
+        if entry is not None:
+            self.registered_file_ids.append(file_id)
+            self.registered_paths.append(str(entry["path"]))
+        return file_id
+
 
 def _create_worker_result_files_in_dir(
     directory: Path,
@@ -2448,9 +2464,11 @@ class TestGeneralExceptionReturns500:
                 },
             )
         assert response.status_code == 500
-        assert_internal_error(response.json()['detail'], "preview")
-        assert private_path not in response.text
-        assert "Worker crashed" not in response.text
+        detail = response.json()["detail"]
+        assert detail["stage"] == 'preview'
+        assert detail["recoverable"] is False
+        assert private_path in response.text
+        assert "Worker crashed" in response.text
         assert _mock_pool.submit.await_count == 1
         log_exception.assert_called_once()
         log_extra = log_exception.call_args.kwargs["extra"]

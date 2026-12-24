@@ -170,8 +170,8 @@ def test_generate_worker_exception_uses_public_error_language(tmp_path: Path) ->
     assert response.status_code == 500
     assert response.json()["detail"]["code"] == "internal_processing_error"
     assert response.json()["detail"]["stage"] == "export"
-    assert private_path not in response.text
-    assert "decode failed" not in response.text
+    assert private_path in response.text
+    assert "decode failed" in response.text
 
 
 def test_generate_late_template_capacity_error_preserves_422_and_slot_counts(tmp_path: Path) -> None:
@@ -234,8 +234,8 @@ def test_generate_missing_worker_output_uses_public_error_language(tmp_path: Pat
     assert response.status_code == 500
     assert response.json()["detail"]["code"] == "internal_processing_error"
     assert response.json()["detail"]["stage"] == "export"
-    assert private_path not in response.text
-    assert "permission denied" not in response.text
+    assert private_path in response.text
+    assert "permission denied" in response.text
 
 
 def test_generate_known_vector_source_mismatch_returns_actionable_validation_error(

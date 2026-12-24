@@ -1,3 +1,4 @@
+import { PLATE_PREVIEW_TOKENS } from "../theme/uiTokens";
 import { fetchLayerImages, type LayerImagesResponse } from "../api/converter";
 import { normalizeResourceUrl } from "../utils/resourceUrl";
 
@@ -272,7 +273,7 @@ export async function compositePlateCanvasImage(options: {
   // Subtle build-plate perimeter frame so empty plate bounds are visible without
   // filling transparent regions or alpha holes with a fake filament color.
   ctx.save();
-  ctx.strokeStyle = "rgba(148, 163, 184, 0.35)";
+  ctx.strokeStyle = PLATE_PREVIEW_TOKENS.layerPerimeter;
   ctx.lineWidth = 1;
   ctx.strokeRect(0.5, 0.5, width - 1, height - 1);
   ctx.restore();

@@ -717,6 +717,9 @@ export function restoreConverterRecipe(
     enable_outline: conv.outline.enable_outline,
     outline_width: conv.outline.outline_width,
     outline_through_backing: conv.outline.outline_through_backing === true,
+    // Recipes written before separate controls expanded both sides together.
+    enable_inner_outline: conv.outline.enable_inner_outline ?? conv.outline.enable_outline,
+    inner_outline_width: conv.outline.inner_outline_width ?? conv.outline.outline_width,
 
     // Cloisonne
     enable_cloisonne: conv.cloisonne.enable_cloisonne,

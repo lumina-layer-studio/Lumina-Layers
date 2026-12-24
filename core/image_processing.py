@@ -260,13 +260,14 @@ class LuminaImageProcessor:
 
     def process_image(
         self,
-        image_path,
-        target_width_mm,
-        modeling_mode,
-        quantize_colors,
-        blur_kernel=0,
-        smooth_sigma=10,
-    ):
+        image_path: str,
+        target_width_mm: float,
+        modeling_mode: ModelingMode,
+        quantize_colors: int,
+        blur_kernel: int = 0,
+        smooth_sigma: float = 10,
+        target_height_mm: float | None = None,
+    ) -> dict:
         """Main image processing method.
         主要图像处理方法。
 
@@ -277,7 +278,7 @@ class LuminaImageProcessor:
         started = time.perf_counter()
         self._log_processing_started(modeling_mode, blur_kernel, smooth_sigma, target_width_mm)
         img, target_w, target_h, px_scale, blur_kernel, smooth_sigma = self._load_and_resize_image(
-            image_path, target_width_mm, modeling_mode, blur_kernel, smooth_sigma
+            image_path, target_width_mm, modeling_mode, blur_kernel, smooth_sigma, target_height_mm
         )
         rgb_arr, mask_transparent = self._extract_rgba_arrays(img)
         rgb_arr = self._maybe_apply_auto_dynamic_range(rgb_arr)
@@ -480,7 +481,10 @@ class LuminaImageProcessor:
                 )
         return matched_rgb, material_matrix
 
-    def _load_and_resize_image(self, image_path, target_width_mm, modeling_mode, blur_kernel, smooth_sigma):
+    def _load_and_resize_image(
+        self, image_path: str, target_width_mm: float, modeling_mode: ModelingMode,
+        blur_kernel: int, smooth_sigma: float, target_height_mm: float | None = None,
+    ) -> tuple[Image.Image, int, int, float, int, float]:
         """加载图像并缩放到目标尺寸，对 SVG 自动禁用滤波器。
         Load image and resize to target dimensions. Returns (img, w, h, scale, blur, sigma).
         """
@@ -520,7 +524,9 @@ class LuminaImageProcessor:
         else:
             img = Image.open(image_path).convert("RGBA")
             self._log_image_info(img, image_path)
-            target_w, target_h, pixel_scale = self._calc_dimensions(img, target_width_mm, modeling_mode)
+            target_w, target_h, pixel_scale = self._calc_dimensions(
+                img, target_width_mm, modeling_mode, target_height_mm,
+            )
         log.debug(
             "Image resize interpolation selected",
             extra={"event": "image_resize_interpolation_selected", "interpolation": "nearest"},
@@ -555,7 +561,10 @@ class LuminaImageProcessor:
             })
         log.debug("Source image loaded", extra=extra)
 
-    def _calc_dimensions(self, img, target_width_mm, modeling_mode):
+    def _calc_dimensions(
+        self, img: Image.Image, target_width_mm: float, modeling_mode: ModelingMode,
+        target_height_mm: float | None = None,
+    ) -> tuple[int, int, float]:
         """计算目标尺寸和像素比例。 Calculate target dimensions and pixel scale."""
         if modeling_mode == ModelingMode.HIGH_FIDELITY:
             PIXELS_PER_MM = 10
@@ -568,8 +577,13 @@ class LuminaImageProcessor:
             pixel_scale = PrinterConfig.NOZZLE_WIDTH
             scale_mode = "pixel"
             pixels_per_mm = 1.0 / pixel_scale
-        target_w = max(1, target_w)
-        target_h = max(1, int(target_w * img.height / img.width))
+        if target_height_mm is not None:
+            # Tile crops round each source edge independently. Keep the requested physical grid.
+            target_w = max(1, round(target_width_mm * pixels_per_mm))
+            target_h = max(1, round(target_height_mm * pixels_per_mm))
+        else:
+            target_w = max(1, target_w)
+            target_h = max(1, int(target_w * img.height / img.width))
         log.debug(
             "Image target dimensions resolved",
             extra={

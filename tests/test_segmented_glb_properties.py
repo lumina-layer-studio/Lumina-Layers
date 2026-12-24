@@ -106,7 +106,7 @@ def matched_rgb_strategy(draw: st.DrawFn):
 # **Validates: Requirements 1.1, 1.2, 1.4**
 # ============================================================================
 
-@pytest.mark.parametrize("kernel", ["shapely_v1", "rasterio_manifold3d"])
+@pytest.mark.parametrize("kernel", ["shapely_v1", "native_v2", "rasterio_manifold3d"])
 @settings(
     max_examples=100,
     suppress_health_check=[HealthCheck.function_scoped_fixture],

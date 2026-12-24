@@ -267,13 +267,10 @@ def _run_one(
         run_index=run_index,
     )
 
-    if kernel == "v1":
-        os.environ.pop("LUMINA_GLB_KERNEL", None)
-    elif kernel == "v2":
-        os.environ["LUMINA_GLB_KERNEL"] = "v2"
-    else:
+    if kernel not in {"v1", "v2"}:
         rec.failure_reason = f"unknown kernel {kernel!r}"
         return rec
+    os.environ["LUMINA_GLB_KERNEL"] = kernel
 
     capture = _StructuredEventCapture()
     target_logger = logging.getLogger("lumina.core.pipeline.s11_glb_preview")
@@ -507,7 +504,7 @@ def _collect_env() -> dict[str, Any]:
     except Exception:  # noqa: BLE001
         info["commit_sha"] = "unknown"
     deps: dict[str, str] = {}
-    for name in ("rasterio", "manifold3d", "shapely", "trimesh", "cv2", "numpy", "scipy"):
+    for name in ("lumina_kernels", "manifold3d", "shapely", "trimesh", "cv2", "numpy", "scipy"):
         try:
             mod = __import__(name)
             ver = getattr(mod, "__version__", None)
@@ -558,7 +555,7 @@ def render_markdown(
     L.append("")
     L.append(
         "Read-only matrix benchmark of `core/pipeline/s11_glb_preview.py`'s "
-        "v1 (Shapely) vs v2 (rasterio + manifold3d) per-color extrusion "
+        "v1 (Shapely) vs v2 (lumina-kernels + manifold3d) per-color extrusion "
         "kernel on a single bitmap. Same code path, different env "
         "(`LUMINA_GLB_KERNEL`). No production files modified by this report."
     )
@@ -817,13 +814,13 @@ def render_markdown(
             )
         else:
             L.append(
-                f"- **Keep v2 default-off.** Speedup is uneven (geometric mean "
-                f"{gm:.2f}x); review failed / inflated cases before promoting."
+                f"- **Review v2 performance.** Speedup is uneven (geometric mean "
+                f"{gm:.2f}x); review failed / inflated cases before drawing conclusions."
             )
     else:
         L.append("- **Insufficient successful pairs** to make a recommendation.")
     L.append(
-        "- **Default kernel** is `v2`: use the rasterio + manifold3d path as "
+        "- **Default kernel** is `v2`: use the lumina-kernels + manifold3d path as "
         "the performance baseline, with fallback to `shapely_v1` if v2 is "
         "unavailable or fails. Set `LUMINA_GLB_KERNEL=shapely_v1` to pin the "
         "legacy path."

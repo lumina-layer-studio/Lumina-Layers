@@ -406,13 +406,58 @@ def test_diagnostic_capture_survives_concurrent_session_updates(
         assert captured["nested"] == {"values": ["original value"]}
 
 
+def test_report_returns_before_large_cache_is_compressed(
+    client, feedback_root: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import zipfile
+    from fastapi import BackgroundTasks
+    from core.material_cache import default_cache_directory
+    from tests.test_feedback_router_unit import _enable_fake_feedback_server
+
+    receipts = []
+    _enable_fake_feedback_server(monkeypatch, receipts)
+    cache = default_cache_directory() / "matrix.npy"
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_bytes(b"a" * (20 * 1024 * 1024))
+
+    # TestClient normally waits for background tasks even after sending the response.
+    pending = []
+    run = BackgroundTasks.__call__
+
+    async def defer(tasks):
+        pending.append(tasks)
+
+    monkeypatch.setattr(BackgroundTasks, "__call__", defer)
+    response = client.post("/api/feedback/bug-report", json=_payload(
+        screenshot_data_url="data:image/png;base64," + "a" * 1024,
+    ))
+    assert response.status_code == 200
+    assert response.json()["assembly_status"] == "in_progress"
+    assert response.json()["submission_status"] == "pending"
+    ticket = next(feedback_root.glob(f"*/{response.json()['ticket_id']}"))
+    assert not (ticket / "session-data.zip").exists()
+    assert (ticket / "screenshot.png").is_file()
+
+    asyncio.run(run(pending.pop()))
+    report = json.loads((ticket / "ticket.json").read_text(encoding="utf-8"))
+    assert report["assembly_status"] == "done"
+    assert report["submission"]["status"] == "submitted"
+    with zipfile.ZipFile(ticket / "session-data.zip") as archive:
+        member = next(name for name in archive.namelist() if name.endswith("_matrix.npy"))
+        assert archive.read(member) == cache.read_bytes()
+    bundle = receipts[0]["bundle"]
+    assert {"session-data.zip", "backend-logs.zip", "screenshot.png"} <= {
+        item.name for item in bundle.files
+    }
+
+
 def test_unexpected_diagnostic_failure_does_not_abort_the_ticket(
     client, feedback_root: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def fail(*args, **kwargs):
         raise RuntimeError("unexpected diagnostic capture failure")
 
-    monkeypatch.setattr("api.routers.feedback.collect_backend_diagnostics", fail)
+    monkeypatch.setattr("api.feedback_assembler.collect_backend_diagnostics", fail)
     response = client.post("/api/feedback/bug-report", data={"request_payload": json.dumps(_payload())}, files={
         "source_files": ("original.stl", b"complete model", "application/octet-stream"),
     })

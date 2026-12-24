@@ -345,3 +345,80 @@ def test_upload_timeout_408_retries_with_fresh_challenge(
     assert section["status"] == "submitted"
     assert server.challenges == 2
 
+
+def test_oversized_3mf_and_session_cache_are_skipped_while_logs_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ticket_dir, payload = _ticket_dir(tmp_path)
+    (ticket_dir / "final.glb").unlink()
+    (ticket_dir / "backend-logs.zip").write_bytes(b"PK" + b"L" * 400)
+    (ticket_dir / "screenshot.png").write_bytes(PNG)
+    (ticket_dir / "final.3mf").write_bytes(b"PK" + b"M" * 2000)
+    (ticket_dir / "session-data.zip").write_bytes(b"PK" + b"S" * 900)
+    monkeypatch.setattr(feedback_hosted, "MAX_SINGLE_NONCORE_ATTACHMENT_BYTES", 1024)
+    monkeypatch.setattr(feedback_hosted, "MAX_TOTAL_UPLOAD_BYTES", 1024)
+    server = FakeServer()
+
+    section = _submit(ticket_dir, payload, server, monkeypatch)
+
+    assert section["status"] == "submitted"
+    uploaded_names = set(section["uploaded_attachments"])
+    assert {"backend-logs.zip", "screenshot.png", "lut_1.npy", "original.png"} <= uploaded_names
+    assert "final.3mf" not in uploaded_names
+    assert "session-data.zip" not in uploaded_names
+    assert section["held_back_attachments"] == [
+        {"name": "final.3mf", "size_bytes": 2002, "reason": "too_large"},
+        {"name": "session-data.zip", "size_bytes": 902, "reason": "too_large"},
+    ]
+    assert set(server.bundles[0]["files"]) == uploaded_names
+
+
+def test_finalize_records_skipped_oversized_attachments_in_index_and_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from api import feedback_assembler
+
+    ticket_dir, payload = _ticket_dir(tmp_path)
+    (ticket_dir / "final.glb").unlink()
+    (ticket_dir / "backend-logs.zip").write_bytes(b"PK" + b"L" * 200)
+    (ticket_dir / "final.3mf").write_bytes(b"PK" + b"M" * 2048)
+    payload["assembly_status"] = "in_progress"
+    payload["attachments"] = {
+        "final_artifact": {
+            "status": "attached",
+            "filename": "final.3mf",
+            "size_bytes": 2050,
+            "artifact_type": "3mf",
+        },
+        "backend_logs": {
+            "status": "attached",
+            "filename": "backend-logs.zip",
+            "size_bytes": 202,
+        },
+    }
+    (ticket_dir / "ticket.json").write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setattr(feedback_hosted, "MAX_SINGLE_NONCORE_ATTACHMENT_BYTES", 1024)
+    monkeypatch.setattr(feedback_hosted, "MAX_TOTAL_UPLOAD_BYTES", 4096)
+    monkeypatch.setenv("LUMINA_FEEDBACK_SERVER_URL", "https://feedback.example.test")
+    monkeypatch.setattr(feedback_hosted, "_RETRY_DELAY_S", 0)
+    server = FakeServer()
+
+    async def _submit_with_mock(dir_path: Path, doc: dict[str, Any]) -> dict[str, Any]:
+        return await feedback_hosted.submit_ticket_directory(
+            dir_path, doc, transport=httpx.MockTransport(server),
+        )
+
+    monkeypatch.setattr(feedback_assembler, "submit_ticket_directory", _submit_with_mock)
+    asyncio.run(feedback_assembler.finalize_ticket_async(ticket_dir, None))
+
+    index_md = (ticket_dir / "index.md").read_text(encoding="utf-8")
+    summary_txt = (ticket_dir / "summary.txt").read_text(encoding="utf-8")
+    assert "final.3mf" in index_md and "2,050 bytes" in index_md and "too_large" in index_md
+    assert "final.3mf" in summary_txt and "2,050 bytes" in summary_txt and "too_large" in summary_txt
+    assert len(server.bundles) == 1
+    assert "backend-logs.zip" in server.bundles[0]["files"]
+    assert "final.3mf" not in server.bundles[0]["files"]
+    assert "2,050 bytes" in server.bundles[0]["report"]["index_md"]
+    assert "2,050 bytes" in server.bundles[0]["report"]["summary_txt"]
+
+

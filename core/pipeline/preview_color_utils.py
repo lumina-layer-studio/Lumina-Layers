@@ -239,25 +239,7 @@ def build_material_preview_warning_extra(
     color_conf: Mapping[str, Any] | None,
     material_source: object,
 ) -> dict[str, Any]:
-    """Build privacy-safe structured fields for an unresolved material.
-    为未解析材料构建不泄露隐私的结构化日志字段。
-
-    Args:
-        resolution: Failed material preview resolution.
-            未成功的材料预览解析结果。
-        slot_names: Authoritative slot sequence; names are counted but never
-            logged.（权威槽位序列；仅计数，不记录名称。）
-        preview_colors: Runtime preview mapping; only numeric IDs and count are
-            logged.（运行时预览映射；仅记录数字 ID 与数量。）
-        color_conf: Compatibility color configuration; only preview count is
-            logged.（兼容颜色配置；仅记录预览映射数量。）
-        material_source: Fixed source family such as ``lut`` or
-            ``material_archive``.（固定来源类型。）
-
-    Returns:
-        dict[str, Any]: Structured WARNING fields with no path or material
-            name.（不含路径或材料名称的结构化 WARNING 字段。）
-    """
+    """Log the unresolved spool name and color ID alongside lookup diagnostics."""
 
     available_material_ids: set[int] = set()
     if isinstance(preview_colors, Mapping):
@@ -284,6 +266,7 @@ def build_material_preview_warning_extra(
         ),
         "reason": resolution.source,
         "material_id": resolution.material_id,
+        "material_name": resolution.material_name,
         "material_source": str(material_source or "lut"),
         "slot_count": slot_count,
         "preview_color_count": (

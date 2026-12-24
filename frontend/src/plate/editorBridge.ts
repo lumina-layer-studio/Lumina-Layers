@@ -227,6 +227,8 @@ export class ProjectEditorBridge<Prepared> {
         enabled: captured.recipe.outline.enable_outline,
         widthMm: captured.recipe.outline.outline_width,
         throughBacking: captured.recipe.outline.outline_through_backing === true,
+        innerEnabled: captured.recipe.outline.enable_inner_outline ?? captured.recipe.outline.enable_outline,
+        innerWidthMm: captured.recipe.outline.inner_outline_width ?? captured.recipe.outline.outline_width,
       },
       workingImage: { assetId: workingId, revision: object.workingImage.revision + (workingChanged ? 1 : 0) },
       editorCheckpointAssetId: checkpointId,

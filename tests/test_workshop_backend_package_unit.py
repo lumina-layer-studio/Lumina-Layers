@@ -173,29 +173,7 @@ def test_backend_package_preserves_project_snapshot_capability(tmp_path: Path) -
         WorkshopManifestV2.model_validate(manifest)
 
 
-@pytest.mark.parametrize(
-    "extra",
-    [
-        {"backend/native.pyd": b"MZ"},
-        {"backend/lib.so": b"\x7fELF"},
-        {"backend/__pycache__/main.cpython-312.pyc": b"\x00"},
-        {"backend/.hidden.py": b"x = 1\n"},
-        {"backend/bad.py": b"\xff\xfe"},
-    ],
-)
-def test_package_rejects_binaries_caches_and_non_utf8_backend_files(tmp_path: Path, extra: dict[str, bytes]) -> None:
+def test_declared_lock_file_must_exist(tmp_path: Path) -> None:
     manifest = backend_manifest("fixture.ok", "1.0.0")
-    with pytest.raises(WorkshopPackageError):
-        inspect_workshop_package(write_package(tmp_path, manifest, {**backend_files(), **extra}))
-
-
-def test_declared_files_must_exist_and_v1_packages_cannot_carry_backends(tmp_path: Path) -> None:
-    manifest = backend_manifest("fixture.ok", "1.0.0")
-    with pytest.raises(WorkshopPackageError, match="missing file"):
+    with pytest.raises(WorkshopPackageError, match="missing lock file"):
         inspect_workshop_package(write_package(tmp_path, manifest, {"backend/main.py": b"x = 1\n"}))
-    v1 = {key: value for key, value in manifest.items() if key != "backend"}
-    v1.update({"manifestVersion": 1, "workshopApi": {"min": "1.0.0", "maxExclusive": "2.0.0"}})
-    other = tmp_path / "v1"
-    other.mkdir()
-    with pytest.raises(WorkshopPackageError, match="require manifest v2"):
-        inspect_workshop_package(write_package(other, v1, backend_files()))

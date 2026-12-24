@@ -17,14 +17,109 @@ export interface V3HostSerialApi {
   releaseAll(): Promise<void>;
 }
 
+type Side = "white" | "black";
+export type BackingRef = Readonly<Record<Side, { id: string; revision: string }>>;
+type Specimen = { thickness_mm: number; backing_slot?: Side; [key: string]: unknown };
+type Lab = readonly [number, number, number];
+
+export interface MeasurementJobOffer {
+  job_id: string;
+  kind: "backing_pair_create" | "backing_remeasure" | "material_capture" | "recipe_validation";
+  side?: Side;
+  backing_ref?: BackingRef;
+  material?: {
+    name: string;
+    source_id?: string;
+    directory_name?: string;
+    brand?: string;
+    series?: string;
+    material_type?: string;
+  };
+  /** Bottom layer first. */
+  layers?: Array<{ material_id: string; revision_id: string; thickness_mm: number }>;
+  substrate?: string | Record<string, unknown>;
+  calibration_ref?: string;
+}
+
+export interface Measurement {
+  schema: "lumina.measurement/v1";
+  source_scope: string;
+  op_id: string;
+  captured_at: string;
+  device: { model: string; transport: string; [key: string]: unknown };
+  optics: {
+    unit: "reflectance_ratio";
+    channel_kind: string;
+    geometry: string;
+    centres_nm?: readonly number[];
+    illuminant?: string;
+    observer?: string;
+    [key: string]: unknown;
+  };
+  calibration_ref?: string;
+  observations?: readonly { reflectance_ratio: readonly number[]; specimen?: Specimen; [key: string]: unknown }[];
+  fitted?: Record<string, unknown>;
+  job_id?: string;
+  kind?: MeasurementJobOffer["kind"] | "inbox";
+  side?: Side;
+  backing?: { thickness_mm: 3; [key: string]: unknown };
+  backing_ref?: BackingRef;
+  specimen?: Specimen;
+  material?: { name: string; source_id?: string; directory_name?: string; [key: string]: unknown };
+  /** Bottom layer first. */
+  layers?: Readonly<MeasurementJobOffer["layers"]>;
+  substrate?: string | Record<string, unknown>;
+  measured_lab?: Lab;
+  prediction?: { model_version: string; predicted_lab: Lab; delta_e_method: string; delta_e: number };
+  [key: string]: unknown;
+}
+
+export interface BackingSnapshot {
+  id: string;
+  revision: string;
+  side: Side;
+  thickness_mm: 3;
+  optics: Measurement["optics"];
+  reflectance_ratio: readonly number[];
+}
+
+/** Acknowledge only stored and duplicate_stored. Keep conflicts for inspection and retry storage errors. */
+export type MeasurementReceipt = {
+  source_scope: string;
+  op_id: string;
+  payload_hash: string;
+} & (
+  | { status: "stored" | "duplicate_stored"; record_id: string; revision: string;
+      target: NonNullable<Measurement["kind"]> | "raw_archived"; directory_name?: string;
+      backup_key?: string; draft?: boolean; backing_ref?: BackingRef }
+  | { status: "conflict"; record_id: string; conflict_id: string }
+  | { status: "storage_error"; error: string }
+);
+
+export interface MeasurementRecord {
+  receipt: Extract<MeasurementReceipt, { record_id: string }>;
+  payload: Measurement;
+}
+
+export type BackingRow = BackingSnapshot & { draft: boolean; backing_ref: BackingRef | null };
+export type MeasurementConflict = MeasurementRecord | {
+  conflict_id: string; backing_snapshot: Record<Side, BackingSnapshot>;
+};
+
 export interface V3HostMaterialsApi {
   list(): Promise<readonly Record<string, unknown>[]>;
   saveWithBackup(materialId: string, payload: Record<string, unknown>): Promise<{ backupKey: string | null }>;
   listBackups(materialId: string): Promise<readonly MaterialBackupRecord[]>;
+  submitMeasurement(payload: Measurement): Promise<MeasurementReceipt>;
+  listBackings(): Promise<readonly BackingRow[]>;
+  listInbox(): Promise<readonly MeasurementRecord[]>;
+  listRecipeValidations(): Promise<readonly MeasurementRecord[]>;
+  listConflicts(): Promise<readonly MeasurementConflict[]>;
 }
 
 export interface V3HostOpticalApi {
   getModelVersion(): string;
+  /** Input channels are 0–255 sRGB. Measurement reflectance ratios use a separate scale. */
   predictBatch(
     inputs: readonly { r: number; g: number; b: number }[],
     options?: { thicknessMm?: number },
@@ -166,7 +261,62 @@ export function createV3HostApi(options: CreateV3HostApiOptions): ManagedV3HostA
     },
   };
 
+  const matchesPluginScope = (scope: string): boolean =>
+    scope === moduleId || scope.startsWith(`${moduleId}:`);
+
+  const readMeasurements = async <T,>(path: string, field = "records", scoped = true): Promise<readonly T[]> => {
+    assertActive("materials");
+    const query = scoped ? `?source_scope_prefix=${encodeURIComponent(moduleId)}` : "";
+    const response = await requireFetch()(`${apiBase}/v3/${path}${query}`, { method: "GET" });
+    assertActive("materials");
+    if (!response.ok) throw new Error(`Failed to list ${path} (${response.status})`);
+    const data = await response.json();
+    assertActive("materials");
+    if (!Array.isArray(data[field])) throw new Error(`Invalid ${path} response`);
+    return data[field];
+  };
+
+  const nonEmptyString = (val: unknown): val is string =>
+    typeof val === "string" && val.trim().length > 0;
+
   const materialsApi: V3HostMaterialsApi = {
+    async submitMeasurement(payload) {
+      assertActive("materials");
+      if (!matchesPluginScope(payload.source_scope)) {
+        throw new Error(`Measurement source_scope must belong to ${moduleId}`);
+      }
+      const sanitized = { ...payload };
+      delete sanitized.allow_source_override;
+      const response = await requireFetch()(`${apiBase}/v3/measurements`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(sanitized),
+      });
+      assertActive("materials");
+      const raw = (await response.json().catch(() => null)) as (MeasurementReceipt & { detail?: unknown }) | null;
+      assertActive("materials");
+      if (
+        raw
+        && raw.source_scope === payload.source_scope
+        && raw.op_id === payload.op_id
+        && nonEmptyString(raw.payload_hash)
+        && (
+          (response.ok && (raw.status === "stored" || raw.status === "duplicate_stored")
+            && nonEmptyString(raw.record_id) && nonEmptyString(raw.revision))
+          || (response.status === 409 && raw.status === "conflict"
+            && nonEmptyString(raw.record_id) && nonEmptyString(raw.conflict_id))
+          || (response.status === 503 && raw.status === "storage_error" && nonEmptyString(raw.error))
+        )
+      ) return raw;
+      const detail = raw && "detail" in raw && raw.detail !== undefined
+        ? `: ${typeof raw.detail === "string" ? raw.detail : JSON.stringify(raw.detail)}`
+        : "";
+      throw new Error(`Measurement submission failed (${response.status})${detail}`);
+    },
+    listBackings: () => readMeasurements("backings", "backings", false),
+    listInbox: () => readMeasurements("measurements/inbox"),
+    listRecipeValidations: () => readMeasurements("recipe-validations"),
+    listConflicts: () => readMeasurements("measurements/conflicts"),
     async list() {
       assertActive("materials");
       const resp = await requireFetch()(`${apiBase}/v3/materials`, { method: "GET" });

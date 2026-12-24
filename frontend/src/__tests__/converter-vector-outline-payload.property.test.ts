@@ -137,6 +137,7 @@ describe("submitGenerate vector outline payload anchor (Task 1.2)", () => {
       } as never);
 
     seedVectorGenerateState(2.0);
+    useConverterStore.setState({ enable_inner_outline: true, inner_outline_width: 0.8 });
     await useConverterStore.getState().submitGenerate();
 
     expect(generateSpy).toHaveBeenCalledTimes(1);
@@ -145,6 +146,8 @@ describe("submitGenerate vector outline payload anchor (Task 1.2)", () => {
     expect(paramsArg.color_mode).toBe(ColorMode.EIGHT_COLOR);
     expect(paramsArg.enable_outline).toBe(true);
     expect(paramsArg.outline_width).toBe(2.0);
+    expect(paramsArg.enable_inner_outline).toBe(true);
+    expect(paramsArg.inner_outline_width).toBe(0.8);
     expect(paramsArg.device_profile_id).toBe("BambuStudio:bbl:bambu-lab-h2d:0.4");
 
     generateSpy.mockRestore();
@@ -169,6 +172,7 @@ describe("submitGenerate vector outline payload anchor (Task 1.2)", () => {
     );
 
     seedVectorPreviewState(2.0);
+    useConverterStore.setState({ enable_inner_outline: true, inner_outline_width: 0.8 });
     await useConverterStore.getState().submitPreview();
 
     expect(previewSpy).toHaveBeenCalledTimes(1);
@@ -177,5 +181,7 @@ describe("submitGenerate vector outline payload anchor (Task 1.2)", () => {
     expect(paramsArg.color_mode).toBe(ColorMode.EIGHT_COLOR);
     expect(paramsArg.enable_outline).toBe(true);
     expect(paramsArg.outline_width).toBe(2.0);
+    expect(paramsArg.enable_inner_outline).toBe(true);
+    expect(paramsArg.inner_outline_width).toBe(0.8);
   });
 });

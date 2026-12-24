@@ -1,6 +1,6 @@
 """Ticket directory assembly for the reproducible bug-report pipeline.
 
-反馈工单目录装配：同步部分（原图 / 生成产物 / LUT）+ 异步部分（耗材 zip、
+反馈工单目录装配：同步部分（原图 / 生成产物 / LUT）+ 异步部分（诊断、耗材 zip、
 index.md、summary.txt、上传官方反馈服务）+ 启动时清理。
 
 Design (`.kiro/specs/reproducible-bug-reports/design.md` §Components §5):
@@ -8,15 +8,15 @@ Design (`.kiro/specs/reproducible-bug-reports/design.md` §Components §5):
 * ``collect_sync_attachments`` copies complete source attachments in a worker
   thread before the HTTP handler returns; duration depends on the input size.
 * Async path ``finalize_ticket_async`` runs via FastAPI BackgroundTasks; it
-  packs ``materials.zip``, renders ``index.md`` / ``summary.txt``, and
+  collects diagnostics, packs ``materials.zip``, renders ``index.md`` / ``summary.txt``, and
   uploads the ticket to the official feedback server. All steps are independently try/except so a
   single failure downgrades the ticket to ``assembly_status='partial_failed'``
   but never crashes the background worker pool.
 * ``run_startup_cleanup`` purges bulky attachments that outlived their TTL
   and marks abandoned in-flight tickets as ``interrupted``.
 
-请求返回前在线程中完整复制源附件，耗时取决于输入大小；耗材 zip、
-渲染索引、上传工单）放后台任务。启动时清理按 TTL 删除大附件，并把异常残留
+请求返回前在线程中完整复制源附件，耗时取决于输入大小；诊断采集、耗材打包、
+渲染索引和上传工单放后台任务。启动时清理按 TTL 删除大附件，并把异常残留
 的装配中工单标为 interrupted。
 """
 
@@ -40,9 +40,10 @@ from api.feedback_config import (
     ticket_attachment_ttl_days,
 )
 from api.feedback_mime import guess_mime
-from api.feedback_hosted import submit_ticket_directory
+from api.feedback_hosted import select_upload_attachments, submit_ticket_directory
 from api.feedback_index import generate_index_markdown, generate_summary_text
 from api.feedback_materials_bundle import pack_materials
+from api.feedback_sources import collect_backend_diagnostics
 from api.feedback_time import now_beijing
 from api.file_bridge import SUPPORTED_UPLOAD_IMAGE_EXTENSIONS
 from api.structured_logging import get_logger
@@ -1509,20 +1510,13 @@ async def resubmit_ticket_async(ticket_dir: Path) -> dict[str, Any]:
 
 async def finalize_ticket_async(
     ticket_dir: Path,
-    file_registry,
-    session_store=None,
+    file_registry: Any,
+    session_store: Any = None,
 ) -> None:
-    """Background task: materials zip + index / summary + server upload.
+    """Collect diagnostics and materials, render the index and summary, then upload.
 
-    后台任务：打包耗材 zip、渲染 index/summary、上传到官方反馈服务；任一子步骤失败
-    整体降级为 ``partial_failed``，不终止流程。
-
-    ``session_store`` is currently unused; it is accepted so the task signature
-    can grow to include session-aware cleanup without forcing callers to
-    rebuild ``background_tasks.add_task(...)`` argument lists across the
-    codebase.
+    后台采集诊断、打包耗材、渲染索引和摘要，再上传工单。采集失败标记为 partial_failed。
     """
-    del session_store
     try:
         ticket_json_path = ticket_dir / "ticket.json"
         if not ticket_json_path.exists():
@@ -1547,6 +1541,23 @@ async def finalize_ticket_async(
         else:
             attachments = {}
             payload["attachments"] = attachments
+
+        # Resuming an interrupted ticket has no live registry. Keep its original archives.
+        if file_registry is not None:
+            try:
+                attachments.update(await asyncio.to_thread(
+                    collect_backend_diagnostics, ticket_dir, context, file_registry, session_store,
+                ))
+            except Exception as exc:
+                attachments["backend_diagnostics"] = {
+                    "status": "failed", "error_type": type(exc).__name__, "error_message": str(exc),
+                }
+                log.warning("Backend diagnostic collection failed.", extra={
+                    "event": "feedback_attachment_collection_failed", "attachment_kind": "backend_diagnostics",
+                    "ticket_id": ticket_id, "error_type": type(exc).__name__, "error_message": str(exc),
+                })
+        elif payload.get("assembly_status") == "interrupted" and "session_data" not in attachments:
+            partial = True
 
         source_results = attachments.get("source_files") or []
         session_files = (attachments.get("session_data") or {}).get("files") or []
@@ -1623,8 +1634,13 @@ async def finalize_ticket_async(
 
         # --- Index + summary ---
         try:
-            index_md = generate_index_markdown(ticket_id, ticket_dir, payload)
-            summary_txt = generate_summary_text(ticket_id, payload)
+            _, skipped_uploads = await asyncio.to_thread(select_upload_attachments, ticket_dir)
+            index_md = generate_index_markdown(
+                ticket_id, ticket_dir, payload, skipped_attachments=skipped_uploads,
+            )
+            summary_txt = generate_summary_text(
+                ticket_id, payload, skipped_attachments=skipped_uploads,
+            )
             (ticket_dir / "index.md").write_text(index_md, encoding="utf-8")
             (ticket_dir / "summary.txt").write_text(summary_txt, encoding="utf-8")
         except Exception as exc:

@@ -126,3 +126,53 @@ def test_invalid_explicit_source_slot_never_copies_the_first_material(source, tm
         writer.export()
     assert failure.value.layout["field"] == "filament_source_slots"
     assert not output.exists()
+
+
+@pytest.mark.parametrize("template_value", ["1", None, "0"])
+def test_bambu_3series_custom_template_disables_mixed_color_sublayer(
+    tmp_path, monkeypatch, template_value,
+):
+    template_path = tmp_path / "p3c-custom-template.3mf"
+    seed_writer = BambuStudio3MFWriter(
+        str(template_path), slicer="BambuStudio", printer_id="bambu-p3c", nozzle_size="0.4",
+    )
+    seed_writer.add_mesh(trimesh.creation.box(extents=(2, 2, 0.08)), "White", (255, 255, 255))
+    seed_writer.export()
+
+    patched_template = tmp_path / "p3c-custom-patched.3mf"
+    with ZipFile(template_path, "r") as src, ZipFile(patched_template, "w") as dst:
+        for info in src.infolist():
+            data = src.read(info.filename)
+            if info.filename == "Metadata/project_settings.config":
+                cfg = json.loads(data.decode("utf-8"))
+                if template_value is None:
+                    cfg.pop("enable_mixed_color_sublayer", None)
+                else:
+                    cfg["enable_mixed_color_sublayer"] = template_value
+                diffs = cfg.get("different_settings_to_system", [])
+                if diffs and isinstance(diffs[0], str):
+                    diffs[0] = ";".join(
+                        k for k in diffs[0].split(";") if k and k != "enable_mixed_color_sublayer"
+                    )
+                data = json.dumps(cfg).encode("utf-8")
+            dst.writestr(info, data)
+
+    monkeypatch.setattr(custom_3mf_templates, "_root", lambda: tmp_path / "templates")
+    record = custom_3mf_templates.import_template(
+        patched_template.read_bytes(), "P3C custom template",
+    )
+    output = tmp_path / "p3c-from-template.3mf"
+    writer = BambuStudio3MFWriter(
+        str(output),
+        slicer="BambuStudio",
+        printer_id="bambu-p3c",
+        nozzle_size="0.4",
+        custom_3mf_template_id=record["id"],
+    )
+    writer.add_mesh(trimesh.creation.box(extents=(2, 2, 0.08)), "White", (255, 255, 255))
+    writer.export()
+    with ZipFile(output) as archive:
+        project = json.loads(archive.read("Metadata/project_settings.config"))
+    process_overrides = set(project["different_settings_to_system"][0].split(";"))
+    assert project["enable_mixed_color_sublayer"] == "0"
+    assert "enable_mixed_color_sublayer" in process_overrides

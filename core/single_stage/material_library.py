@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import tempfile
 import uuid
@@ -12,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import wraps
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping, ParamSpec, Sequence, TypeVar
+from typing import Any, Callable, Iterator, ParamSpec, Sequence, TypeVar
 
 from api.structured_logging import get_logger
 from core.errors import MaterialSyncBusyError
@@ -54,6 +55,8 @@ def _write_material_json(path: Path, payload: dict[str, Any]) -> None:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, suffix=".tmp", delete=False) as temporary:
             temporary_path = Path(temporary.name)
             json.dump(payload, temporary, ensure_ascii=False, indent=2)
+            temporary.flush()
+            os.fsync(temporary.fileno())
         temporary_path.replace(path)
     finally:
         if temporary_path is not None:
@@ -134,6 +137,17 @@ class MaterialArchiveImportResult:
     """
 
     imported_materials: list[dict[str, Any]]
+
+
+def _valid_backing_ref(raw: Any) -> dict[str, Any] | None:
+    if raw is None:
+        return None
+    from pydantic import ValidationError
+    from .measurement import BackingRef
+    try:
+        return BackingRef.model_validate(raw).model_dump()
+    except (ValidationError, TypeError, ValueError):
+        return None
 
 
 def _material_summary_from_saved_archive(
@@ -278,6 +292,7 @@ def _saved_material_library_item_from_archive(
         "mean_delta_e": overall_validation.get("mean_delta_e"),
         "verification_count": verification_count,
         "verification_history": verification_history,
+        "backing_ref": _valid_backing_ref(archive_payload.get("backing_ref")),
         # Usage statistics (sidecar file, never gates main flow):
         # 使用次数（边车文件，缺失/损坏时回退为 0，不阻塞主流程）
         "usage_total": int(usage_payload.get("total") or 0),
@@ -332,6 +347,7 @@ def save_stage_a_material_archive(
     final_brand: str | None = None
     picker_metadata: dict[str, str] = {}
     verification_runs: list[dict[str, Any]] = []
+    existing_archive_payload: dict[str, Any] = {}
     if existing_directory_name:
         material_dir = material_files._resolve_material_dir(target_root, existing_directory_name)
         archive_path = material_dir / "material.json"
@@ -462,6 +478,8 @@ def save_stage_a_material_archive(
         # 正常流程不会触发；保留真实状态便于审计而非偷偷择一。
         image_source_label = "mixed"
     archive_payload = {
+        # Keep optional measurement evidence and device extensions across refits.
+        **existing_archive_payload,
         "schema_version": "1.1",
         "kind": "lumina_stage_a_material",
         "material_name": final_material_name,
@@ -772,10 +790,7 @@ class PreparedMaterialArchive:
         self, *, materials_dir: str | None = None,
         selected_display: dict[str, Any] | None = None,
         selected_channel: str | None = None,
-        selected_policy: Mapping[str, Any] | None = None,
         preserve_internal_paths: bool = False,
-        verified_public_catalog: bool = False,
-        verified_package_sha256: str | None = None,
     ) -> MaterialArchiveImportResult:
         from core.material_lut_synthesis import load_material_params, validate_stage_a_solver_parameters
         target_root = Path(materials_dir or material_files.MATERIALS_DIR)
@@ -786,6 +801,7 @@ class PreparedMaterialArchive:
         selected_material_id = self.selected_material_id
         imported_materials: list[dict[str, Any]] = []
         created_material_dirs: list[Path] = []
+        created_backing_files: list[Path] = []
         installed_packages: list[tuple[dict[str, Any], Path]] = []
         try:
             for staged_material_dir, publication_dir in zip(staged_material_dirs, self.publication_dirs, strict=True):
@@ -799,13 +815,6 @@ class PreparedMaterialArchive:
                 )
                 package = package_by_directory.get(relative_directory_name)
                 if package is not None:
-                    incoming_policy = (
-                        dict(selected_policy)
-                        if isinstance(selected_policy, Mapping)
-                        else {}
-                    )
-                    if selected_channel and "channel" not in incoming_policy:
-                        incoming_policy["channel"] = selected_channel
                     installed_dir = material_sync._installed_material_bundle_revision_path(
                         target_root=target_root,
                         package=package,
@@ -816,19 +825,6 @@ class PreparedMaterialArchive:
                             material_files._relative_directory_name(target_root, installed_dir),
                         )
                     ):
-                        merged_for_sync = (
-                            material_sync._merge_profile_export_policy_monotonic(
-                                package,
-                                incoming_policy,
-                            )
-                            if incoming_policy
-                            else package
-                        )
-                        material_sync._sync_installed_revision_policy(
-                            target_root=target_root,
-                            package=merged_for_sync,
-                            material_dir=installed_dir,
-                        )
                         continue
                 material_archive_path = staged_material_dir / "material.json"
                 if not material_archive_path.is_file():
@@ -869,26 +865,23 @@ class PreparedMaterialArchive:
                     target_root,
                     destination_name,
                 )
+                if "backing_snapshot" in archive_payload:
+                    from .measurement_store import import_backings
+                    created_backing_files.extend(import_backings(target_root, archive_payload))
+                elif archive_payload.get("backing_ref") is not None:
+                    from .measurement import BackingRef
+                    BackingRef.model_validate(archive_payload["backing_ref"])
                 destination_dir.parent.mkdir(parents=True, exist_ok=True)
                 # Prepared on this same filesystem, so readers see either no
                 # directory or the complete validated material, never half a copy.
                 material_access.publish_material(publication_dir, destination_dir)
                 created_material_dirs.append(destination_dir)
                 if package is not None:
-                    if selected_material_id and selected_display:
-                        package = {**package, "display": {**filament_display(package.get("display")), **filament_display(selected_display)}}
-                    incoming_policy = (
-                        dict(selected_policy)
-                        if isinstance(selected_policy, Mapping)
-                        else {}
-                    )
-                    if selected_channel and "channel" not in incoming_policy:
-                        incoming_policy["channel"] = selected_channel
-                    if incoming_policy:
-                        package = material_sync._merge_profile_export_policy_monotonic(
-                            package,
-                            incoming_policy,
-                        )
+                    if selected_material_id:
+                        if selected_display:
+                            package = {**package, "display": {**filament_display(package.get("display")), **filament_display(selected_display)}}
+                        if selected_channel:
+                            package = {**package, "channel": selected_channel}
                     installed_packages.append((package, destination_dir))
                 imported_materials.append(
                     _material_summary_from_saved_archive(
@@ -901,15 +894,21 @@ class PreparedMaterialArchive:
                 target_root=target_root,
                 installed_packages=installed_packages,
                 source="catalog" if selected_material_id else "package",
-                verified_public_catalog=bool(verified_public_catalog),
-                verified_package_sha256=verified_package_sha256,
             )
             material_files._invalidate_material_library_cache(target_root)
-        except Exception:
+        except Exception as exc:
+            leftover: list[str] = []
+            for created_backing in reversed(created_backing_files):
+                try:
+                    created_backing.unlink(missing_ok=True)
+                except OSError:
+                    leftover.append(str(created_backing))
             for created_dir in reversed(created_material_dirs):
                 parent_dir = created_dir.parent
                 shutil.rmtree(created_dir, ignore_errors=True)
                 material_files._prune_empty_parents(parent_dir, target_root)
+            if leftover and hasattr(exc, "add_note"):
+                exc.add_note(f"Import rollback left backing files: {', '.join(leftover)}")
             raise
 
         return MaterialArchiveImportResult(imported_materials=imported_materials)
@@ -1046,10 +1045,7 @@ def import_saved_stage_a_material_archives(
     selected_revision_id: str | None = None,
     selected_display: dict[str, Any] | None = None,
     selected_channel: str | None = None,
-    selected_policy: Mapping[str, Any] | None = None,
     preserve_internal_paths: bool = False,
-    verified_public_catalog: bool = False,
-    verified_package_sha256: str | None = None,
 ) -> MaterialArchiveImportResult:
     """Import a validated, staged archive into the local library."""
     target_root = Path(materials_dir or material_files.MATERIALS_DIR)
@@ -1060,11 +1056,7 @@ def import_saved_stage_a_material_archives(
     ) as prepared:
         return prepared.install(
             materials_dir=str(target_root), selected_display=selected_display,
-            selected_channel=selected_channel,
-            selected_policy=selected_policy,
-            preserve_internal_paths=preserve_internal_paths,
-            verified_public_catalog=verified_public_catalog,
-            verified_package_sha256=verified_package_sha256,
+            selected_channel=selected_channel, preserve_internal_paths=preserve_internal_paths,
         )
 
 
@@ -1132,7 +1124,11 @@ def list_saved_stage_a_material_archives(
             )
             stage_path = material_dir / stage_name
             snapshot.path_states[stage_path] = material_files._material_library_path_state(stage_path)
-            load_material_params(directory_name, materials_dir=str(target_root))
+            load_material_params(
+                directory_name,
+                materials_dir=str(target_root),
+                sync_by_directory=sync_metadata_by_directory,
+            )
             item = _saved_material_library_item_from_archive(
                 target_root,
                 material_dir,

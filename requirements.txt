@@ -1,4 +1,4 @@
---only-binary=fatcat-metadata,neroued-3mf,lumina-svg-core,neroued-vectorizer
+--only-binary=fatcat-metadata,neroued-3mf,lumina-svg-core,neroued-vectorizer,lumina-kernels
 
 pillow-heif>=0.18.0
 rawpy>=0.21.0
@@ -17,7 +17,7 @@ svgelements>=1.9.0
 shapely>=2.1.0
 mapbox-earcut
 # Required native SVG parse/clip runtime from the pinned standalone release.
-lumina-svg-core==0.3.5
+lumina-svg-core==0.3.6
 # Exact indexed triangulation for slicer-safe vector solids.
 manifold3d>=3.4.0
 # FastAPI backend dependencies
@@ -26,7 +26,9 @@ fastapi
 uvicorn
 httpx[socks]
 cryptography>=44.0.0,<46.0.0
-numba
+# Public kernels: https://github.com/MOVIBALE/lumina-kernels
+# Required kernels source: 5e468ff9632abb9c3572e7bc9a2600d03dc682d9.
+lumina-kernels==0.1.1
 msgpack
 # Runtime resource-aware task parallelism
 psutil>=5.9.8

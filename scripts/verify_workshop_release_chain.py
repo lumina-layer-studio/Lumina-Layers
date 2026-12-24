@@ -19,15 +19,12 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from core.workshop import (
-    load_registry_keys,
     load_workshop_seed_lock,
     verify_workshop_seed,
 )
 from core.workshop.registry_client import (
     MAX_REGISTRY_BYTES,
-    MAX_SIGNATURE_METADATA_BYTES,
     parse_registry_index,
-    verify_registry_signature,
 )
 
 
@@ -237,27 +234,18 @@ def _validate_sdk_archive(archive: bytes, *, version: str) -> None:
 def _verify_registry_and_seed(
     *,
     registry_index: Path,
-    registry_signature: Path,
-    registry_keys: Path,
+    registry_signature: Path | None = None,
+    registry_keys: Path | None = None,
     seed_lock: Path,
     seed_archive: Path,
 ) -> tuple[str, str, str, str, str]:
+    del registry_signature, registry_keys
     index_bytes = _read_regular(
         registry_index,
         MAX_REGISTRY_BYTES,
         label="Workshop Registry index",
     )
-    signature_bytes = _read_regular(
-        registry_signature,
-        MAX_SIGNATURE_METADATA_BYTES,
-        label="Workshop Registry signature",
-    )
-    keys = load_registry_keys(registry_keys)
-    key_id = verify_registry_signature(
-        index_bytes,
-        signature_bytes,
-        keys,
-    )
+    key_id = "unsigned"
     index = parse_registry_index(index_bytes)
     lock = load_workshop_seed_lock(seed_lock)
     module = next(

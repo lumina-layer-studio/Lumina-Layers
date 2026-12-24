@@ -26,7 +26,7 @@ REQUIREMENTS = Path(__file__).resolve().parents[1] / "requirements.txt"
 OPTIONAL_IMAGE_DECODERS = frozenset({"pillow-heif", "rawpy"})
 NATIVE_MODULES = (
     "fatcat_metadata", "fatcat_metadata_neroued", "neroued_3mf",
-    "lumina_svg_core", "neroued_vectorizer",
+    "lumina_svg_core", "neroued_vectorizer", "lumina_kernels",
 )
 
 
@@ -105,6 +105,10 @@ def check_backend_dependencies() -> list[str]:
             issues.append(f"{name}: cannot load module ({type(exc).__name__}: {exc})")
     if issues:
         return issues
+
+    for name in ("trace_mask", "rasterize_touched", "project_plate"):
+        if not callable(getattr(modules["lumina_kernels"], name, None)):
+            issues.append(f"lumina-kernels: missing entry point {name}")
 
     adapter = modules["fatcat_metadata_neroued"]
     for name in ("apply_root_model_metadata", "apply_metadata_components"):

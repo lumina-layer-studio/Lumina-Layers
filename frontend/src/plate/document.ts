@@ -108,7 +108,8 @@ export function validateDocument(document: ProjectDocument): void {
     for (const value of [object.transform.xMm, object.transform.yMm, object.transform.rotationDeg]) {
       if (!Number.isFinite(value)) throw new Error("Invalid object transform");
     }
-    if (!Number.isFinite(object.outline.widthMm) || object.outline.widthMm < 0) {
+    if (!Number.isFinite(object.outline.widthMm) || object.outline.widthMm < 0 ||
+        (object.outline.innerWidthMm !== undefined && (!Number.isFinite(object.outline.innerWidthMm) || object.outline.innerWidthMm < 0))) {
       throw new Error("Invalid outline width");
     }
     if (!object.workingImage.assetId || !Number.isSafeInteger(object.workingImage.revision) || object.workingImage.revision < 0) {

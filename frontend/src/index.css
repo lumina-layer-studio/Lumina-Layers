@@ -582,14 +582,14 @@ body.lumina-canvas-orbiting [data-widget-id] {
   color: var(--color-slate-400);
 }
 
-.material-library-workspace .material-library-card:is([aria-expanded="true"], [aria-pressed="true"]),
-.lut-library-workspace .material-library-card[aria-expanded="true"] {
+.material-library-workspace .material-library-card:is([aria-expanded="true"], [aria-pressed="true"], [data-active="true"]),
+.lut-library-workspace .material-library-card:is([aria-expanded="true"], [data-active="true"]) {
   background: var(--color-slate-200);
   border-color: var(--color-slate-300);
 }
 
-.dark .material-library-workspace .material-library-card:is([aria-expanded="true"], [aria-pressed="true"]),
-.dark .lut-library-workspace .material-library-card[aria-expanded="true"] {
+.dark .material-library-workspace .material-library-card:is([aria-expanded="true"], [aria-pressed="true"], [data-active="true"]),
+.dark .lut-library-workspace .material-library-card:is([aria-expanded="true"], [data-active="true"]) {
   background: var(--color-slate-700);
   border-color: var(--color-slate-500);
 }

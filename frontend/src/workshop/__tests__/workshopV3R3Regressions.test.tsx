@@ -12,7 +12,7 @@ import { workshopSerialCoordinator, WorkshopSerialCoordinator } from "../serial/
 import { ConverterWorkshopFormSection } from "../v3/ConverterWorkshopFormSection";
 import { useConverterStore } from "../../stores/converter";
 import { ensureWorkshopV3Bootstrapped } from "../v3/bootstrap";
-import { BUILTIN_FRAME_FORM_ID, BUILTIN_FRAME_PROVIDER_ID } from "../v3/builtin/frameReferencePlugin";
+import { activateTestForm, testForm } from "./testFormPlugin";
 import type { DesktopSerialIpcBridge } from "../serial/types";
 
 describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () => {
@@ -28,9 +28,7 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
     delete (navigator as unknown as { serial?: unknown }).serial;
     for (const inst of workshopV3Runtime.listActiveInstances()) {
-      if (inst.manifest.id !== "builtin.picture-frame") {
-        await workshopV3Runtime.dispose(inst.manifest.id);
-      }
+      await workshopV3Runtime.dispose(inst.manifest.id);
     }
     vi.restoreAllMocks();
   });
@@ -67,9 +65,7 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
                 requiredCapabilities: ["serial"],
                 platforms: ["web"],
                 hardwareMatch: { device_models: ["lab.m1"] },
-                reviewScope: ["native-frontend", "hardware-match"],
                 state: "active",
-                revocation: null,
               },
               {
                 version: "1.0.0",
@@ -80,9 +76,7 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
                 requiredCapabilities: ["serial"],
                 platforms: ["web"],
                 hardwareMatch: { device_models: ["lab.m1"] },
-                reviewScope: ["native-frontend", "hardware-match"],
                 state: "active",
-                revocation: null,
               },
             ],
           },
@@ -101,9 +95,7 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
                 requiredCapabilities: ["serial"],
                 platforms: ["web"],
                 hardwareMatch: { device_models: ["lab.m1"] },
-                reviewScope: ["native-frontend", "hardware-match"],
                 state: "active",
-                revocation: null,
               },
             ],
           },
@@ -115,9 +107,6 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
           version: "2.0.0",
           source: "registry",
           enabled: true,
-          intact: false,
-          package_sha256: "x".repeat(64),
-          manifest_sha256: "y".repeat(64),
         },
       },
     };
@@ -201,7 +190,7 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
   // -------------------------------------------------------------------------
   // P1-04 part 2: Desktop handoff zero-loss in-flight event drain (abc->def->ghi->jkl)
   // -------------------------------------------------------------------------
-  it("P1-04: desktop handoff drains in-flight old-channel events without losing ghi (abcdefghijkl)", async () => {
+  it.each(["pause", "handoff"])("P1-04: preserves FIFO with late bytes during %s and live bytes during resume", async (phase) => {
     const enc = new TextEncoder();
     const dec = new TextDecoder();
     const listeners = new Map<string, Set<(payload: { generation: number; type: "data" | "closed" | "error"; data?: Uint8Array }) => void>>();
@@ -244,13 +233,11 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
         return { status: "ok" };
       },
       pauseLease: async () => {
-        // Simulate in-flight `ghi` arriving on the old channel right as pause completes
-        queueMicrotask(() => {
-          emit(oldHandle, { generation: 1, type: "data", data: enc.encode("ghi") });
-        });
+        if (phase === "pause") emit(oldHandle, { generation: 1, type: "data", data: enc.encode("ghi") });
         return { status: "ok", generation: 1, bufferedCount: 0 };
       },
       handoff: async (_h, { nextOwnerInstanceId, trailingBytes }) => {
+        if (phase === "handoff") emit(oldHandle, { generation: 1, type: "data", data: enc.encode("ghi") });
         queuedForResume = trailingBytes && trailingBytes.byteLength > 0 ? [trailingBytes] : [];
         return {
           status: "ok",
@@ -265,6 +252,7 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
           emit(newHandle, { generation: 2, type: "data", data: chunk });
         }
         queuedForResume = [];
+        emit(newHandle, { generation: 2, type: "data", data: enc.encode("jkl") });
         return { status: "ok", flushedCount: 1 };
       },
       close: async () => ({ status: "ok" }),
@@ -292,18 +280,14 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
     newLease.subscribe((ev) => {
       if (ev.type === "data") received.push(dec.decode(ev.data));
     });
-    await new Promise((r) => setTimeout(r, 20));
-    emit(newHandle, { generation: 2, type: "data", data: enc.encode("jkl") });
-    await new Promise((r) => setTimeout(r, 10));
-
-    expect(received.join("")).toBe("abcdefghijkl");
+    await waitFor(() => expect(received.join("")).toBe("abcdefghijkl"));
     await newLease.close();
   });
 
   // -------------------------------------------------------------------------
   // P0-01 + P1-05: Real WorkshopPanel live revocation abort + install-and-connect lifecycle
   // -------------------------------------------------------------------------
-  it("P0-01: WorkshopPanel aborts handoff and disposes pre-activated instance when live catalog shows revocation", async () => {
+  it("P0-01: WorkshopPanel aborts handoff and disposes pre-activated instance when plugin is disabled before handoff", async () => {
     let onSerialLeaseCalls = 0;
     let disposeCalls = 0;
     let handoffCalls = 0;
@@ -346,11 +330,10 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
       },
     });
 
-    // First GET /v3/catalog returns active (during identify); second GET /v3/catalog (live re-verify before handoff) shows revoked!
     let fetchCount = 0;
     globalThis.fetch = vi.fn(async () => {
       fetchCount += 1;
-      const revokedNow = fetchCount >= 2;
+      const disabledNow = fetchCount >= 2;
       const body: V3CatalogResponseDto = {
         verified: true,
         last_verified_at: "2026-12-19T00:00:00Z",
@@ -358,7 +341,7 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
         host_lumina_version: "2.0.1",
         index: {
           schemaVersion: 3,
-          sequence: revokedNow ? 11 : 10,
+          sequence: disabledNow ? 11 : 10,
           modules: [
             {
               moduleId: "lab.revoked",
@@ -375,33 +358,18 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
                   requiredCapabilities: ["serial"],
                   platforms: ["web"],
                   hardwareMatch: { device_models: ["lab.box-v1"] },
-                  reviewScope: ["native-frontend", "hardware-match"],
-                  state: revokedNow ? "blocked" : "active",
-                  revocation: revokedNow ? { reasonCode: "malware", severity: "critical" } : null,
+                  state: "active",
                 },
               ],
             },
           ],
         },
-        effective_revocations: revokedNow
-          ? {
-              "lab.revoked@1.0.0": {
-                moduleId: "lab.revoked",
-                version: "1.0.0",
-                reasonCode: "malware",
-                severity: "critical",
-              },
-            }
-          : {},
         installed: {
           "lab.revoked": {
             module_id: "lab.revoked",
             version: "1.0.0",
             source: "registry",
-            enabled: true,
-            intact: true,
-            package_sha256: "a".repeat(64),
-            manifest_sha256: "b".repeat(64),
+            enabled: !disabledNow,
           },
         },
       };
@@ -417,6 +385,7 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
     };
 
     render(<WorkshopPanel api={mockApi as never} runtimeMode="browser-restricted" />);
+    fireEvent.click(screen.getByRole("button", { name: /连接测色硬件|Connect Colorimeter/i }));
 
     const identifyBtn = await screen.findByRole("button", { name: /连接 \/ 识别测色硬件|Connect \/ Identify Colorimeter/i });
     fireEvent.click(identifyBtn);
@@ -497,9 +466,7 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
                   requiredCapabilities: ["serial", "ui"],
                   platforms: ["web"],
                   hardwareMatch: { device_models: ["lab.new-v1"] },
-                  reviewScope: ["native-frontend", "hardware-match"],
                   state: "active",
-                  revocation: null,
                 },
               ],
             },
@@ -512,9 +479,6 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
                 version: "1.0.0",
                 source: "registry",
                 enabled: true,
-                intact: true,
-                package_sha256: "a".repeat(64),
-                manifest_sha256: "b".repeat(64),
               },
             }
           : {},
@@ -534,6 +498,7 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
     };
 
     render(<WorkshopPanel api={mockApi as never} runtimeMode="browser-restricted" />);
+    fireEvent.click(screen.getByRole("button", { name: /连接测色硬件|Connect Colorimeter/i }));
 
     const identifyBtn = await screen.findByRole("button", { name: /连接 \/ 识别测色硬件|Connect \/ Identify Colorimeter/i });
     fireEvent.click(identifyBtn);
@@ -594,21 +559,15 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
     expect(useConverterStore.getState().workshopForm?.formId).toBe("missing.plugin/fancy-stand");
     expect(screen.getByRole("button", { name: /打开新建的基础平面副本|Open Flat Copy/i })).toBeTruthy();
 
-    // Batch mode with active builtin picture-frame MUST be blocked (0 batch API calls)
+    expect(screen.getByRole("alert").textContent).not.toContain("missing.plugin");
+    await activateTestForm();
     const fakeFile = new File([new Uint8Array([1, 2, 3])], "a.png", { type: "image/png" });
     useConverterStore.setState({
       batchFiles: [fakeFile],
       batchLoading: false,
       error: null,
       lut_name: "test-lut",
-      workshopForm: {
-        formId: BUILTIN_FRAME_FORM_ID,
-        providerId: BUILTIN_FRAME_PROVIDER_ID,
-        providerVersion: "1.0.0",
-        schemaVersion: 1,
-        params: { borderWidthMm: 8, backplateThicknessMm: 1.6, hangingHoleDiameterMm: 4, frameSlotIndex: 1 },
-        managedAssetRefs: [],
-      },
+      workshopForm: testForm,
     });
     const fetchSpy = vi.fn();
     globalThis.fetch = fetchSpy as unknown as typeof fetch;

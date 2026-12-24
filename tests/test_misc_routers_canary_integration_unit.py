@@ -630,7 +630,7 @@ class TestVectorizeImageCanary:
         assert response.status_code == 504
         assert response.json()["detail"]["code"] == "processing_timeout"
         assert response.json()["detail"]["recoverable"] is True
-        assert str(tmp_path) not in response.text
+        assert str(tmp_path) in response.text
         mock_pool.submit.assert_awaited_once()
         records = _records_for_event(caplog, "vectorize_image_failed")
         assert len(records) == 1

@@ -1,5 +1,5 @@
 import type { SerialErrorCode, SerialLeaseEvent, SerialLeaseHandle } from "./types";
-import { HELLO_BAUD_RATE, MAX_HELLO_TOTAL_BYTES } from "./helloProtocol";
+import { HELLO_BAUD_RATE, MAX_HANDOFF_BUFFER_BYTES } from "./helloProtocol";
 
 const CLOSE_WRITE_DRAIN_MS = 200;
 
@@ -62,7 +62,7 @@ export interface ManagedWebSerialLease extends SerialLeaseHandle {
  * Manages one exclusively opened Web Serial port with:
  * - A single bounded receive queue that preserves bytes arriving while no listener is attached
  *   (e.g., during handoff confirmation), delivering them in FIFO order on new owner subscribe;
- * - Abortable writer teardown so a stalled write NEVER hangs past the 3s probe timeout;
+ * - Abortable writer teardown so a stalled write NEVER hangs past the probe timeout;
  * - Clean `cancel reader -> abort writer -> unlock -> close` teardown;
  * - Atomic ownership handoff with owner-change notification.
  */
@@ -75,6 +75,7 @@ export class WebSerialLeaseController {
   private leaseId: string;
   private open = false;
   private closing = false;
+  private closePromise?: Promise<void>;
   private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   private activeWriter: WritableStreamDefaultWriter<Uint8Array> | null = null;
   private readLoopPromise: Promise<void> | null = null;
@@ -118,9 +119,9 @@ export class WebSerialLeaseController {
 
   private enqueueReceiveChunk(chunk: Uint8Array, prepend = false): boolean {
     if (chunk.byteLength === 0) return true;
-    if (this.receiveQueueBytes + chunk.byteLength > MAX_HELLO_TOTAL_BYTES) {
+    if (this.receiveQueueBytes + chunk.byteLength > MAX_HANDOFF_BUFFER_BYTES) {
       this.emit({ type: "error", error: "serial_data_overflow" });
-      void this.closePort("serial_data_overflow");
+      void this.closePort("serial_data_overflow").catch(() => {});
       return false;
     }
     const copy = new Uint8Array(chunk);
@@ -145,8 +146,8 @@ export class WebSerialLeaseController {
           if (done) break;
           if (value && value.byteLength > 0) {
             const bytes = new Uint8Array(value);
-            if (this.listeners.size === 0) {
-              // Preserve arriving bytes in bounded queue during handoff/confirmation window.
+            if (this.listeners.size === 0 || this.receiveQueue.length > 0) {
+              // Preserve arriving bytes in bounded FIFO queue until any queued prefix drains.
               this.enqueueReceiveChunk(bytes, false);
             } else {
               this.emit({ type: "data", data: bytes });
@@ -258,11 +259,10 @@ export class WebSerialLeaseController {
         assertCurrent();
         this.listeners.add(listener);
         if (this.receiveQueue.length > 0) {
-          const queued = this.receiveQueue.splice(0);
-          this.receiveQueueBytes = 0;
           queueMicrotask(() => {
-            if (this.leaseId !== boundLeaseId || !this.open || this.closing) return;
-            for (const bytes of queued) {
+            if (this.leaseId !== boundLeaseId || !this.open || this.closing || this.listeners.size === 0) return;
+            this.receiveQueueBytes = 0;
+            for (const bytes of this.receiveQueue.splice(0)) {
               this.emit({ type: "data", data: bytes });
             }
           });
@@ -271,12 +271,16 @@ export class WebSerialLeaseController {
           this.listeners.delete(listener);
         };
       },
-      close: async () => {
-        if (this.leaseId !== boundLeaseId) return;
-        await this.closePort("closed_by_owner");
-      },
+      close: () => this.leaseId === boundLeaseId ? this.closePort("closed_by_owner") : Promise.resolve(),
       handoffTo: (nextOwnerInstanceId: string, trailingBytes?: Uint8Array) => {
         assertCurrent();
+        if (trailingBytes && trailingBytes.byteLength > 0) {
+          if (this.receiveQueueBytes + trailingBytes.byteLength > MAX_HANDOFF_BUFFER_BYTES) {
+            this.emit({ type: "error", error: "serial_data_overflow" });
+            void this.closePort("serial_data_overflow").catch(() => {});
+            throw new Error("serial_data_overflow");
+          }
+        }
         const prevOwner = this.ownerInstanceId;
         this.listeners.clear();
         this.ownerInstanceId = nextOwnerInstanceId;
@@ -296,8 +300,11 @@ export class WebSerialLeaseController {
     return handle;
   }
 
-  async closePort(reason = "closed"): Promise<void> {
-    if (this.closing) return;
+  closePort(reason = "closed"): Promise<void> {
+    return this.closePromise ??= this.finishClose(reason);
+  }
+
+  private async finishClose(reason: string): Promise<void> {
     this.closing = true;
     this.open = false;
     this.receiveQueue = [];
@@ -345,11 +352,10 @@ export class WebSerialLeaseController {
     }
     try {
       await this.port.close();
-    } catch {
-      // Port may already be physically unplugged.
+      this.emit({ type: "closed", reason });
+    } finally {
+      this.listeners.clear();
     }
-    this.emit({ type: "closed", reason });
-    this.listeners.clear();
   }
 }
 

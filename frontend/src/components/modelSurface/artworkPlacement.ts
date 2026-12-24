@@ -20,7 +20,9 @@ export interface ArtworkPlacementDragUpdateInput {
   snapThresholdMm?: number;
 }
 
-interface ArtworkCoverSizeInput {
+interface ArtworkPlacementSizeInput {
+  mode: ModelSurfacePlacement["mode"];
+  rotationDeg: number;
   sourceWidth: number;
   sourceHeight: number;
   availableWidth: number;
@@ -28,22 +30,14 @@ interface ArtworkCoverSizeInput {
   scale: number;
 }
 
-interface ArtworkCoverSizeMmInput {
+interface ArtworkPlacementSizeMmInput {
+  mode: ModelSurfacePlacement["mode"];
+  rotationDeg: number;
   sourceWidth: number;
   sourceHeight: number;
   availableWidthMm: number;
   availableHeightMm: number;
   scale: number;
-}
-
-interface ArtworkPlacementSizeInput extends ArtworkCoverSizeInput {
-  mode: ModelSurfacePlacement["mode"];
-  rotationDeg: number;
-}
-
-interface ArtworkPlacementSizeMmInput extends ArtworkCoverSizeMmInput {
-  mode: ModelSurfacePlacement["mode"];
-  rotationDeg: number;
 }
 
 interface ArtworkCanvasTransformInput {
@@ -283,24 +277,6 @@ export function computeArtworkCanvasTransform({
   };
 }
 
-export function computeArtworkCoverDrawSize({
-  sourceWidth,
-  sourceHeight,
-  availableWidth,
-  availableHeight,
-  scale,
-}: ArtworkCoverSizeInput): { width: number; height: number } {
-  return computeArtworkPlacementDrawSize({
-    sourceWidth,
-    sourceHeight,
-    availableWidth,
-    availableHeight,
-    scale,
-    mode: "edge_to_edge",
-    rotationDeg: 0,
-  });
-}
-
 export function computeArtworkPlacementDrawSize({
   sourceWidth,
   sourceHeight,
@@ -432,24 +408,6 @@ export function computeSurfacePreviewOffsetMm(widthMm: number, heightMm: number)
     SURFACE_PREVIEW_OFFSET_MIN_MM,
     SURFACE_PREVIEW_OFFSET_MAX_MM,
   );
-}
-
-export function computeArtworkCoverDrawSizeMm({
-  sourceWidth,
-  sourceHeight,
-  availableWidthMm,
-  availableHeightMm,
-  scale,
-}: ArtworkCoverSizeMmInput): { width: number; height: number } {
-  return computeArtworkPlacementDrawSizeMm({
-    sourceWidth,
-    sourceHeight,
-    availableWidthMm,
-    availableHeightMm,
-    scale,
-    mode: "edge_to_edge",
-    rotationDeg: 0,
-  });
 }
 
 export function computeArtworkPlacementDrawSizeMm({

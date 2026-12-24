@@ -1,7 +1,10 @@
+import type { WorkshopInstallSource } from "../runtime/health";
 import type { SerialLeaseHandle } from "../serial/types";
-import { createV3HostApi, type ManagedV3HostApi, type V3PluginHostApi } from "./hostApi";
+import { createV3HostApi, type ManagedV3HostApi, type MeasurementJobOffer, type V3PluginHostApi } from "./hostApi";
 import type { V3ContributionSlot } from "./registry";
 import type { WorkflowSnapshot } from "./workflowTypes";
+
+export type { MeasurementJobOffer } from "./hostApi";
 
 export interface V3PluginManifest {
   manifestVersion: 3;
@@ -11,7 +14,7 @@ export interface V3PluginManifest {
   nativeApi: { min: string; maxExclusive: string };
   requiredCapabilities?: readonly string[];
   optionalCapabilities?: readonly string[];
-  source: "registry" | "local-dev" | "builtin";
+  source: WorkshopInstallSource | "local-dev" | "builtin";
   localDevId?: string;
 }
 
@@ -22,6 +25,7 @@ export interface V3PluginModuleExports {
     container: HTMLElement,
     toolbar?: HTMLElement | null,
   ): (() => void) | void;
+  onJobOffer?(offer: MeasurementJobOffer | null): Promise<void> | void;
   onSerialLease?(lease: SerialLeaseHandle): Promise<void> | void;
   dispose?(): Promise<void> | void;
 }
@@ -33,6 +37,8 @@ export interface ActivateV3Options {
   fetchImpl?: typeof fetch;
   onNotify?: (level: "info" | "success" | "warning" | "error", message: string) => void;
   cacheBustToken?: string;
+  reuseActive?: boolean;
+  expectedGeneration?: number;
 }
 
 interface ActivePluginInstance {
@@ -43,6 +49,7 @@ interface ActivePluginInstance {
   readonly managedHost: ManagedV3HostApi;
   readonly abortController: AbortController;
   readonly activeMounts: Map<string, () => void>;
+  jobOffer?: MeasurementJobOffer | null;
   desktopSerialOwnerId?: string | null;
   disposed: boolean;
 }
@@ -171,6 +178,19 @@ export class WorkshopV3Runtime {
     );
 
     return this.enqueueModuleOp(manifest.id, async () => {
+      if (
+        options.expectedGeneration !== undefined
+        && (this.moduleGenerations.get(manifest.id) ?? 0) !== options.expectedGeneration
+      ) {
+        throw new Error(`Workshop v3 activation superseded for ${manifest.id}`);
+      }
+      if (options.reuseActive) {
+        const active = this.getActiveInstance(manifest.id);
+        if (active) {
+          if (active.manifest.version !== manifest.version) throw new Error("active_instance_version_stale");
+          return active.instanceKey;
+        }
+      }
       await this.disposeImmediate(manifest.id);
 
       this.generation += 1;
@@ -287,11 +307,152 @@ export class WorkshopV3Runtime {
     return unmount;
   }
 
+  getModuleGeneration(moduleId: string): number {
+    return this.moduleGenerations.get(moduleId) ?? 0;
+  }
+
+  snapshotModuleGenerations(): Map<string, number> {
+    return new Map(this.moduleGenerations);
+  }
+
+  snapshotActiveInstances(): Map<string, { instanceKey: string; generation: number }> {
+    const out = new Map<string, { instanceKey: string; generation: number }>();
+    for (const [id, inst] of this.instances) {
+      if (!inst.disposed && !inst.abortController.signal.aborted) {
+        out.set(id, { instanceKey: inst.instanceKey, generation: inst.generation });
+      }
+    }
+    return out;
+  }
+
+  waitForInstanceReady(moduleId: string, expectedInstanceKey: string): Promise<boolean> {
+    return this.enqueueModuleOp(moduleId, async () => {
+      const inst = this.instances.get(moduleId);
+      return Boolean(
+        inst
+        && !inst.disposed
+        && !inst.abortController.signal.aborted
+        && this.moduleGenerations.get(moduleId) === inst.generation
+        && inst.instanceKey === expectedInstanceKey,
+      );
+    });
+  }
+
+  hasDesktopSerialOwner(moduleId: string, expectedInstanceKey?: string): boolean {
+    const inst = this.instances.get(moduleId);
+    return Boolean(
+      inst
+      && !inst.disposed
+      && !inst.abortController.signal.aborted
+      && (!expectedInstanceKey || inst.instanceKey === expectedInstanceKey)
+      && inst.desktopSerialOwnerId,
+    );
+  }
+
   bindDesktopSerialOwner(moduleId: string, hostOwnerInstanceId: string): void {
     const inst = this.instances.get(moduleId);
     if (!inst || inst.disposed) return;
     inst.desktopSerialOwnerId = hostOwnerInstanceId;
     inst.managedHost.bindDesktopSerialOwner(hostOwnerInstanceId);
+  }
+
+  bindDesktopSerialOwnerIfMatch(
+    moduleId: string,
+    expectedInstanceKey: string,
+    hostOwnerInstanceId: string,
+  ): boolean {
+    const inst = this.instances.get(moduleId);
+    if (
+      !inst
+      || inst.disposed
+      || inst.abortController.signal.aborted
+      || this.moduleGenerations.get(moduleId) !== inst.generation
+      || inst.instanceKey !== expectedInstanceKey
+    ) {
+      return false;
+    }
+    inst.desktopSerialOwnerId = hostOwnerInstanceId;
+    inst.managedHost.bindDesktopSerialOwner(hostOwnerInstanceId);
+    return true;
+  }
+
+  async disposeIfInstance(moduleId: string, expectedInstanceKey: string): Promise<boolean> {
+    const active = this.instances.get(moduleId);
+    if (active && !active.disposed && active.instanceKey === expectedInstanceKey) {
+      this.generation += 1;
+      this.moduleGenerations.set(moduleId, this.generation);
+      active.managedHost.revokePermissionsAndRegistrations();
+      active.abortController.abort();
+    }
+    return this.enqueueModuleOp(moduleId, async () => {
+      const inst = this.instances.get(moduleId);
+      if (!inst || inst.instanceKey !== expectedInstanceKey) return false;
+      await this.disposeInstance(inst);
+      return true;
+    });
+  }
+
+  getJobOffer(moduleId: string): MeasurementJobOffer | null {
+    return this.instances.get(moduleId)?.jobOffer ?? null;
+  }
+
+  activeMeasurementModule(): string | undefined {
+    let candidate: string | undefined;
+    for (const [id, inst] of this.instances) {
+      if (inst.disposed || !inst.exports.onJobOffer || !inst.managedHost.hasCapability("materials")) continue;
+      candidate ??= id;
+      if (inst.managedHost.hasCapability("serial") && inst.managedHost.api.serial.getActiveLeases().some(lease => lease.isOpen)) {
+        return id;
+      }
+    }
+    return candidate;
+  }
+
+  listActiveMeasurementCandidates(): Array<{ moduleId: string; instanceKey: string; version: string; hasOpenSerial: boolean }> {
+    const out: Array<{ moduleId: string; instanceKey: string; version: string; hasOpenSerial: boolean }> = [];
+    for (const [id, inst] of this.instances) {
+      if (inst.disposed || !inst.exports.onJobOffer) continue;
+      const hasOpenSerial =
+        inst.managedHost.hasCapability("serial")
+        && inst.managedHost.api.serial.getActiveLeases().some(lease => lease.isOpen);
+      out.push({ moduleId: id, instanceKey: inst.instanceKey, version: inst.manifest.version, hasOpenSerial });
+    }
+    out.sort((a, b) => Number(b.hasOpenSerial) - Number(a.hasOpenSerial));
+    return out;
+  }
+
+  dispatchJobOffer(
+    moduleId: string,
+    offer: MeasurementJobOffer | null,
+    options: { expectedInstanceKey?: string; shouldCancel?: () => boolean } = {},
+  ): Promise<boolean> {
+    // Resolve the instance inside the activation queue. Pending submissions keep their own payload.
+    return this.enqueueModuleOp(moduleId, async () => {
+      if (options.shouldCancel?.()) return false;
+      const inst = this.instances.get(moduleId);
+      if (
+        !inst
+        || inst.disposed
+        || inst.abortController.signal.aborted
+        || this.moduleGenerations.get(moduleId) !== inst.generation
+        || (options.expectedInstanceKey && inst.instanceKey !== options.expectedInstanceKey)
+        || !inst.exports.onJobOffer
+        || !inst.managedHost.hasCapability("materials")
+      ) {
+        return false;
+      }
+      await inst.exports.onJobOffer(offer);
+      if (
+        inst.disposed
+        || inst.abortController.signal.aborted
+        || this.instances.get(moduleId) !== inst
+        || this.moduleGenerations.get(moduleId) !== inst.generation
+      ) {
+        return false;
+      }
+      inst.jobOffer = offer;
+      return true;
+    });
   }
 
   async attachSerialLease(moduleId: string, lease: SerialLeaseHandle): Promise<void> {
@@ -355,6 +516,11 @@ export class WorkshopV3Runtime {
   async dispose(moduleId: string): Promise<void> {
     this.generation += 1;
     this.moduleGenerations.set(moduleId, this.generation);
+    const active = this.instances.get(moduleId);
+    if (active && !active.disposed) {
+      active.managedHost.revokePermissionsAndRegistrations();
+      active.abortController.abort();
+    }
     return this.enqueueModuleOp(moduleId, () => this.disposeImmediate(moduleId));
   }
 

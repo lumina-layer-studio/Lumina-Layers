@@ -102,3 +102,19 @@ test('generated-file save dialog starts in the configured directory', async () =
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('manual directory selection and reset affect only exports, startup sync preserves memory', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lumina-default-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dialogDirectories = require('../dialog-directory-store.cjs').createDialogDirectoryStore(root);
+  const ctx = { ...trustedContext(), dialogDirectories, state: createGeneratedFileDirectoryState() };
+  dialogDirectories.rememberPath('project', root);
+  dialogDirectories.rememberPath('export_output', root);
+  setGeneratedFileDirectory({ ...ctx, directory: os.tmpdir() });
+  assert.equal(dialogDirectories.resolveInitialDirectory('export_output'), root);
+  await pickGeneratedFileDirectory({ ...ctx, showOpenDialog: async () => ({ filePaths: [os.tmpdir()] }) });
+  assert.equal(dialogDirectories.resolveInitialDirectory('export_output'), path.normalize(os.tmpdir()));
+  setGeneratedFileDirectory({ ...ctx, directory: '' });
+  assert.equal(dialogDirectories.resolveInitialDirectory('export_output'), undefined);
+  assert.equal(dialogDirectories.resolveInitialDirectory('project'), root);
+});

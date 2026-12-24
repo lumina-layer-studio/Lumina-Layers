@@ -93,6 +93,7 @@ describe("resource identity and details", () => {
     }]} />);
     expect(screen.queryByText("原始实测档案")).toBeNull();
     expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.getByTestId("library-card-contributor")).toHaveTextContent("旧资料署名");
     fireEvent.click(screen.getByRole("button", { name: /PLA Basic 黑色/ }));
     const detail = screen.getByRole("complementary");
     expect(within(detail).getByText("原始实测档案")).toBeInTheDocument();

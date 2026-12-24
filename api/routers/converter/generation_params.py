@@ -77,7 +77,13 @@ def build_common_generation_params(request: ConvertGenerateRequest) -> dict:
         "enable_cleanup": request.enable_cleanup,
         "enable_outline": request.enable_outline,
         "outline_width": request.outline_width,
-        "outline_through_backing": request.enable_outline and request.separate_backing and request.outline_through_backing,
+        "enable_inner_outline": request.enable_inner_outline,
+        "inner_outline_width": request.inner_outline_width,
+        "outline_through_backing": (
+            (request.enable_outline or request.enable_inner_outline is True)
+            and request.separate_backing
+            and request.outline_through_backing
+        ),
         **build_cloisonne_options(request),
         "enable_coating": request.enable_coating,
         "coating_height_mm": request.coating_height_mm,

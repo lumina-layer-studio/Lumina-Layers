@@ -5,7 +5,8 @@ export const HELLO_VERSION = 1 as const;
 export const HELLO_BAUD_RATE = 115200 as const;
 export const MAX_HELLO_FRAME_BYTES = 1024;
 export const MAX_HELLO_TOTAL_BYTES = 8192;
-export const HELLO_TIMEOUT_MS = 3000;
+export const MAX_HANDOFF_BUFFER_BYTES = 256 * 1024;
+export const HELLO_TIMEOUT_MS = 500;
 export const MAX_HELLO_JSON_DEPTH = 4;
 
 // Strict lowercase ASCII namespaced identifiers (no wildcards, regexes, URLs, or scripts).
@@ -259,35 +260,50 @@ export class HelloStreamDecoder {
     this.maxTotalBytes = options.maxTotalBytes ?? MAX_HELLO_TOTAL_BYTES;
   }
 
-  /**
-   * Returns true when `lineBuffer` currently holds an unterminated potential
-   * JSON/protocol frame (starts with `{` after optional ASCII whitespace).
-   * Used by `identifyHardwareOnDemand` to avoid cutting off a cross-chunk
-   * conflicting `hello_ack` frame right at the short conflict-window boundary.
-   */
+  // Only used for an unterminated line (no LF yet) at the 25 ms conflict boundary.
+  // Returns true only for a plausible in-progress JSON object that could still become a hello_ack.
   hasPendingPartialProtocolFrame(): boolean {
-    if (this.lineBuffer.length === 0) return false;
+    if (this.lineBuffer.length === 0 || this.lineBuffer.length > this.maxFrameBytes) return false;
     for (let i = 0; i < this.lineBuffer.length; i += 1) {
       const b = this.lineBuffer[i];
-      if (b === 0x20 || b === 0x09 || b === 0x0d) continue;
-      return b === 0x7b; // '{'
+      if (b < 0x20 && b !== 0x09 && b !== 0x0d) return false;
     }
-    return false;
+    let text: string;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(this.lineBuffer));
+    } catch {
+      return false;
+    }
+    const trimmed = text.trimStart();
+    if (!trimmed.startsWith("{")) return false;
+    const afterBrace = trimmed.slice(1).trimStart();
+    if (afterBrace.length > 0 && !afterBrace.startsWith("\"")) return false;
+    if (trimmed.includes("}") && !trimmed.includes(HELLO_PROTOCOL)) return false;
+    const protoMatch = /"protocol"\s*:\s*"([^"]*)/.exec(trimmed);
+    if (protoMatch) {
+      const value = protoMatch[1];
+      if (!HELLO_PROTOCOL.startsWith(value) && !value.startsWith(HELLO_PROTOCOL)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   feed(chunk: Uint8Array): HelloStreamStep {
     if (chunk.byteLength === 0) return { status: "pending" };
-    this.totalBytes += chunk.byteLength;
-    if (this.totalBytes > this.maxTotalBytes) {
-      return { status: "error", reason: "budget_exceeded" };
-    }
-
     let trailingStartOffset = -1;
     let matchedInThisChunk = false;
 
     for (let i = 0; i < chunk.byteLength; i += 1) {
+      if (!this.matchedIdentity && ++this.totalBytes > this.maxTotalBytes) {
+        return { status: "error", reason: "budget_exceeded" };
+      }
       const byte = chunk[i];
       if (byte === 0x0a) {
+        if (this.matchedIdentity && this.lineBuffer.length > this.maxFrameBytes) {
+          this.lineBuffer = [];
+          continue;
+        }
         const lineBytes = new Uint8Array(this.lineBuffer);
         this.lineBuffer = [];
         const result = parseHelloResponseLine(lineBytes, this.expectedChallenge);
@@ -313,8 +329,9 @@ export class HelloStreamDecoder {
           }
         }
       } else {
-        this.lineBuffer.push(byte);
-        if (this.lineBuffer.length > this.maxFrameBytes) {
+        // Keep at most one byte beyond the limit to skip long business lines until LF.
+        if (this.lineBuffer.length <= this.maxFrameBytes) this.lineBuffer.push(byte);
+        if (!this.matchedIdentity && this.lineBuffer.length > this.maxFrameBytes) {
           return { status: "error", reason: "budget_exceeded" };
         }
       }

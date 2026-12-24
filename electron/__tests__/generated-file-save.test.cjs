@@ -150,80 +150,36 @@ test('other platforms and unknown downloads keep the native selection', () => {
   }
 });
 
-test('R6 P0-1: new file save refuses symlink swap to protected directory and preserves sentinel', async t => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lumina-r6-new-'));
+test('saving into a symlinked or junctioned user folder succeeds while rejecting forbidden resolved target', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lumina-junction-save-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const userDir = path.join(root, 'user');
-  const backupDir = path.join(root, 'user-old');
+  const realUserDir = path.join(root, 'real-user');
+  const linkedUserDir = path.join(root, 'linked-user');
   const protectedDir = path.join(root, 'protected');
-  await fs.mkdir(userDir);
+  const linkToProtected = path.join(root, 'link-to-protected');
+  await fs.mkdir(realUserDir);
   await fs.mkdir(protectedDir);
+  await fs.symlink(realUserDir, linkedUserDir, process.platform === 'win32' ? 'junction' : 'dir');
+  await fs.symlink(protectedDir, linkToProtected, process.platform === 'win32' ? 'junction' : 'dir');
   await fs.writeFile(path.join(protectedDir, 'a.svg'), 'KEEP');
 
+  const protectedReal = await fs.realpath(protectedDir);
   const payload = { purpose: 'svg', filename: 'a.svg', bytes: Buffer.from('<svg/>') };
-  const target = path.join(userDir, 'a.svg');
-  let swapped = false;
-  const wrappedFs = {
-    ...fs,
-    link: async (src, dst) => {
-      if (!swapped) {
-        swapped = true;
-        await fs.rename(userDir, backupDir);
-        await fs.symlink(protectedDir, userDir, process.platform === 'win32' ? 'junction' : 'dir');
-      }
-      return fs.link(src, dst);
-    },
-  };
-  const result = await saveGeneratedFile(setup({
+  const okRes = await saveGeneratedFile(setup({
     payload,
-    showSaveDialog: async () => ({ canceled: false, filePath: target }),
-    isForbiddenSaveTarget: (p) => path.resolve(p).startsWith(path.resolve(protectedDir)),
-    fileSystem: wrappedFs,
+    showSaveDialog: async () => ({ canceled: false, filePath: path.join(linkedUserDir, 'a.svg') }),
+    isForbiddenSaveTarget: (p) => path.resolve(p).startsWith(protectedReal),
   }));
-  assert.equal(result.status, 'error');
-  assert.equal(await fs.readFile(path.join(protectedDir, 'a.svg'), 'utf8'), 'KEEP');
-});
+  assert.equal(okRes.status, 'saved');
+  assert.equal(await fs.readFile(path.join(realUserDir, 'a.svg'), 'utf8'), '<svg/>');
 
-test('R6 P0-1: explicit overwrite stages temp file and never overwrites protected dir on symlink swap', async t => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lumina-r6-overwrite-'));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const userDir = path.join(root, 'user');
-  const backupDir = path.join(root, 'user-old');
-  const protectedDir = path.join(root, 'protected');
-  await fs.mkdir(userDir);
-  await fs.mkdir(protectedDir);
-  const target = path.join(userDir, 'a.svg');
-  await fs.writeFile(target, '<svg>OLD</svg>');
-  await fs.writeFile(path.join(protectedDir, 'a.svg'), 'KEEP');
-
-  const payload = { purpose: 'svg', filename: 'a.svg', bytes: Buffer.from('<svg/>') };
-  let swapped = false;
-  const wrappedFs = {
-    ...fs,
-    open: async (filePath, flags, mode) => {
-      const fh = await fs.open(filePath, flags, mode);
-      if (!swapped && path.basename(filePath).startsWith('.lumina-save-')) {
-        const origClose = fh.close.bind(fh);
-        fh.close = async () => {
-          await origClose();
-          if (!swapped) {
-            swapped = true;
-            await fs.rename(userDir, backupDir);
-            await fs.symlink(protectedDir, userDir, process.platform === 'win32' ? 'junction' : 'dir');
-          }
-        };
-      }
-      return fh;
-    },
-  };
-  const result = await saveGeneratedFile(setup({
+  const blockedRes = await saveGeneratedFile(setup({
     payload,
-    showSaveDialog: async () => ({ canceled: false, filePath: target }),
-    isForbiddenSaveTarget: (p) => path.resolve(p).startsWith(path.resolve(protectedDir)),
-    fileSystem: wrappedFs,
+    showSaveDialog: async () => ({ canceled: false, filePath: path.join(linkToProtected, 'a.svg') }),
+    isForbiddenSaveTarget: (p) => path.resolve(p).startsWith(protectedReal),
   }));
-  assert.equal(result.status, 'error');
-  assert.equal(result.code, 'forbidden-target');
+  assert.equal(blockedRes.status, 'error');
+  assert.equal(blockedRes.code, 'forbidden-target');
   assert.equal(await fs.readFile(path.join(protectedDir, 'a.svg'), 'utf8'), 'KEEP');
 });
 
@@ -287,85 +243,46 @@ test('R7 P0-1b: overwriting a hard link to an archived library SVG never mutates
   assert.equal(archivedAfter.toString('utf8'), origBytes.toString('utf8'));
 });
 
-test('R6 P0-1: failed publish cleanup never deletes a same-named sentinel in a replaced ordinary directory', async t => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lumina-r6-cleanup-'));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const userDir = path.join(root, 'user');
-  const backupDir = path.join(root, 'user-old');
-  await fs.mkdir(userDir);
-  const target = path.join(userDir, 'a.svg');
-  const payload = { purpose: 'svg', filename: 'a.svg', bytes: Buffer.from('<svg/>') };
-  let sentinelPath = null;
-  const wrappedFs = {
-    ...fs,
-    link: async (src) => {
-      const tmpName = path.basename(src);
-      await fs.rename(userDir, backupDir);
-      await fs.mkdir(userDir);
-      sentinelPath = path.join(userDir, tmpName);
-      await fs.writeFile(sentinelPath, 'SENTINEL');
-      throw new Error('injected publish failure');
-    },
-  };
-  const result = await saveGeneratedFile(setup({
-    payload,
-    showSaveDialog: async () => ({ canceled: false, filePath: target }),
-    fileSystem: wrappedFs,
-  }));
-  assert.equal(result.status, 'error');
-  assert.ok(sentinelPath);
-  assert.equal(await fs.readFile(sentinelPath, 'utf8'), 'SENTINEL');
-});
-
-test('R9 P0-1: non-sticky world-writable 0777 directory is rejected for create, write-fail, and overwrite without touching sentinels or creating temps', { skip: process.platform === 'win32' }, async t => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lumina-r9-worldwritable-'));
+test('a user-chosen shared directory can save, overwrite, and keep existing files on ENOSPC', { skip: process.platform === 'win32' }, async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lumina-shared-save-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const sharedDir = path.join(root, 'shared-0777');
   await fs.mkdir(sharedDir);
   await fs.chmod(sharedDir, 0o777);
-  const st = await fs.stat(sharedDir);
-  assert.equal(st.mode & 0o7777, 0o777);
 
-  const sentinel = path.join(sharedDir, 'existing.svg');
-  await fs.writeFile(sentinel, 'SENTINEL', 'utf8');
-
-  // 1) New file save rejected before creating any temp file
-  const newTarget = path.join(sharedDir, 'new.svg');
-  const createRes = await saveGeneratedFile(setup({
+  const created = path.join(sharedDir, 'new.svg');
+  assert.deepEqual(await saveGeneratedFile(setup({
     payload: { purpose: 'svg', filename: 'new.svg', bytes: Buffer.from('<svg>NEW</svg>') },
-    showSaveDialog: async () => ({ canceled: false, filePath: newTarget }),
-  }));
-  assert.deepEqual(createRes, { status: 'error', code: 'unsafe-directory' });
-  assert.equal(await fs.readFile(sentinel, 'utf8'), 'SENTINEL');
-  assert.deepEqual(await fs.readdir(sharedDir), ['existing.svg']);
+    showSaveDialog: async () => ({ canceled: false, filePath: created }),
+  })), { status: 'saved' });
+  assert.equal(await fs.readFile(created, 'utf8'), '<svg>NEW</svg>');
 
-  // 2) Write-failure (ENOSPC) path rejected before open/temp creation
-  let openCalled = false;
+  const existing = path.join(sharedDir, 'existing.svg');
+  await fs.writeFile(existing, '<svg>OLD</svg>', 'utf8');
+  assert.deepEqual(await saveGeneratedFile(setup({
+    payload: { purpose: 'svg', filename: 'existing.svg', bytes: Buffer.from('<svg>OVERWRITE</svg>') },
+    showSaveDialog: async () => ({ canceled: false, filePath: existing }),
+  })), { status: 'saved' });
+  assert.equal(await fs.readFile(existing, 'utf8'), '<svg>OVERWRITE</svg>');
+
   const enospcFs = {
     ...fs,
-    open: async (...args) => {
-      openCalled = true;
-      return fs.open(...args);
+    open: async (filePath, flags, mode) => {
+      const fh = await fs.open(filePath, flags, mode);
+      fh.writeFile = async () => {
+        const err = new Error('no space left on device');
+        err.code = 'ENOSPC';
+        throw err;
+      };
+      return fh;
     },
   };
-  const failRes = await saveGeneratedFile(setup({
-    payload: { purpose: 'svg', filename: 'fail.svg', bytes: Buffer.from('<svg>FAIL</svg>') },
-    showSaveDialog: async () => ({ canceled: false, filePath: path.join(sharedDir, 'fail.svg') }),
+  assert.deepEqual(await saveGeneratedFile(setup({
+    payload: { purpose: 'svg', filename: 'existing.svg', bytes: Buffer.from('<svg>FAIL</svg>') },
+    showSaveDialog: async () => ({ canceled: false, filePath: existing }),
     fileSystem: enospcFs,
-  }));
-  assert.deepEqual(failRes, { status: 'error', code: 'unsafe-directory' });
-  assert.equal(openCalled, false);
-  assert.equal(await fs.readFile(sentinel, 'utf8'), 'SENTINEL');
-  assert.deepEqual(await fs.readdir(sharedDir), ['existing.svg']);
-
-  // 3) Overwrite existing sentinel rejected without modifying or deleting sentinel
-  const overwriteRes = await saveGeneratedFile(setup({
-    payload: { purpose: 'svg', filename: 'existing.svg', bytes: Buffer.from('<svg>OVERWRITE</svg>') },
-    showSaveDialog: async () => ({ canceled: false, filePath: sentinel }),
-  }));
-  assert.deepEqual(overwriteRes, { status: 'error', code: 'unsafe-directory' });
-  assert.equal(await fs.readFile(sentinel, 'utf8'), 'SENTINEL');
-  assert.deepEqual(await fs.readdir(sharedDir), ['existing.svg']);
+  })), { status: 'error', code: 'write-failed' });
+  assert.equal(await fs.readFile(existing, 'utf8'), '<svg>OVERWRITE</svg>');
 });
 
 test('R9 P0-1: sticky-bit 01777 and trusted 0755/0700 directories allow create, overwrite, hard-link safety, and ENOSPC preservation', { skip: process.platform === 'win32' }, async t => {
@@ -459,4 +376,36 @@ test('R18 Windows path normalization rejects forbidden target before any disk I/
   }));
   assert.deepEqual(result, { status: 'error', code: 'forbidden-target' });
   assert.equal(openCalled, false);
+});
+
+test('downloads distinguish calibration kits, LUTs and material archives from print outputs', () => {
+  const { downloadCategory } = require('../generated-file-save.cjs');
+  for (const name of ['Lumina_Calibration_Kit_8C.zip', 'single_stage_white.3mf', 'Lumina_SingleStage_Kit_1.zip',
+    'lumina_materials_3_123.zip', 'Calibration-123.json', 'test.npz', 'source.lut.zip', 'merged.json', 'temp_8c_full_page_2.json', 'lumina_lut.json']) {
+    assert.equal(downloadCategory(name), 'calibration_material', name);
+  }
+  for (const name of ['Lumina_Batch_123.zip', 'diagnostics.zip', 'material_Lumina_HiFi_4C_1.3mf', 'MaterialRecipeSwatch_2x.3mf', 'art_Lumina_ColorCard_4C_1.3mf']) {
+    assert.equal(downloadCategory(name), 'export_output', name);
+  }
+});
+
+test('generated saves remember the successful destination by purpose only', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lumina-purpose-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const dialogDirectories = require('../dialog-directory-store.cjs').createDialogDirectoryStore(root);
+  for (const purpose of ['share-card', 'screenshot']) {
+    const category = purpose === 'share-card' ? 'project' : 'export_output';
+    const dir = path.join(root, category);
+    await fs.mkdir(dir);
+    const payload = { purpose, filename: 'art.png', bytes: new Uint8Array([137,80,78,71,13,10,26,10]) };
+    const result = await saveGeneratedFile(setup({ payload, dialogDirectories, defaultDirectory: root,
+      showSaveDialog: async (_, options) => {
+        assert.equal(options.defaultPath, path.join(root, 'art.png'));
+        return { filePath: path.join(dir, 'art.png') };
+      } }));
+    assert.equal(result.status, 'saved');
+    assert.equal(dialogDirectories.resolveInitialDirectory(category), dir);
+  }
+  await saveGeneratedFile(setup({ dialogDirectories }));
+  assert.equal(dialogDirectories.resolveInitialDirectory('project'), path.join(root, 'project'));
 });

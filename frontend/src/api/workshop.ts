@@ -75,7 +75,6 @@ export interface InstalledWorkshopModule {
   runtime_url: string | null;
   icon_url: string | null;
   asset_base_url: string | null;
-  integrity_verified?: boolean;
   version_details: InstalledWorkshopVersion[];
 }
 
@@ -85,14 +84,14 @@ export interface WorkshopModules {
 
 export interface WorkshopCatalogVersion {
   version: string;
-  workshop_api_min?: string;
-  state: "active" | "deprecated" | "blocked";
+  manifest_version?: number;
+  workshop_api_min?: string | null;
+  native_api_min?: string | null;
+  state: string;
   permissions: WorkshopPermission[];
-  revocation: {
-    reason_code: string;
-    severity: "low" | "medium" | "high" | "critical";
-    message: WorkshopLocalizedText;
-  } | null;
+  required_capabilities?: string[];
+  platforms?: string[];
+  hardware_match?: { device_models?: string[] } | null;
 }
 
 export interface WorkshopCatalogModule {
@@ -102,6 +101,7 @@ export interface WorkshopCatalogModule {
   publisher: string;
   name: WorkshopLocalizedText;
   description: WorkshopLocalizedText;
+  icon_url?: string | null;
   versions: WorkshopCatalogVersion[];
 }
 
@@ -394,6 +394,7 @@ export interface WorkshopManagerApi {
     moduleId: string,
     version: string,
     onProgress?: ArchiveProgressListener,
+    platform?: "darwin" | "win32" | "linux" | "web",
   ): Promise<WorkshopMutation>;
   installGithub(
     repositoryUrl: string,
@@ -511,8 +512,16 @@ export const workshopApi: WorkshopManagerApi = {
     return response.data;
   },
 
-  installRegistry(moduleId, version, onProgress) {
-    return installArchive("registry", { module_id: moduleId, version }, onProgress);
+  installRegistry(moduleId, version, onProgress, platform) {
+    return installArchive(
+      "registry",
+      {
+        module_id: moduleId,
+        version,
+        ...(platform ? { platform } : {}),
+      },
+      onProgress,
+    );
   },
 
   installGithub(repositoryUrl, version, onProgress) {

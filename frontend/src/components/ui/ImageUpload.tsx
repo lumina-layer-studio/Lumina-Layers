@@ -1,3 +1,4 @@
+import { nativeFileInput } from "../../integrations/electron";
 import { useState, useRef, useCallback } from "react";
 import { useI18n } from "../../i18n/context";
 
@@ -92,6 +93,7 @@ export default function ImageUpload({
       <input
         ref={inputRef}
         type="file"
+        onClick={nativeFileInput("import_image")}
         accept={accept}
         disabled={disabled}
         onChange={handleChange}

@@ -318,3 +318,22 @@ describe("Switch-style toggles", () => {
     expect(onChange).toHaveBeenCalledWith(true);
   });
 });
+
+it("ImageUpload leaves the browser picker enabled and respects native keyboard cancellation", () => {
+  const onFileSelect = vi.fn();
+  const { container } = render(<ImageUpload accept="image/png" onFileSelect={onFileSelect} />);
+  const input = container.querySelector("input")!;
+  expect(fireEvent.click(input)).toBe(true);
+  const file = new File(["image"], "web.png");
+  fireEvent.change(input, { target: { files: [file] } });
+  expect(onFileSelect).toHaveBeenCalledWith(file);
+  const pickOpenFiles = vi.fn().mockResolvedValue(null);
+  vi.stubGlobal("electronAPI", { pickOpenFiles });
+  try {
+    fireEvent.keyDown(screen.getByRole("button"), { key: "Enter" });
+    expect(pickOpenFiles).toHaveBeenCalledExactlyOnceWith({
+      category: "import_image", accept: "image/png", multiple: false,
+    });
+    expect(onFileSelect).toHaveBeenCalledOnce();
+  } finally { vi.unstubAllGlobals(); }
+});

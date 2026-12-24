@@ -84,6 +84,7 @@ from core.errors import CachedPreviewAnalysisError, CoreValidationError, ExportS
 from .export_materials import require_material_selection
 from core.model_surface.types import ModelSurfaceError
 from core.naming import generate_preserved_upload_3mf_filename
+from core.outline_geometry import outline_widths, raster_outline_holes
 from core.preview_analysis_cache import REQUIRED_PREVIEW_ANALYSIS_REUSE
 from core.wipe_tower_placement import WIPE_TOWER_MANUAL_WARNING_CODE
 from utils.merged_bambu_3mf_writer import (
@@ -93,6 +94,7 @@ from utils.merged_bambu_3mf_writer import (
 )
 from utils.fatcat_metadata import MetadataTarget, select_metadata_target
 from config import (
+    MIN_PRINTABLE_ALPHA,
     PrinterConfig,
     SVG_PIXELS_PER_MM_DEFAULT,
     SVG_PIXELS_PER_MM_MAX,
@@ -102,6 +104,7 @@ from config import (
     normalize_svg_pixels_per_mm,
 )
 from core.pipeline.processing_ops.svg_rasterizer import (
+    SvgRasterBudgetError,
     _parse_svg_length_to_px,
     rasterize_svg,
 )
@@ -385,8 +388,8 @@ def _model_generation_failure_exception(
     source_path: object = None,
     surface_overlay: bool = False,
 ) -> HTTPException:
-    """Map known public validation failures without exposing internal errors.
-    映射已知且可公开的校验错误，同时避免泄露内部错误信息。
+    """Map known validation failures while preserving the original failure text.
+    映射已知校验错误，同时保留原始失败文本。
     """
     public_detail = _public_pipeline_validation_detail(
         status_msg,
@@ -400,7 +403,7 @@ def _model_generation_failure_exception(
             status_code=422,
             detail=public_detail,
         )
-    return internal_processing_error("export")
+    return internal_processing_error("export", str(status_msg).strip() or None)
 
 
 class _GenerateBody(BaseModel):
@@ -484,7 +487,9 @@ def _prepare_model_surface_converter_params(
     converter_params["fridge_magnets"] = []
     converter_params["enable_relief"] = False
     converter_params["enable_cloisonne"] = False
-    converter_params["enable_coating"] = False
+    converter_params["enable_outline"] = False
+    converter_params["enable_inner_outline"] = False
+    converter_params["outline_through_backing"] = False
     converter_params["enable_base_layer_height_modifier"] = False
     converter_params["backing_infill_density_percent"] = (
         PrinterConfig.BACKING_INFILL_DENSITY_DEFAULT_PERCENT
@@ -612,6 +617,7 @@ def _paths_refer_to_same_file(left: str | None, right: str | None) -> bool:
 def _discard_generated_model(result: dict, shared_preview: str | None = None) -> None:
     """Release only the output files produced by this worker invocation."""
     _remove_temp_path(result.get("threemf_path"))
+    _remove_temp_path(result.get("library_preview_path"))
     glb = result.get("glb_path")
     if glb and not _paths_refer_to_same_file(glb, shared_preview):
         _remove_temp_path(glb)
@@ -1247,7 +1253,7 @@ def _can_reuse_preview_analysis(
         return False, "cloisonne_enabled"
     if request.enable_fridge_magnet:
         return False, "fridge_magnet_enabled"
-    if request.enable_outline:
+    if request.enable_outline or request.enable_inner_outline:
         return False, "outline_enabled"
     if request.enable_coating:
         return False, "coating_enabled"
@@ -2658,6 +2664,7 @@ async def convert_generate(
 
     # 4. Result processing (I/O + FileRegistry, main thread)
     threemf_path: str | None = result.get("threemf_path")
+    library_preview = result.get("library_preview_path")
     glb_path: str | None = result.get("glb_path")
     status_msg: str = result.get("status_msg", "")
     glb_reuses_preview_path = _paths_refer_to_same_file(
@@ -2666,6 +2673,7 @@ async def convert_generate(
     )
 
     if not threemf_path or not os.path.exists(threemf_path):
+        _remove_temp_path(library_preview)
         if glb_path and not glb_reuses_preview_path:
             _remove_temp_path(glb_path)
             glb_path = None
@@ -2689,6 +2697,7 @@ async def convert_generate(
             allow_missing_session=True,
         )
     except HTTPException:
+        _remove_temp_path(library_preview)
         _remove_temp_path(threemf_path)
         if glb_path and not glb_reuses_preview_path:
             _remove_temp_path(glb_path)
@@ -2732,6 +2741,13 @@ async def convert_generate(
             )
             raise to_http_exception(exc, "export") from exc
 
+        if library_preview:
+            try:
+                registry.bind_library_preview(download_id, library_preview)
+                library_preview = None
+            except Exception:
+                log.warning("Could not bind library preview to download", exc_info=True)
+
         if glb_reuses_preview_path:
             latest_session_data = store.get(sid)
             latest_cache_value = (
@@ -2770,6 +2786,7 @@ async def convert_generate(
             preview_3d_url = f"/api/files/{generated_glb_id}"
         registration_complete = True
     finally:
+        _remove_temp_path(library_preview)
         if download_id is None:
             _remove_temp_path(threemf_path)
         elif not registration_complete:
@@ -2840,7 +2857,7 @@ async def convert_generate(
         message=status_msg or "Model generated",
         download_url=f"/api/files/{download_id}",
         preview_3d_url=preview_3d_url,
-        threemf_disk_path=None,
+        threemf_disk_path=threemf_path,
         warnings=export_warnings,
         performance_timing=performance_timing,
         editor_content_revision=committed_content_revision,
@@ -3077,7 +3094,7 @@ async def _generate_large_format_svg_native(
     total_height_mm: float,
     tile_width_mm: float,
     tile_height_mm: float,
-    request,
+    request: _LargeFormatBody,
     session_data: dict,
     project_revision: bytes | None = None,
     sid: str,
@@ -3173,7 +3190,7 @@ async def _generate_large_format_svg_native(
             error_type=type(e).__name__,
             error_message=str(e),
         )
-        raise internal_processing_error("large_format")
+        raise internal_processing_error("large_format", str(e).strip() or None) from e
     zip_path = result["zip_path"]
     zip_registered = False
     try:
@@ -3223,7 +3240,11 @@ def _discard_pending_awaitables(awaitables: list, start_index: int) -> None:
             close()
 
 
-def _rasterize_svg_fallback_tile(
+# Cap the one-time topology RGBA buffer at 64 MiB, before render scratch space.
+_MAX_SVG_FALLBACK_TOPOLOGY_PIXELS = 16 * 1024 * 1024
+
+
+def _rasterize_svg_fallback_window(
     *,
     svg_path: str,
     total_width_mm: float,
@@ -3233,13 +3254,9 @@ def _rasterize_svg_fallback_tile(
     x1_mm: float,
     y1_mm: float,
     pixels_per_mm: float,
-) -> str:
-    """Rasterize one SVG fallback tile without allocating a full canvas.
-
-    将 SVG fallback 直接按全局毫米坐标裁成一个 tile，避免先创建整幅
-    大画幅位图；原 SVG 作为嵌套 viewport 保留完整 viewBox 和百分比布局，
-    外层 viewport 只负责裁切输出窗口。
-    """
+    max_total_pixels: int | None = None,
+) -> np.ndarray:
+    """Render a window on the original SVG viewport without alpha cropping."""
 
     tree = ET.parse(svg_path)
     source_root = tree.getroot()
@@ -3301,10 +3318,10 @@ def _rasterize_svg_fallback_tile(
 
     svg_fd, tile_svg_path = tempfile.mkstemp(suffix=".svg", dir=TEMP_DIR)
     os.close(svg_fd)
-    png_path: str | None = None
+
     try:
         tree.write(tile_svg_path, encoding="utf-8", xml_declaration=True)
-        rgba = rasterize_svg(
+        return rasterize_svg(
             tile_svg_path,
             max(x1_mm - x0_mm, 1e-9),
             pixels_per_mm=float(pixels_per_mm),
@@ -3312,17 +3329,43 @@ def _rasterize_svg_fallback_tile(
             anti_alias=False,
             _min_quality_px=1,
             _cache_result=False,
+            _max_total_pixels=max_total_pixels,
+            _strict_target_budget=max_total_pixels is not None,
         )
-        png_fd, png_path = tempfile.mkstemp(suffix=".png", dir=TEMP_DIR)
-        os.close(png_fd)
+    finally:
+        _remove_temp_path(tile_svg_path)
+
+
+def _rasterize_svg_fallback_tile(
+    *,
+    svg_path: str,
+    total_width_mm: float,
+    total_height_mm: float,
+    x0_mm: float,
+    y0_mm: float,
+    x1_mm: float,
+    y1_mm: float,
+    pixels_per_mm: float,
+) -> str:
+    """Render a single fallback tile without allocating the full canvas."""
+    rgba = _rasterize_svg_fallback_window(
+        svg_path=svg_path,
+        total_width_mm=total_width_mm,
+        total_height_mm=total_height_mm,
+        x0_mm=x0_mm,
+        y0_mm=y0_mm,
+        x1_mm=x1_mm,
+        y1_mm=y1_mm,
+        pixels_per_mm=pixels_per_mm,
+    )
+    png_fd, png_path = tempfile.mkstemp(suffix=".png", dir=TEMP_DIR)
+    os.close(png_fd)
+    try:
         Image.fromarray(rgba).save(png_path)
         return png_path
     except BaseException:
-        if png_path is not None:
-            _remove_temp_path(png_path)
+        _remove_temp_path(png_path)
         raise
-    finally:
-        _remove_temp_path(tile_svg_path)
 
 
 async def _generate_large_format_raster(
@@ -3550,14 +3593,6 @@ async def _generate_large_format_raster(
             )
             raise preview_session_expired(LARGE_FORMAT_RECIPE_OVERRIDE_LOAD_FAILED_DETAIL) from exc
 
-    x_tiles = _raster_tile_axis(total_width_mm, tile_width_mm, px_w)
-    y_tiles = _raster_tile_axis(total_height_mm, tile_height_mm, px_h)
-    cols, rows = len(x_tiles), len(y_tiles)
-    cache_x_boundaries: list[int] | None = None
-    cache_y_boundaries: list[int] | None = None
-    if full_material_matrix is not None:
-        cache_x_boundaries = _cache_axis_boundaries(x_tiles, total_width_mm, spatial_target_w)
-        cache_y_boundaries = _cache_axis_boundaries(y_tiles, total_height_mm, spatial_target_h)
     shared_params = _resolve_large_format_shared_params(
         session_data,
         request,
@@ -3590,6 +3625,13 @@ async def _generate_large_format_raster(
         and shared_params["modeling_mode"] == CoreModelingMode.VECTOR
     ):
         shared_params["modeling_mode"] = CoreModelingMode.HIGH_FIDELITY
+    outer_width, inner_width = outline_widths(shared_params)
+    # Equal-width fallback outlines need only neighbours, not a global hole
+    # classification. Keep the low-memory legacy tile path for that case.
+    use_svg_outline_halos = (
+        svg_fallback_path is not None and outer_width > 0 and outer_width == inner_width
+    )
+
     custom_wire_params = session_wire_map_params(request, session_data)
     hm_gray = (
         session_data.get("heightmap_grayscale")
@@ -3599,30 +3641,86 @@ async def _generate_large_format_raster(
 
     try:
         frame_source = None
-        if shared_params.get("enable_outline"):
+        svg_topology_image = None
+        holes_path = None
+        frame_schedule = None
+        if outer_width or inner_width:
             cache = session_data.get("preview_cache") or {}
             from .relief import tiled_frame_schedule
             from core.print_layers import resolve_layer_height_mm
 
             frame_schedule = tiled_frame_schedule(cache, request, hm_gray, resolve_layer_height_mm(shared_params))
-            frame_source = mask_solid_path or get_preview_cache_field_path(cache, "mask_solid")
-            if frame_source is None and full_img is not None:
-                from config import MIN_PRINTABLE_ALPHA
-
-                fd, frame_source = tempfile.mkstemp(suffix=".npy", dir=TEMP_DIR)
-                os.close(fd)
-                route_local_cleanup_paths.add(frame_source)
-                mask = cache.get("mask_solid")
-                if mask is None:
-                    mask = np.asarray(full_img.convert("RGBA").getchannel("A")) >= MIN_PRINTABLE_ALPHA
-                np.save(frame_source, mask)
+            if use_svg_outline_halos:
+                frame_mask = None
+            elif svg_fallback_path is not None:
+                # Render the untrimmed viewport once. The body and the holes
+                # must come from the very same pixels, not a second viewport
+                # rasterization whose subpixel phase can shift a hole wall.
+                try:
+                    rgba = await asyncio.to_thread(
+                        _rasterize_svg_fallback_window,
+                        svg_path=svg_fallback_path,
+                        total_width_mm=total_width_mm,
+                        total_height_mm=total_height_mm,
+                        x0_mm=0.0,
+                        y0_mm=0.0,
+                        x1_mm=total_width_mm,
+                        y1_mm=total_height_mm,
+                        pixels_per_mm=request.svg_pixels_per_mm,
+                        max_total_pixels=_MAX_SVG_FALLBACK_TOPOLOGY_PIXELS,
+                    )
+                except SvgRasterBudgetError as exc:
+                    raise HTTPException(status_code=422, detail={
+                        "code": "svg_fallback_outline_canvas_too_large",
+                        "message": (
+                            "SVG 位图回退的整幅画布过大，无法保留描边拓扑。"
+                            "请降低 SVG 像素密度或关闭内外描边。 / "
+                            "The full SVG fallback canvas is too large to preserve outline topology. "
+                            "Lower the SVG pixel density or disable outlines."
+                        ),
+                        "recoverable": True,
+                    }) from exc
+                frame_mask = rgba[..., 3] >= MIN_PRINTABLE_ALPHA
+                svg_topology_image = Image.fromarray(rgba)
+                px_w, px_h = svg_topology_image.size
+                del rgba
+            else:
+                frame_source = mask_solid_path or get_preview_cache_field_path(cache, "mask_solid")
+                if frame_source is not None:
+                    frame_mask = np.load(frame_source, mmap_mode="r", allow_pickle=False)
+                else:
+                    assert full_img is not None
+                    frame_mask = cache.get("mask_solid")
+                    if frame_mask is None:
+                        alpha = full_img.getchannel("A") if full_img.mode == "RGBA" else full_img.convert("RGBA").getchannel("A")
+                        frame_mask = np.asarray(alpha) >= MIN_PRINTABLE_ALPHA
+            if frame_mask is not None:
+                if frame_source is None:
+                    fd, frame_source = tempfile.mkstemp(suffix=".npy", dir=TEMP_DIR)
+                    os.close(fd)
+                    route_local_cleanup_paths.add(frame_source)
+                    np.save(frame_source, frame_mask)
+                if outer_width != inner_width:
+                    fd, holes_path = tempfile.mkstemp(suffix=".npy", dir=TEMP_DIR)
+                    os.close(fd)
+                    route_local_cleanup_paths.add(holes_path)
+                    np.save(holes_path, await asyncio.to_thread(raster_outline_holes, frame_mask))
+            del frame_mask
+        x_tiles = _raster_tile_axis(total_width_mm, tile_width_mm, px_w)
+        y_tiles = _raster_tile_axis(total_height_mm, tile_height_mm, px_h)
+        cols, rows = len(x_tiles), len(y_tiles)
+        cache_x_boundaries: list[int] | None = None
+        cache_y_boundaries: list[int] | None = None
+        if full_material_matrix is not None:
+            cache_x_boundaries = _cache_axis_boundaries(x_tiles, total_width_mm, spatial_target_w)
+            cache_y_boundaries = _cache_axis_boundaries(y_tiles, total_height_mm, spatial_target_h)
         futures = []
         tile_labels: list[str] = []
         tile_ids: list[str] = []
         for r, (y0_mm, y1_mm, source_px_y0, source_px_y1) in enumerate(y_tiles):
             for c, (x0_mm, x1_mm, source_px_x0, source_px_x1) in enumerate(x_tiles):
                 cur_tile_w = x1_mm - x0_mm
-                if svg_fallback_path is not None:
+                if svg_fallback_path is not None and svg_topology_image is None:
                     tile_path = _rasterize_svg_fallback_tile(
                         svg_path=svg_fallback_path,
                         total_width_mm=total_width_mm,
@@ -3654,10 +3752,11 @@ async def _generate_large_format_raster(
                         min(hm_height, int(round(y1_mm * hm_height / total_height_mm))),
                     )
 
-                if svg_fallback_path is None:
-                    if full_img is None:
+                if svg_fallback_path is None or svg_topology_image is not None:
+                    source_img = svg_topology_image if svg_topology_image is not None else full_img
+                    if source_img is None:
                         raise RuntimeError("Large-format raster source image is unavailable")
-                    tile_img = full_img.crop(
+                    tile_img = source_img.crop(
                         (source_px_x0, source_px_y0, source_px_x1, source_px_y1)
                     )
                     fd, tile_path = tempfile.mkstemp(suffix=".png", dir=TEMP_DIR)
@@ -3665,32 +3764,51 @@ async def _generate_large_format_raster(
                     tile_img.save(tile_path)
                     route_local_cleanup_paths.add(tile_path)
 
-                tile_params = dict(shared_params, target_width_mm=cur_tile_w)
-                if shared_params.get("enable_outline"):
-                    bounds = (x0_mm / total_width_mm, y0_mm / total_height_mm,
-                              x1_mm / total_width_mm, y1_mm / total_height_mm)
+                tile_params = dict(
+                    shared_params, target_width_mm=cur_tile_w, target_height_mm=y1_mm - y0_mm,
+                )
+                if frame_source is not None or use_svg_outline_halos:
                     path = frame_source
-                    if path is None:
-                        from config import MIN_PRINTABLE_ALPHA
-
-                        margin = request.outline_width + 1
-                        a, b = max(0., x0_mm - margin), max(0., y0_mm - margin)
+                    bounds = (
+                        x0_mm / total_width_mm, y0_mm / total_height_mm,
+                        x1_mm / total_width_mm, y1_mm / total_height_mm,
+                    )
+                    if use_svg_outline_halos:
+                        assert svg_fallback_path is not None
+                        margin = outer_width + 1
+                        a, b = max(0.0, x0_mm - margin), max(0.0, y0_mm - margin)
                         u, v = min(total_width_mm, x1_mm + margin), min(total_height_mm, y1_mm + margin)
-                        halo = _rasterize_svg_fallback_tile(
-                            svg_path=svg_fallback_path, total_width_mm=total_width_mm,
-                            total_height_mm=total_height_mm, x0_mm=a, y0_mm=b, x1_mm=u, y1_mm=v,
+                        rgba = _rasterize_svg_fallback_window(
+                            svg_path=svg_fallback_path,
+                            total_width_mm=total_width_mm,
+                            total_height_mm=total_height_mm,
+                            x0_mm=a,
+                            y0_mm=b,
+                            x1_mm=u,
+                            y1_mm=v,
                             pixels_per_mm=request.svg_pixels_per_mm,
                         )
-                        path = halo + ".npy"
-                        route_local_cleanup_paths.update((halo, path))
-                        with Image.open(halo) as im:
-                            np.save(path, np.asarray(im.getchannel("A")) >= MIN_PRINTABLE_ALPHA)
-                        bounds = ((x0_mm - a) / (u - a), (y0_mm - b) / (v - b),
-                                  (x1_mm - a) / (u - a), (y1_mm - b) / (v - b))
+                        fd, path = tempfile.mkstemp(suffix=".npy", dir=TEMP_DIR)
+                        os.close(fd)
+                        route_local_cleanup_paths.add(path)
+                        np.save(path, rgba[..., 3] >= MIN_PRINTABLE_ALPHA)
+                        del rgba
+                        bounds = (
+                            (x0_mm - a) / (u - a), (y0_mm - b) / (v - b),
+                            (x1_mm - a) / (u - a), (y1_mm - b) / (v - b),
+                        )
                     tile_params["frame_crop"] = {
-                        "path": path, "bounds": bounds, "label": f"R{r+1}C{c+1}", "schedule": frame_schedule,
+                        "path": path,
+                        "holes_path": holes_path,
+                        "bounds": bounds,
+                        "label": f"R{r + 1}C{c + 1}",
+                        "schedule": frame_schedule,
                         "exterior": (c == 0, r == 0, c + 1 == cols, r + 1 == rows),
                     }
+                    if svg_topology_image is not None:
+                        tile_params["frame_crop"]["pixel_bounds"] = (
+                            source_px_x0, source_px_y0, source_px_x1, source_px_y1,
+                        )
                 if custom_wire_params:
                     tile_params.update(custom_wire_params, cloisonne_tiled_export=True, cloisonne_wire_map_box=(
                         x0_mm / total_width_mm, y0_mm / total_height_mm,
@@ -3801,6 +3919,7 @@ async def _generate_large_format_raster(
         for future_index, (label, fut) in enumerate(zip(tile_labels, futures)):
             try:
                 result = await await_input_consumer(fut, discard=_discard_generated_model)
+                _remove_temp_path(result.get("library_preview_path"))
                 glb_path = result.get("glb_path")
                 if glb_path and os.path.exists(glb_path):
                     cleanup_paths.add(glb_path)
@@ -3832,6 +3951,7 @@ async def _generate_large_format_raster(
                 errors.append(f"{label}: {e}")
 
         if not successful_paths:
+            raw_error = errors[-1] if errors else ""
             if log_tile_failures:
                 for raw_error in errors[:5]:
                     _log_large_format_failure(
@@ -3840,7 +3960,7 @@ async def _generate_large_format_raster(
                         error_type="LargeFormatTileFailure",
                         error_message=raw_error,
                     )
-            raise internal_processing_error("large_format")
+            raise internal_processing_error("large_format", raw_error.strip() or None)
 
         fd, zip_path = tempfile.mkstemp(suffix=".zip", dir=TEMP_DIR)
         os.close(fd)
@@ -4208,7 +4328,9 @@ async def convert_generate_large_format(
                             "Re-preview the SVG or simplify unsupported geometry."
                         ),
                     ) from exc
-                native_fallback_error = internal_processing_error("large_format")
+                native_fallback_error = internal_processing_error(
+                    "large_format", str(exc).strip() or None
+                )
                 native_fallback_cause = exc
 
             if native_fallback_error is not None:
@@ -4480,7 +4602,7 @@ def _log_batch_item_failure(
     error_type: str,
     error_message: str,
 ) -> None:
-    """Log raw per-item batch diagnostics without exposing them in responses."""
+    """Log raw per-item batch diagnostics while the response carries the same detail."""
     _safe_log(
         "warning",
         "converter_batch_item_failed",
@@ -4682,6 +4804,8 @@ async def convert_batch(
     enable_outline: bool = Form(False, description="启用外边框"),
     outline_through_backing: bool = Form(False),
     outline_width: float = Form(2.0, ge=0.5, le=10.0, allow_inf_nan=False, description="外边框宽度 (mm)"),
+    enable_inner_outline: bool | None = Form(None, description="内轮廓开关，省略时沿用外轮廓设置"),
+    inner_outline_width: float = Form(2.0, ge=0.5, le=10.0, allow_inf_nan=False, description="内轮廓宽度 (mm)"),
     enable_cloisonne: Annotated[bool, Form()] = False,
     cloisonne_wire_width_mm: Annotated[float, Form()] = 0.4,
     cloisonne_wire_height_mm: Annotated[float, Form()] = 0.4,
@@ -5037,7 +5161,9 @@ async def convert_batch(
         cloisonne_options,
         face_orientation,
         independent,
-        enable_outline and separate_backing and outline_through_backing,
+        (enable_outline or enable_inner_outline is True) and separate_backing and outline_through_backing,
+        enable_inner_outline,
+        inner_outline_width,
     )
     batch_size = max(1, int(pool.max_workers))
     workers_completed = False
@@ -5076,7 +5202,9 @@ async def convert_batch(
                             ),
                         )
                         results.append(BatchItemResult(
-                            filename=filename, status="failed", error=BATCH_ITEM_FAILED_DETAIL,
+                            filename=filename,
+                            status="failed",
+                            error=status_msg.strip() or BATCH_ITEM_FAILED_DETAIL,
                         ))
                 except (
                     BrokenProcessPool, DynamicMaterialCandidateError,
@@ -5102,7 +5230,9 @@ async def convert_batch(
                         error_message=str(exc),
                     )
                     results.append(BatchItemResult(
-                        filename=filename, status="failed", error=BATCH_ITEM_FAILED_DETAIL,
+                        filename=filename,
+                        status="failed",
+                        error=str(exc).strip() or BATCH_ITEM_FAILED_DETAIL,
                     ))
         workers_completed = True
     except BrokenProcessPool as exc:
@@ -5415,7 +5545,7 @@ async def convert_batch(
         status="ok",
         message=f"Batch complete: {success_count}/{len(results)} succeeded",
         download_url=download_url,
-        threemf_disk_path=None,
+        threemf_disk_path=str(merged_3mf_path),
         preview_3d_url=preview_3d_url,
         preview_items=preview_items,
         warnings=warnings,

@@ -1,3 +1,4 @@
+import { nativeFileInput } from "../integrations/electron";
 import { IssueFeedback } from "./IssueFeedback";
 import CloseButton from "./ui/CloseButton";
 import DisclosureSummary from "./ui/DisclosureSummary";
@@ -17,7 +18,6 @@ import {
   collectBugReportSourceFiles,
 } from "../utils/bugReportContext";
 import { loadPersistedLogs } from "../utils/clientLog";
-import { isUnsafeVisibleErrorText } from "../utils/visibleErrorText";
 import { useActionHistoryStore } from "../stores/actionHistoryStore";
 import Button from "./ui/Button";
 import Checkbox from "./ui/Checkbox";
@@ -48,10 +48,6 @@ function scheduleIdle(callback: () => void): void {
     }
   }
   setTimeout(callback, 0);
-}
-
-function isGenericStatusCodeMessage(message: string): boolean {
-  return isUnsafeVisibleErrorText(message);
 }
 
 /**
@@ -152,10 +148,7 @@ function CompactContextSummary({
               const fallbackMessage = apiStatusCodeToVisibleMessage(
                 typeof status === "number" ? status : null,
               );
-              const primaryMessage =
-                message && !isGenericStatusCodeMessage(message)
-                  ? message
-                  : fallbackMessage;
+              const primaryMessage = message || fallbackMessage;
               const primaryText = primaryMessage || entry.label;
               return (
                 <li key={`${entry.timestamp}-${idx}`}>
@@ -987,6 +980,7 @@ export function BugReportModal({
                 <input
                   id="bug-report-screenshot"
                   type="file"
+                  onClick={nativeFileInput("import_image")}
                   accept="image/png,image/jpeg,image/webp,image/gif"
                   onChange={handleScreenshotChange}
                   className={workstationInputClass}

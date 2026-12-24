@@ -63,6 +63,7 @@ from utils.bambu_3mf_cover import render_svg_cover
 from core.pipeline.s08_auxiliary_meshes import (
     _coerce_preview_rgba,
 )
+from core.outline_geometry import outline_widths
 from core.vector_structure import resolve_structure_plan
 from core.preview_analysis_cache import preview_analysis_reuse_is_required
 # ---------------------------------------------------------------------------
@@ -1503,11 +1504,9 @@ def _run_vector_branch(ctx: dict) -> dict:
         vec_processor.enable_coating = coating_height_mm > 0
         vec_processor.coating_height_mm = coating_height_mm
         vec_processor.coating_material = ctx.get("resolved_coating_material")
-        enable_outline = bool(ctx.get("enable_outline", False))
-        try:
-            outline_width_mm = float(ctx.get("outline_width", 2.0) or 2.0)
-        except (TypeError, ValueError):
-            outline_width_mm = 2.0
+        outline_width_mm, inner_width_mm = outline_widths(ctx)
+        enable_outline = bool(outline_width_mm or inner_width_mm)
+        vec_processor.inner_outline_width_mm = inner_width_mm
         vec_processor.enable_outline = enable_outline
         vec_processor.outline_width_mm = outline_width_mm
         vec_processor.auto_dynamic_range = bool(ctx.get("auto_dynamic_range", False))
@@ -1686,6 +1685,30 @@ def _run_vector_branch(ctx: dict) -> dict:
                     }
                 )
 
+                # Reuse the already-generated 2D preview (matched_rgb + mask_solid)
+                # as the 3MF cover thumbnail before releasing the mmap cache arrays.
+                explicit_custom_cover = bool(
+                    ctx.get("cover_source_path")
+                    and ctx.get("cover_source_path") != image_path
+                )
+                if (
+                    not ctx.get("svg_raster_preview_bytes")
+                    and not ctx.get("export_only_3mf_path")
+                    and not explicit_custom_cover
+                ):
+                    from io import BytesIO
+                    from utils.bambu_3mf_cover import build_preview_cover_image
+
+                    cached_cover_img = build_preview_cover_image(
+                        cached_matched_rgb,
+                        cached_mask_solid,
+                    )
+                    if cached_cover_img is not None:
+                        cover_buf = BytesIO()
+                        cached_cover_img.save(cover_buf, format="PNG", optimize=False)
+                        ctx["svg_raster_preview_bytes"] = cover_buf.getvalue()
+                        del cover_buf, cached_cover_img
+
                 if rewritten:
                     log.info(
                         "Vector matched RGB overrides applied",
@@ -1831,10 +1854,9 @@ def _run_vector_branch(ctx: dict) -> dict:
         # Free-color ownership must be assigned before material extrusion;
         # adding a second mesh afterwards would duplicate the optical volume.
         analysis = _prepare_vector_free_colors(analysis, ctx.get("free_color_set"))
-        if ctx.get("add_loop"):
+        if ctx.get("add_loop") or enable_outline:
             analysis.structure_plan = resolve_structure_plan(
-                analysis,
-                outline_width_mm if enable_outline else 0.0,
+                analysis, outline_width_mm, inner_width_mm,
             )
         # 1b. Build 3D mesh from analysis
         build_mesh_kwargs = {
@@ -2063,6 +2085,10 @@ def _run_vector_branch(ctx: dict) -> dict:
 
         style_vector_outline(scene, ctx, vec_preview_colors, list(vec_slot_list))
 
+        from core.pipeline.library_preview import capture_plate, save_preview
+
+        library_preview = capture_plate(ctx, scene, analysis, backing_slot_index)
+
         need_2d_preview = bool(ctx.get("need_2d_preview", True))
         skip_heavy_preview = (
             os.getenv("LUMINA_VECTOR_SKIP_2D_PREVIEW", "0") == "1"
@@ -2128,7 +2154,42 @@ def _run_vector_branch(ctx: dict) -> dict:
         vec_print_settings = plan.layer_settings(vector_line_width=resolve_vector_line_width_mm(ctx.get("nozzle_size")))
 
         # ------------------------------------------------------------------
-        # Keep the source artwork appearance in the native package and 2D preview.
+        # Prefer Lumina's already-generated 2D preview (matched_rgb + mask_solid)
+        # when available; otherwise fall back to rasterizing the source SVG.
+        explicit_custom_cover = bool(
+            ctx.get("cover_source_path")
+            and ctx.get("cover_source_path") != image_path
+        )
+        if (
+            not ctx.get("svg_raster_preview_bytes")
+            and not ctx.get("export_only_3mf_path")
+            and not explicit_custom_cover
+        ):
+            from io import BytesIO
+            from utils.bambu_3mf_cover import build_preview_cover_image
+
+            preview_cover = build_preview_cover_image(
+                ctx.get("matched_rgb"),
+                ctx.get("mask_solid"),
+            )
+            if preview_cover is None and matched_rgb_path:
+                try:
+                    loaded_rgb = np.load(matched_rgb_path, allow_pickle=False, mmap_mode="r")
+                    loaded_mask = (
+                        np.load(mask_solid_path, allow_pickle=False, mmap_mode="r")
+                        if mask_solid_path
+                        else None
+                    )
+                    preview_cover = build_preview_cover_image(loaded_rgb, loaded_mask)
+                    del loaded_rgb, loaded_mask
+                except Exception:
+                    preview_cover = None
+            if preview_cover is not None:
+                cover_buffer = BytesIO()
+                preview_cover.save(cover_buffer, format="PNG", optimize=False)
+                ctx["svg_raster_preview_bytes"] = cover_buffer.getvalue()
+                del cover_buffer, preview_cover
+
         if not ctx.get("svg_raster_preview_bytes"):
             cover_render_t0 = time.perf_counter()
             try:
@@ -2179,28 +2240,7 @@ def _run_vector_branch(ctx: dict) -> dict:
             or ctx.get("cover_source_path")
             or ctx.get("image_path")
         )
-        from core.material_lut_synthesis import refresh_material_export_identities_for_export
-        from core.pipeline._input_validation_common import is_lumina_materials_metadata_eligible
-
-        _lumina_metadata_eligible = is_lumina_materials_metadata_eligible(
-            ctx,
-            plan=plan,
-            piece_path=ctx.get("export_only_3mf_path"),
-        )
-        _lumina_metadata_kwargs: dict[str, Any] = {}
-        if ctx.get("material_export_identities"):
-            if _lumina_metadata_eligible:
-                _lumina_metadata_kwargs["material_export_identities"] = (
-                    refresh_material_export_identities_for_export(
-                        ctx["material_export_identities"],
-                        materials_dir=ctx.get("materials_dir"),
-                    )
-                )
-                _lumina_metadata_kwargs["embed_lumina_materials_metadata"] = True
-                _lumina_metadata_kwargs["lumina_materials_dir"] = ctx.get("materials_dir")
-                _lumina_metadata_kwargs["lumina_materials_live_verify"] = True
-            else:
-                _lumina_metadata_kwargs["embed_lumina_materials_metadata"] = False
+        from core.pipeline._input_validation_common import planar_materials
 
         exported_path = export_scene_with_bambu_metadata(
             scene=scene,
@@ -2217,7 +2257,7 @@ def _run_vector_branch(ctx: dict) -> dict:
             backing_output="separate_project" if plan.split_backing else "same_project",
             external_spool_material=ctx.get("external_spool_material"),
             native_filament_profiles=ctx.get("native_filament_profiles"),
-            **_lumina_metadata_kwargs,
+            selected_materials=planar_materials(ctx, plan),
             enable_base_layer_height_modifier=plan.backing.layer_modifier,
             enable_wipe_tower_auto_placement=bool(
                 ctx.get("enable_wipe_tower_auto_placement", True)
@@ -2238,7 +2278,8 @@ def _run_vector_branch(ctx: dict) -> dict:
                 if str(ctx.get("material_source") or "lut") == "material_archive"
                 else None
             ),
-            plate_z_boundaries_um=ctx.get("plate_z_boundaries_um"),
+            **({"plate_z_boundaries_um": ctx["plate_z_boundaries_um"]}
+               if ctx.get("plate_z_boundaries_um") is not None else {}),
         )
         if plan.split_backing:
             out_path = exported_path
@@ -2340,6 +2381,8 @@ def _run_vector_branch(ctx: dict) -> dict:
         if vector_parse_warnings:
             msg += " \u26a0 " + "; ".join(vector_parse_warnings)
         ctx["result_tuple"] = (out_path, glb_path, preview_img, msg, None)
+        if library_preview is not None:
+            save_preview(ctx["managed_download"], library_preview)
         log.info(
             "Vector branch completed",
             extra={

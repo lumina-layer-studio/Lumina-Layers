@@ -27,7 +27,8 @@ if (launcherStartup.enabled) {
 }
 const { createCommunityVault } = require('./community-vault.cjs');
 let communityVault = null;
-const { chooseDownloadPath, saveGeneratedFile } = require("./generated-file-save.cjs");
+const { createDialogDirectoryStore, pickOpenFiles } = require("./dialog-directory-store.cjs");
+const { chooseDownloadPath, downloadCategory, saveGeneratedFile } = require("./generated-file-save.cjs");
 const { createApplicationMenu } = require("./application-menu.cjs");
 const { createProjectsHost, projectOpenFromArgv } = require("./projects.cjs");
 const {
@@ -57,7 +58,6 @@ const {
 } = require("./interface-scale.cjs");
 const {
   fetchNativeBedModel,
-  isAllowedBedModelIpcSender,
 } = require("./bed-model-bridge.cjs");
 const {
   createWorkshopSessionToken,
@@ -67,7 +67,6 @@ const {
   isAllowedWorkshopPermission,
   isAllowedWorkshopPopup,
   isAllowedWorkshopRequest,
-  isAllowedWikiIpcSender,
   isAllowedWikiUrl,
   isWorkshopFrameProcessIsolated,
   resolveCommunityPageUrl,
@@ -81,6 +80,7 @@ const {
 } = require("./workshop-file-picker.cjs");
 const {
   createNativeSerialBridge,
+  evaluateInstalledSerialPluginOwner,
   createHostSerialOwnerAuthorizer,
   createNativeSerialPortPicker,
 } = require("./native-serial-bridge.cjs");
@@ -451,6 +451,7 @@ let win = null;
 let trafficLightButtonHeight = null;
 let interfaceScale = null;
 let applicationMenu = null;
+const dialogDirectories = createDialogDirectoryStore(app.getPath("userData"));
 const generatedFileDirectory = createGeneratedFileDirectoryState();
 let splashWin = null;
 let splashController = null;
@@ -477,6 +478,8 @@ const launcherBridge = createLauncherBridgeHost({
   fetchImpl: (...args) => electronNet.fetch(...args),
 });
 const projectsHost = createProjectsHost({
+  dialogDirectories,
+  getDefaultDirectory: generatedFileDirectory.get,
   app,
   ipcMain,
   dialog,
@@ -759,9 +762,10 @@ function createWindow() {
       event.preventDefault();
       return;
     }
+    const category = downloadCategory(item.getFilename(), item.getURL());
     const savePath = chooseDownloadPath({
       filename: item.getFilename(),
-      defaultDirectory: generatedFileDirectory.get(),
+      defaultDirectory: dialogDirectories.resolveInitialDirectory(category, generatedFileDirectory.get()),
       showSaveDialogSync: options => dialog.showSaveDialogSync(win, options),
       confirmOverwrite: target => dialog.showMessageBoxSync(win, {
         type: "warning",
@@ -784,6 +788,9 @@ function createWindow() {
         return;
       }
       item.setSavePath(savePath);
+      item.once("done", (_event, state) => {
+        if (state === "completed") dialogDirectories.rememberPath(category, item.getSavePath() || savePath);
+      });
       const downloadUrl = item.getURL();
       const suggestedFilename = item.getFilename();
       let isTrustedAppDownload = false;
@@ -1054,19 +1061,7 @@ ipcMain.handle("open-gradient-model", async (event, url) => {
 });
 
 ipcMain.handle("open-wiki", async (event, url) => {
-  const senderFrame = event.senderFrame ?? null;
-  if (
-    event.sender !== win?.webContents ||
-    !isAllowedWikiIpcSender({
-      isMainFrame:
-        senderFrame !== null && senderFrame === event.sender.mainFrame,
-      senderWebContentsId: event.sender.id,
-      trustedWebContentsId: win?.webContents?.id ?? null,
-      senderFrameUrl: senderFrame?.url ?? null,
-      trustedMainFrameUrl,
-    }) ||
-    !isAllowedWikiUrl(url)
-  ) {
+  if (!isTrustedMainFrameSender(event, win, trustedMainFrameUrl) || !isAllowedWikiUrl(url)) {
     throw new Error("Wiki external link denied.");
   }
   await shell.openExternal(url);
@@ -1089,6 +1084,7 @@ ipcMain.handle("save-generated-file", (event, payload) => saveGeneratedFile({
   trustedUrl: trustedMainFrameUrl,
   payload,
   showSaveDialog: (owner, options) => dialog.showSaveDialog(owner, options),
+  dialogDirectories,
   defaultDirectory: generatedFileDirectory.get(),
   isForbiddenSaveTarget: (target) => launcherBridge.isForbiddenSaveTarget(target),
   onSaved: ({ filePath, purpose, format, expectedSha256 }) => launcherBridge.indexExternalSave({
@@ -1106,6 +1102,7 @@ ipcMain.handle("set-generated-file-directory", (event, directory) =>
     window: win,
     trustedUrl: trustedMainFrameUrl,
     state: generatedFileDirectory,
+    dialogDirectories,
     directory,
   }));
 
@@ -1115,6 +1112,7 @@ ipcMain.handle("pick-generated-file-directory", (event) =>
     window: win,
     trustedUrl: trustedMainFrameUrl,
     state: generatedFileDirectory,
+    dialogDirectories,
     showOpenDialog: (owner, options) => dialog.showOpenDialog(owner, options),
   }));
 
@@ -1136,15 +1134,7 @@ ipcMain.handle("set-interface-scale", (event, preference) =>
   }));
 
 ipcMain.handle("get-native-bed-model", async (event, deviceProfileId) => {
-  const senderFrame = event.senderFrame ?? null;
-  if (
-    !isAllowedBedModelIpcSender({
-      isMainFrame:
-        senderFrame !== null && senderFrame === event.sender.mainFrame,
-      senderFrameUrl: senderFrame?.url ?? null,
-      trustedMainFrameUrl,
-    })
-  ) {
+  if (!isTrustedMainFrameSender(event, win, trustedMainFrameUrl)) {
     throw new Error("Native bed model access denied for this frame.");
   }
   try {
@@ -1164,6 +1154,11 @@ ipcMain.handle("get-workshop-runtime-mode", () => ({
   safeMode: workshopSafeMode,
 }));
 
+ipcMain.handle("pick-open-files", (event, options) => pickOpenFiles({
+  event, options, window: win, trustedUrl: trustedMainFrameUrl, store: dialogDirectories,
+  showOpenDialog: (owner, config) => dialog.showOpenDialog(owner, config),
+}));
+
 ipcMain.handle("pick-workshop-image", async (event) => {
   const senderUrl = event.senderFrame?.url ?? null;
   if (!isAllowedWorkshopIpcSender(senderUrl)) {
@@ -1171,6 +1166,7 @@ ipcMain.handle("pick-workshop-image", async (event) => {
   }
   const options = {
     title: "Select a Workshop image",
+    defaultPath: dialogDirectories.resolveInitialDirectory("import_image"),
     properties: ["openFile"],
     filters: [
       {
@@ -1186,6 +1182,7 @@ ipcMain.handle("pick-workshop-image", async (event) => {
   if (result.canceled || result.filePaths.length !== 1) {
     return null;
   }
+  dialogDirectories.rememberPath("import_image", result.filePaths[0]);
   return loadWorkshopImageFile(result.filePaths[0]);
 });
 
@@ -1225,49 +1222,7 @@ async function verifyBackendSerialPluginOwner({ moduleId, version }) {
       resolve(null);
     });
   });
-  if (!catalog || typeof catalog !== "object") {
-    return { ok: false, error: "catalog_unavailable" };
-  }
-  const inst = catalog.installed?.[moduleId];
-  if (!inst || !inst.enabled || !inst.intact || inst.version !== version) {
-    return { ok: false, error: "serial_owner_not_active" };
-  }
-  const revKey = `${moduleId}@${version}`;
-  if (catalog.effective_revocations && catalog.effective_revocations[revKey]) {
-    return { ok: false, error: "serial_owner_revoked" };
-  }
-  const installedCaps = Array.isArray(inst.required_capabilities)
-    ? inst.required_capabilities.filter((c) => typeof c === "string")
-    : null;
-  if (inst.source === "registry") {
-    if (!catalog.verified || !catalog.index || !Array.isArray(catalog.index.modules)) {
-      return { ok: false, error: "catalog_unverified" };
-    }
-    const mod = catalog.index.modules.find((m) => m.moduleId === moduleId);
-    const ver = mod?.versions?.find((v) => v.version === version);
-    if (!ver || ver.state === "blocked") {
-      return { ok: false, error: "serial_owner_blocked" };
-    }
-    if (ver.sha256 !== inst.package_sha256 || ver.manifestSha256 !== inst.manifest_sha256) {
-      return { ok: false, error: "serial_owner_digest_mismatch" };
-    }
-    const catalogCaps = Array.isArray(ver.requiredCapabilities)
-      ? ver.requiredCapabilities.filter((c) => typeof c === "string")
-      : [];
-    if (!catalogCaps.includes("serial")) {
-      return { ok: false, error: "serial_capability_not_declared" };
-    }
-    if (installedCaps !== null && !installedCaps.includes("serial")) {
-      return { ok: false, error: "serial_capability_not_declared" };
-    }
-    return { ok: true, grantedCapabilities: catalogCaps };
-  } else if (process.env.LUMINA_WORKSHOP_LOCAL_DEV !== "1") {
-    return { ok: false, error: "serial_owner_unsigned_blocked" };
-  }
-  if (!installedCaps || !installedCaps.includes("serial")) {
-    return { ok: false, error: "serial_capability_not_declared" };
-  }
-  return { ok: true, grantedCapabilities: installedCaps };
+  return evaluateInstalledSerialPluginOwner(catalog, { moduleId, version });
 }
 
 const serialOwnerAuthorizer = createHostSerialOwnerAuthorizer({

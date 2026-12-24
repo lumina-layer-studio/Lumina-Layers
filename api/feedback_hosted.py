@@ -35,10 +35,13 @@ __all__ = [
     "DEFAULT_FEEDBACK_SERVER_URL",
     "ENV_FEEDBACK_SERVER_URL",
     "HostedSubmissionError",
+    "MAX_SINGLE_NONCORE_ATTACHMENT_BYTES",
+    "MAX_TOTAL_UPLOAD_BYTES",
     "SubmissionStatus",
     "TicketBundle",
     "build_ticket_bundle",
     "feedback_server_url",
+    "select_upload_attachments",
     "solve_proof_of_work",
     "submit_ticket_bundle",
     "submit_ticket_directory",
@@ -65,6 +68,12 @@ _TICKET_TEXT_FILES = frozenset(("ticket.json", "index.md", "summary.txt"))
 _VOLATILE_TICKET_KEYS = ("submission",)
 _ATTEMPTS = 2
 _RETRY_DELAY_S = 2.0
+
+# Upload size caps for non-core bulky attachments (e.g. final.3mf, session-data.zip,
+# original.*). Core diagnostics (backend-logs.zip, screenshot.*, lut.*, materials.zip)
+# are always prioritized so logs and metadata upload reliably even when exports are huge.
+MAX_SINGLE_NONCORE_ATTACHMENT_BYTES = 50 * 1024 * 1024
+MAX_TOTAL_UPLOAD_BYTES = 96 * 1024 * 1024
 
 
 class HostedSubmissionError(Exception):
@@ -186,6 +195,57 @@ def _read_optional_text(path: Path) -> str | None:
         return None
 
 
+def _attachment_priority(name: str) -> tuple[int, bool, str]:
+    """Return ``(priority, is_core, name)`` for upload budget ordering.
+
+    Core diagnostics are always included first so logs and screenshots survive
+    oversized exports or session archives.
+    """
+    stem = Path(name).stem
+    if name == "backend-logs.zip":
+        return (0, True, name)
+    if stem == "screenshot":
+        return (1, True, name)
+    if stem == "lut" or re.fullmatch(r"lut_[0-9]+", stem) or name == "materials.zip":
+        return (2, True, name)
+    if stem == "original" or name.startswith("source_"):
+        return (3, False, name)
+    if stem == "final":
+        return (4, False, name)
+    if name == "session-data.zip":
+        return (5, False, name)
+    return (6, False, name)
+
+
+def select_upload_attachments(
+    ticket_dir: Path,
+    *,
+    max_single_bytes: int | None = None,
+    max_total_bytes: int | None = None,
+) -> tuple[list[tuple[Path, int]], list[dict[str, Any]]]:
+    """Partition local ticket files into uploadable files and oversized held-back files."""
+    single_cap = MAX_SINGLE_NONCORE_ATTACHMENT_BYTES if max_single_bytes is None else max_single_bytes
+    total_cap = MAX_TOTAL_UPLOAD_BYTES if max_total_bytes is None else max_total_bytes
+    candidates = [
+        path for path in ticket_dir.iterdir()
+        if path.is_file() and not path.is_symlink() and path.name not in _TICKET_TEXT_FILES
+    ]
+    selected: list[tuple[Path, int]] = []
+    held_back: list[dict[str, Any]] = []
+    used_bytes = 0
+    for path in sorted(candidates, key=lambda p: _attachment_priority(p.name)):
+        size = path.stat().st_size
+        _, is_core, _ = _attachment_priority(path.name)
+        if not is_core and (size > single_cap or used_bytes + size > total_cap):
+            held_back.append({"name": path.name, "size_bytes": size, "reason": "too_large"})
+            continue
+        selected.append((path, size))
+        used_bytes += size
+    selected.sort(key=lambda item: item[0].name)
+    held_back.sort(key=lambda item: item["name"])
+    return selected, held_back
+
+
 def build_ticket_bundle(ticket_dir: Path, payload: dict[str, Any]) -> TicketBundle:
     """Collect the upload document and attachment list for a ticket.
 
@@ -200,18 +260,11 @@ def build_ticket_bundle(ticket_dir: Path, payload: dict[str, Any]) -> TicketBund
             / 待上传文件以及仅保留在本机的文件。
     """
     ticket = {key: value for key, value in payload.items() if key not in _VOLATILE_TICKET_KEYS}
-    files: list[BundleFile] = []
-    held_back: list[dict[str, Any]] = []
-    candidates = [
-        path for path in ticket_dir.iterdir()
-        if path.is_file() and not path.is_symlink() and path.name not in _TICKET_TEXT_FILES
+    selected, held_back = select_upload_attachments(ticket_dir)
+    files: list[BundleFile] = [
+        BundleFile(path.name, _attachment_kind(path.name) or "attachment", path, size, _file_sha256(path))
+        for path, size in selected
     ]
-    for path in sorted(candidates):
-        size = path.stat().st_size
-        kind = _attachment_kind(path.name) or "attachment"
-        files.append(BundleFile(path.name, kind, path, size, _file_sha256(path)))
-    files.sort(key=lambda item: item.name)
-    held_back.sort(key=lambda item: item["name"])
     document = {
         "schema": BUNDLE_SCHEMA,
         "ticket_id": str(payload.get("ticket_id")),

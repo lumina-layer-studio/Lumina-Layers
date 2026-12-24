@@ -39,7 +39,14 @@ from api.file_bridge import (
     upload_to_tempfile,
 )
 from api.file_registry import FileRegistry
-from api.local_origin_guard import require_local_app_origin
+from api.local_origin_guard import (
+    _is_loopback_host,
+    parse_allowed_local_ports,
+    parse_allowed_origin_keys,
+    parse_host_header as _parse_host_header,
+    parse_origin as _parse_origin,
+    require_local_app_origin,
+)
 from api.schemas.single_stage import (
     GradientCardMaterialUpdateRequest,
     MaterialLibraryBulkExportRequest,
@@ -216,6 +223,10 @@ _MATERIAL_LIBRARY_ALLOWED_LOCAL_PORTS_ENV = (
     "LUMINA_MATERIAL_LIBRARY_ALLOWED_LOCAL_PORTS"
 )
 _MATERIAL_LIBRARY_ALLOWED_ORIGINS_ENV = "LUMINA_MATERIAL_LIBRARY_ALLOWED_ORIGINS"
+
+
+def _material_library_allowed_origin_keys() -> set[str]:
+    return parse_allowed_origin_keys(_MATERIAL_LIBRARY_ALLOWED_ORIGINS_ENV)
 _RUNTIME_BUILD_LOCKS_GUARD = threading.Lock()
 _RUNTIME_BUILD_LOCKS: dict[tuple[str, int, str, str, int], threading.Lock] = {}
 _RUNTIME_BUILD_GLOBAL_SEMAPHORE = threading.BoundedSemaphore(1)
@@ -314,118 +325,6 @@ def _raise_gradient_card_material_save_client_error(
     raise HTTPException(status_code=status_code, detail=detail) from exc
 
 
-def _normalize_host(value: str | None) -> str | None:
-    if value is None:
-        return None
-    normalized = value.strip().strip("[]").rstrip(".").lower()
-    return normalized or None
-
-
-def _is_loopback_host(value: str | None) -> bool:
-    host = _normalize_host(value)
-    if host is None:
-        return False
-    if host == "localhost":
-        return True
-    try:
-        return ip_address(host).is_loopback
-    except ValueError:
-        return False
-
-
-def _parse_port(raw_value: str) -> int | None:
-    try:
-        port = int(raw_value)
-    except ValueError:
-        return None
-    if 1 <= port <= 65535:
-        return port
-    return None
-
-
-def _material_library_allowed_local_ports() -> set[int]:
-    ports = set(_MATERIAL_LIBRARY_DEFAULT_LOCAL_PORTS)
-    raw_ports = os.environ.get(_MATERIAL_LIBRARY_ALLOWED_LOCAL_PORTS_ENV, "")
-    for raw_port in raw_ports.split(","):
-        port = _parse_port(raw_port.strip())
-        if port is not None:
-            ports.add(port)
-    return ports
-
-
-def _parse_host_header(value: str | None) -> tuple[str, int | None] | None:
-    if value is None or not value.strip():
-        return None
-    try:
-        parsed = urlparse(f"//{value.strip()}")
-        hostname = _normalize_host(parsed.hostname)
-        port = parsed.port
-    except ValueError:
-        return None
-    if hostname is None:
-        return None
-    return hostname, port
-
-
-def _origin_host_for_key(host: str) -> str:
-    if ":" in host and not host.startswith("["):
-        return f"[{host}]"
-    return host
-
-
-def _origin_default_port(scheme: str) -> int:
-    return 443 if scheme == "https" else 80
-
-
-def _origin_key(
-    *,
-    scheme: str,
-    host: str,
-    port: int,
-) -> str:
-    normalized_host = _origin_host_for_key(_normalize_host(host) or host)
-    default_port = _origin_default_port(scheme)
-    if port == default_port:
-        return f"{scheme}://{normalized_host}"
-    return f"{scheme}://{normalized_host}:{port}"
-
-
-def _parse_origin(value: str | None) -> tuple[str, int, str] | None:
-    if value is None or not value.strip():
-        return None
-    try:
-        parsed = urlparse(value.strip())
-        scheme = parsed.scheme.lower()
-        hostname = _normalize_host(parsed.hostname)
-        port = parsed.port
-    except ValueError:
-        return None
-    if scheme not in {"http", "https"} or hostname is None:
-        return None
-    if parsed.params or parsed.query or parsed.fragment:
-        return None
-    if parsed.path not in {"", "/"}:
-        return None
-    resolved_port = port if port is not None else _origin_default_port(scheme)
-    return hostname, resolved_port, _origin_key(
-        scheme=scheme,
-        host=hostname,
-        port=resolved_port,
-    )
-
-
-def _material_library_allowed_origin_keys() -> set[str]:
-    allowed: set[str] = set()
-    raw_origins = os.environ.get(_MATERIAL_LIBRARY_ALLOWED_ORIGINS_ENV, "")
-    for raw_origin in raw_origins.split(","):
-        parsed = _parse_origin(raw_origin)
-        if parsed is None:
-            continue
-        _, _, origin_key = parsed
-        allowed.add(origin_key)
-    return allowed
-
-
 def _is_trusted_material_library_request(request: Request) -> tuple[bool, str]:
     raw_host = request.headers.get("host")
     parsed_host = _parse_host_header(raw_host)
@@ -452,7 +351,7 @@ def _is_trusted_material_library_request(request: Request) -> tuple[bool, str]:
 
     if not _is_loopback_host(origin_host):
         return False, "untrusted_origin_host"
-    if origin_port not in _material_library_allowed_local_ports():
+    if origin_port not in parse_allowed_local_ports(_MATERIAL_LIBRARY_DEFAULT_LOCAL_PORTS, _MATERIAL_LIBRARY_ALLOWED_LOCAL_PORTS_ENV):
         return False, "untrusted_origin_port"
 
     return True, "local_origin"
@@ -1887,7 +1786,7 @@ async def extractor_import_gradient_card_materials(
 
 
 @router.get("/gradient-card-materials")
-async def extractor_list_gradient_card_materials(
+def extractor_list_gradient_card_materials(
     request: Request,
     include_file_urls: bool = Query(
         False,

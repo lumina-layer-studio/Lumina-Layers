@@ -1245,6 +1245,21 @@ beforeEach(() => {
       expect(capturedModelSurfaceSelectorProps?.selecting).toBe(true);
     });
 
+    it("mounts the environment and surface selector with independent retry keys", async ({ onTestFinished }) => {
+      const errors = vi.spyOn(console, "error");
+      onTestFinished(() => errors.mockRestore());
+      useConverterStore.setState({
+        modelSurfaceEnabled: true,
+        modelSurfaceFile: new File(["solid"], "plate.stl"),
+        modelSurfacePreviewUrl: "blob:model",
+      });
+
+      render(<Scene3D />);
+      await screen.findByTestId("mock-model-surface-selector");
+      expect(screen.getByTestId("mock-environment")).toHaveAttribute("data-environment-intensity", "1");
+      expect(errors.mock.calls.flat().join(" ")).not.toContain("same key");
+    });
+
     it("renders the interactive surface selector before preview generation", async () => {
       const modelFile = new File(["solid"], "plate.stl");
       const imageFile = new File(["art"], "art.png", { type: "image/png" });
@@ -1647,10 +1662,13 @@ beforeEach(() => {
       expect(container.querySelector("hemisphereLight")).toBeNull();
     });
 
-    it("renders exactly one directionalLight", () => {
+    it("keeps one global key light above and in front of the bed", () => {
       const { container } = render(<Scene3D />);
       const lights = container.querySelectorAll("directionalLight");
-      expect(lights.length).toBe(1);
+      expect(lights).toHaveLength(1);
+      expect(lights[0]).toHaveAttribute("position", "150,200,500");
+      expect(lights[0]).toHaveAttribute("intensity", "0.8");
+      expect(lights[0]).toHaveAttribute("color", "#ffffff");
     });
 
     it("renders Environment component with correct HDR file and background=false", () => {
@@ -1659,15 +1677,6 @@ beforeEach(() => {
       expect(env).toBeInTheDocument();
       expect(env.getAttribute("data-files")).toBe("/hdr/studio_small_09_1k.hdr");
       expect(env.getAttribute("data-background")).toBe("false");
-    });
-
-    it("key directional light position is right-upper-front", () => {
-      const { container } = render(<Scene3D />);
-      const light = container.querySelector("directionalLight");
-      expect(light).not.toBeNull();
-      // Position [200, 300, 500] — front-upper-right for vertical view
-      const pos = light?.getAttribute("position");
-      expect(pos).toBeTruthy();
     });
 
     it("Canvas clearColor uses theme config value", () => {

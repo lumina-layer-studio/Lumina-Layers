@@ -97,6 +97,8 @@ export function joinConverterSettings(object: ObjectDocument, plate: PlatePlan):
       enable_outline: effective.enable_outline,
       outline_width: effective.outline_width,
       outline_through_backing: object.outline.throughBacking === true,
+      enable_inner_outline: object.outline.innerEnabled ?? effective.enable_outline,
+      inner_outline_width: object.outline.innerWidthMm ?? effective.outline_width,
     },
     ...(mergedSource ? { source: mergedSource } : {}),
     device: shared.device,

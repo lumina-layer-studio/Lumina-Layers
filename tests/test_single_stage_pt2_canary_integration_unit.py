@@ -793,9 +793,11 @@ class TestMaterialSolverCacheBuildCanary:
         )
 
         assert response.status_code == 500
-        assert_internal_error(response.json()["detail"], "extractor")
-        assert private_path not in response.text
-        assert "permission denied" not in response.text
+        detail = response.json()["detail"]
+        assert detail["stage"] == 'extractor'
+        assert detail["recoverable"] is False
+        assert private_path in response.text
+        assert "permission denied" in response.text
 
 
 
@@ -1073,9 +1075,11 @@ class TestMaterialSolverRuntimeCanary:
         )
 
         assert response.status_code == 500
-        assert_internal_error(response.json()["detail"], "extractor")
-        assert private_path not in response.text
-        assert "permission denied" not in response.text
+        detail = response.json()["detail"]
+        assert detail["stage"] == 'extractor'
+        assert detail["recoverable"] is False
+        assert private_path in response.text
+        assert "permission denied" in response.text
 
     def test_material_solver_runtime_build_single_flights_same_key(
         self,

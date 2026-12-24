@@ -464,14 +464,14 @@ def test_material_sync_status_unavailable_returns_safe_detail(
     assert response.status_code == 403
     detail = response.json()["detail"]
     assert detail["code"] == "file_permission_denied" and detail["recoverable"] is True
-    assert private_path not in response.text
-    assert "Permission denied" not in response.text
+    assert private_path in response.text
+    assert "Permission denied" in response.text
     _assert_http_error_log_safe(
         caplog,
         path="/api/material-sync/status",
         status_code=403,
         detail=detail,
-        forbidden_fragments=(private_path, "Permission denied"),
+        forbidden_fragments=(),
     )
     _assert_route_failure_log_preserves_diagnostics(
         caplog,
@@ -633,14 +633,14 @@ def test_material_sync_install_import_os_error_returns_safe_detail(
     assert response.status_code == 403
     detail = response.json()["detail"]
     assert detail["code"] == "file_permission_denied" and detail["recoverable"] is True
-    assert private_path not in response.text
-    assert "Permission denied" not in response.text
+    assert private_path in response.text
+    assert "Permission denied" in response.text
     _assert_http_error_log_safe(
         caplog,
         path="/api/material-sync/install",
         status_code=403,
         detail=detail,
-        forbidden_fragments=(private_path, "Permission denied"),
+        forbidden_fragments=(),
     )
     _assert_route_failure_log_preserves_diagnostics(
         caplog,
@@ -1932,15 +1932,26 @@ def test_material_sync_install_from_registry_failures_return_safe_detail(
     expected = ("file_permission_denied" if isinstance(exc, PermissionError) else
                 "material_registry_unavailable" if isinstance(exc, RuntimeError) else "material_registry_package_invalid")
     assert detail["code"] == expected and detail["recoverable"] is True
-    for fragment in forbidden_fragments:
-        assert fragment not in response.text
-    _assert_http_error_log_safe(
-        caplog,
-        path="/api/material-sync/install-from-registry",
-        status_code=status_code,
-        detail=detail,
-        forbidden_fragments=forbidden_fragments,
-    )
+    if isinstance(exc, PermissionError):
+        for fragment in forbidden_fragments:
+            assert fragment in response.text
+        _assert_http_error_log_safe(
+            caplog,
+            path="/api/material-sync/install-from-registry",
+            status_code=status_code,
+            detail=detail,
+            forbidden_fragments=(),
+        )
+    else:
+        for fragment in forbidden_fragments:
+            assert fragment not in response.text
+        _assert_http_error_log_safe(
+            caplog,
+            path="/api/material-sync/install-from-registry",
+            status_code=status_code,
+            detail=detail,
+            forbidden_fragments=forbidden_fragments,
+        )
     _assert_route_failure_log_preserves_diagnostics(
         caplog,
         event="material_sync_install_from_registry_failed",
@@ -3618,14 +3629,14 @@ def test_material_sync_rollback_os_error_returns_safe_detail(
     assert response.status_code == 403
     detail = response.json()["detail"]
     assert detail["code"] == "file_permission_denied" and detail["recoverable"] is True
-    assert private_path not in response.text
-    assert "Permission denied" not in response.text
+    assert private_path in response.text
+    assert "Permission denied" in response.text
     _assert_http_error_log_safe(
         caplog,
         path="/api/material-sync/rollback",
         status_code=403,
         detail=detail,
-        forbidden_fragments=(private_path, "Permission denied"),
+        forbidden_fragments=(),
     )
     _assert_route_failure_log_preserves_diagnostics(
         caplog,

@@ -10,7 +10,7 @@ from typing import Any
 
 from api.structured_logging import get_logger
 from core import geos_buffer_fast
-from core.vector_layer_geometry import resolve_vector_writer_grid_mm
+from core.outline_geometry import expand_outline
 from core.svg_coordinate_domain import SvgCoordinateDomain
 
 from shapely import affinity, difference, get_precision, set_precision, union_all
@@ -353,9 +353,8 @@ def _filter_backing_holes(
     return geom
 
 
-def _prepare_footprint(
-    source: BaseGeometry, scale: float, source_units_per_unit: float = 1.0,
-    *, return_working: bool = False,
+def _prepare_footprint_base(
+    source: BaseGeometry, source_units_per_unit: float = 1.0,
 ) -> BaseGeometry:
     # Preserve the established structural cleanup in SVG units. Converting
     # these legacy constants directly to mm would silently change the model.
@@ -365,6 +364,14 @@ def _prepare_footprint(
         prepared = prepared.buffer(0.15 / source_units_per_unit, join_style="mitre", mitre_limit=2.0)
     except (ShapelyError, ValueError):
         pass
+    return prepared
+
+
+def _prepare_footprint(
+    source: BaseGeometry, scale: float, source_units_per_unit: float = 1.0,
+    *, return_working: bool = False,
+) -> BaseGeometry:
+    prepared = _prepare_footprint_base(source, source_units_per_unit)
     if return_working:
         grid = float(shapely.get_precision(source))
         return shapely.set_precision(prepared, grid) if grid > 0 else prepared
@@ -384,6 +391,7 @@ class VectorStructurePlan:
     outline_width_mm: float
     mm_per_unit: float = 1.0
     precision_grid: float = 0.0
+    inner_outline_width_mm: float | None = None
 
     def in_units(self, geometry: BaseGeometry, mm_per_unit: float) -> BaseGeometry:
         """Reuse matching working coordinates, or project a legacy mm view.
@@ -404,19 +412,26 @@ class VectorStructurePlan:
             object.__setattr__(self, key, value)
 
 
-def outline_envelope(body: BaseGeometry, width: float, grid: float = 0.) -> BaseGeometry:
+def outline_envelope(
+    body: BaseGeometry, width: float, grid: float = 0.0, *, inner_width: float | None = None,
+) -> BaseGeometry:
     """Bound acute miter tips by the requested expansion on both axes."""
-    if width <= 0 or body.is_empty:
+    if body.is_empty:
         return body
+    inner = width if inner_width is None else inner_width
+    envelope = expand_outline(body, width, inner, join_style="mitre", mitre_limit=2.0)
+    if width <= 0:
+        return envelope
     x0, y0, x1, y1 = body.bounds
     return shapely.intersection(
-        body.buffer(width, join_style="mitre", mitre_limit=2.),
+        envelope,
         box(x0 - width, y0 - width, x1 + width, y1 + width), grid_size=grid,
     )
 
 
 def resolve_structure_plan(
     analysis: object, outline_width_mm: float = 0.0,
+    inner_outline_width_mm: float | None = None,
 ) -> VectorStructurePlan:
     """Resolve structure independently of color partition and mesh mutations.
 
@@ -424,16 +439,25 @@ def resolve_structure_plan(
 
     Args:
         analysis: SVG analysis with a source silhouette. SVG 解析结果。
-        outline_width_mm: Requested expansion in mm. 描边宽度，单位毫米。
+        outline_width_mm: Exterior expansion in mm. 外轮廓宽度，单位毫米。
+        inner_outline_width_mm: Hole expansion in mm, or match exterior if omitted.
 
     Returns:
         Shared structural footprints in mm. 共用的毫米结构范围。
     """
+    from core.vector_layer_geometry import resolve_vector_writer_grid_mm
+
+    inner = outline_width_mm if inner_outline_width_mm is None else inner_outline_width_mm
+    if not math.isfinite(inner) or inner < 0:
+        raise ValueError("Inner outline width must be non-negative and finite.")
     existing = getattr(analysis, "structure_plan", None)
     if isinstance(existing, VectorStructurePlan):
-        if existing.outline_width_mm == outline_width_mm:
+        existing_inner = existing.inner_outline_width_mm
+        if existing_inner is None:
+            existing_inner = existing.outline_width_mm
+        if existing.outline_width_mm == outline_width_mm and existing_inner == inner:
             return existing
-        if outline_width_mm == 0:
+        if outline_width_mm == 0 and inner == 0:
             return VectorStructurePlan(
                 existing.body, existing.body, GeometryCollection(), 0.0,
                 existing.mm_per_unit, existing.precision_grid,
@@ -471,14 +495,61 @@ def resolve_structure_plan(
         svg_domain = None
     plan_scale = scale if svg_domain is not None else 1.0
     width = outline_width_mm / plan_scale
-    body = _prepare_footprint(
-        source, scale,
-        float(svg_domain.source_units_per_unit) if svg_domain is not None else 1.0,
-        return_working=svg_domain is not None,
+    su = float(svg_domain.source_units_per_unit) if svg_domain is not None else 1.0
+    domain_key = (
+        (float(svg_domain.grid_size), float(svg_domain.mm_per_unit), su)
+        if svg_domain is not None
+        else None
     )
-    envelope = outline_envelope(body, width, svg_domain.grid_size if svg_domain is not None else 0.)
+
+    structure_cache = getattr(analysis, "structure_cache", None)
+    cache_source = getattr(analysis, "structure_cache_source", None)
+    cache_active = (
+        isinstance(structure_cache, dict)
+        and isinstance(cache_source, tuple)
+        and len(cache_source) == 2
+        and source is cache_source[0]
+    )
+    silhouette_variant = cache_source[1] if cache_active else None
+    body_key = ("body", silhouette_variant, float(scale), domain_key)
+    prepared_key = ("prepared", silhouette_variant, su)
+    outline_key = ("outline", body_key, float(outline_width_mm), float(inner))
+
+    if cache_active and outline_key in structure_cache:
+        cached_body, cached_envelope, cached_outline = structure_cache[outline_key]
+        return VectorStructurePlan(
+            cached_body, cached_envelope, cached_outline, outline_width_mm, plan_scale,
+            svg_domain.grid_size if svg_domain is not None else 0.0,
+            inner_outline_width_mm=inner,
+        )
+
+    if cache_active and body_key in structure_cache:
+        body = structure_cache[body_key]
+    else:
+        if cache_active and prepared_key in structure_cache:
+            prepared = structure_cache[prepared_key]
+        else:
+            prepared = _prepare_footprint_base(source, su)
+            if cache_active:
+                if len(structure_cache) >= 16:
+                    structure_cache.pop(next(iter(structure_cache)))
+                structure_cache[prepared_key] = prepared
+        if svg_domain is not None:
+            grid = float(shapely.get_precision(source))
+            body = shapely.set_precision(prepared, grid) if grid > 0 else prepared
+        else:
+            body = affinity.scale(prepared, xfact=scale, yfact=scale, origin=(0, 0))
+        if cache_active:
+            if len(structure_cache) >= 16:
+                structure_cache.pop(next(iter(structure_cache)))
+            structure_cache[body_key] = body
+
+    envelope = outline_envelope(
+        body, width, svg_domain.grid_size if svg_domain is not None else 0.0,
+        inner_width=inner / plan_scale,
+    )
     outline = GeometryCollection()
-    if outline_width_mm > 0 and not envelope.is_empty:
+    if (outline_width_mm > 0 or inner > 0) and not envelope.is_empty:
         writer_grid_mm = resolve_vector_writer_grid_mm(
             max(abs(value) for value in envelope.bounds) * plan_scale
         )
@@ -491,7 +562,12 @@ def resolve_structure_plan(
             envelope, body,
             grid_size=svg_domain.grid_size if svg_domain is not None else writer_grid_mm,
         )
+    if cache_active:
+        if len(structure_cache) >= 16:
+            structure_cache.pop(next(iter(structure_cache)))
+        structure_cache[outline_key] = (body, envelope, outline)
     return VectorStructurePlan(
         body, envelope, outline, outline_width_mm, plan_scale,
         svg_domain.grid_size if svg_domain is not None else 0.0,
+        inner_outline_width_mm=inner,
     )

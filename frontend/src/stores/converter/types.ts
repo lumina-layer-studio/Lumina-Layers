@@ -228,6 +228,8 @@ export interface ConverterDocumentState {
   enable_outline: boolean;
   outline_width: number;
   outline_through_backing: boolean;
+  enable_inner_outline: boolean;
+  inner_outline_width: number;
   enable_cloisonne: boolean;
   cloisonne_wire_source: CloisonneWireSource;
   cloisonne_fill_mode: CloisonneFillMode;
@@ -654,6 +656,8 @@ export interface ConverterActions {
   setEnableOutline: (enabled: boolean) => void;
   setOutlineThroughBacking: (enabled: boolean) => void;
   setOutlineWidth: (width: number) => void;
+  setEnableInnerOutline: (enabled: boolean) => void;
+  setInnerOutlineWidth: (width: number) => void;
   setEnableCloisonne: (enabled: boolean) => void;
   setCloisonneWireSource: (source: CloisonneWireSource) => void;
   setCloisonneFillMode: (mode: CloisonneFillMode) => void;

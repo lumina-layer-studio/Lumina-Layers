@@ -11,17 +11,19 @@ S11 — GLB 3D 预览导出。
 - generate_empty_bed_glb: 空热床 GLB
 """
 
+from __future__ import annotations
+
 from core.task_cancellation import check_task_cancelled
 from api.structured_logging import get_logger
+from collections.abc import Callable
 from functools import lru_cache
 import os
 import time
-from typing import Optional
+from types import ModuleType
+from typing import TYPE_CHECKING, Optional
 
 import cv2
 import numpy as np
-import trimesh
-from trimesh.visual.material import PBRMaterial
 
 from config import PrinterConfig, OUTPUT_DIR, BedManager
 from core.manifold_compat import (
@@ -32,6 +34,9 @@ from core.manifold_compat import (
 from core.print_layers import resolve_layer_height_mm
 from core.naming import generate_preview_filename
 
+if TYPE_CHECKING:
+    import trimesh
+
 _log = get_logger(__name__)
 
 
@@ -40,19 +45,19 @@ _log = get_logger(__name__)
 # ---------------------------------------------------------------------------
 #
 # ``LUMINA_GLB_KERNEL`` selects the per-color extrusion backend used by the
-# S11 segmented-GLB preview. Default is the faster rasterio + manifold3d
+# S11 segmented-GLB preview. Default is the faster lumina-kernels + manifold3d
 # backend, which is the measured preview-performance baseline. Missing native
 # deps or runtime v2 failures fall back to the long-standing Shapely v1 path
 # (RLE -> shapely_box -> unary_union -> trimesh.creation.extrude_polygon).
 # Operators can still force ``v1`` to pin the proven path.
 # 该开关用于选择 GLB 分色预览的 mesh kernel。默认走已经作为性能基准的
-# rasterio + manifold3d v2；缺依赖或运行失败时回退旧 Shapely v1。需要锁定
+# lumina-kernels + manifold3d v2；缺依赖或运行失败时回退旧 Shapely v1。需要锁定
 # 旧路径时可显式设置 ``v1``。
 #
 # Allowed values (case-insensitive, leading/trailing whitespace stripped):
 #     - ``""`` / unset                         -> attempt v2, fallback to v1 (default)
 #     - ``v1`` / ``shapely``                   -> ``shapely_v1``
-#     - ``v2`` / ``rasterio_manifold3d``       -> attempt v2, fallback to v1
+#     - ``v2`` / ``native_v2``                 -> attempt v2, fallback to v1
 #     - ``auto``                               -> attempt v2 if importable,
 #                                                 silently fallback otherwise
 #
@@ -170,7 +175,7 @@ def extract_color_contours(
 
 
 def _resolve_kernel_choice() -> str:
-    """Return the requested kernel id: 'shapely_v1', 'rasterio_manifold3d', or 'auto'.
+    """Return the requested kernel id: 'shapely_v1', 'native_v2', or 'auto'.
 
     Reads the env var fresh on every call so tests can monkeypatch
     ``os.environ`` without restarting the process. The result is intentionally
@@ -184,8 +189,8 @@ def _resolve_kernel_choice() -> str:
         return "auto"
     if raw in {"v1", "shapely", "shapely_v1"}:
         return "shapely_v1"
-    if raw in {"", "v2", "rasterio_manifold3d", "rasterio+manifold3d"}:
-        return "rasterio_manifold3d"
+    if raw in {"", "v2", "native_v2", "rasterio_manifold3d", "rasterio+manifold3d"}:
+        return "native_v2"
     _log.warning(
         "Unknown LUMINA_GLB_KERNEL value, falling back to shapely_v1",
         extra={
@@ -219,16 +224,16 @@ _V2_REQUESTED_UNAVAILABLE_LOGGED: bool = False
 
 
 @lru_cache(maxsize=1)
-def _get_v2_mesh_kernel_modules():
-    """Return cached optional modules used by the v2 mesh builder."""
-    from rasterio.features import shapes as rio_shapes
+def _get_v2_mesh_kernel_modules() -> tuple[Callable[..., tuple[np.ndarray, np.ndarray, np.ndarray]], ModuleType]:
+    """Return cached native modules used by the v2 mesh builder."""
+    from lumina_kernels import trace_mask
     import manifold3d as m3d
 
-    return rio_shapes, m3d
+    return trace_mask, m3d
 
 
 def _v2_available(log_warning: bool = True) -> bool:
-    """Return True if the v2 stack (``rasterio.features`` + ``manifold3d``) imports.
+    """Return True if the v2 stack (``lumina_kernels.trace_mask`` + ``manifold3d``) imports.
 
     Probed once per process and cached. By default, failures are logged at
     WARNING with the import error so operators can see why an environment
@@ -242,8 +247,7 @@ def _v2_available(log_warning: bool = True) -> bool:
     if _V2_IMPORT_OK is not None:
         return _V2_IMPORT_OK
     try:
-        import rasterio.features  # noqa: F401
-        import manifold3d  # noqa: F401
+        _get_v2_mesh_kernel_modules()
     except Exception as exc:  # noqa: BLE001 — import probe, broad on purpose
         _V2_IMPORT_OK = False
         _V2_IMPORT_ERROR = f"{type(exc).__name__}: {exc}"
@@ -319,6 +323,8 @@ def _create_preview_mesh(
     Returns:
         trimesh.Trimesh: Simplified preview mesh, downsampled for large models.
     """
+    import trimesh
+
     height, width = matched_rgb.shape[:2]
     total_pixels = width * height
 
@@ -539,6 +545,8 @@ def _build_color_extruded_mesh_shapely_v1(
     Returns:
         trimesh.Trimesh or None: Generated mesh, or None if mask has no True pixels.
     """
+    import trimesh
+
     from shapely.geometry import box as shapely_box
     from shapely.ops import unary_union
 
@@ -617,41 +625,11 @@ def _build_color_extruded_mesh_v2(
     assign_face_colors: bool = True,
     component_compose_chunk_size: int | None = None,
 ) -> Optional[trimesh.Trimesh]:
-    """Build an extruded Trimesh using rasterio polygonize + manifold3d extrude.
-    使用 rasterio polygonize + manifold3d 挤出构建 Trimesh（v2 路径）。
+    """Trace four-connected pixel corners and extrude each color with manifold3d.
 
-    Geometric semantics are identical to ``_build_color_extruded_mesh_shapely_v1``:
-    pixel-corner polygons (NOT pixel-center, unlike ``cv2.findContours``),
-    interior holes preserved, 1-px strips and isolated pixels kept. Use
-    ``scripts/spike_glb_mesh_library_eval.py`` to compare kernels on representative masks. The dispatcher now uses
-    this v2 path by default and falls back to v1 on import/runtime failure;
-    set ``LUMINA_GLB_KERNEL=v1`` only when the older path must be pinned.
-
-    On any failure (import error, geometry error, manifold construction
-    error) this helper returns ``None``; the dispatcher in
-    ``_build_color_extruded_mesh`` then transparently falls back to v1.
-    几何语义与 v1 完全一致；任何失败都返回 None，由调度器回退到 v1。
-
-    Precondition:
-        ``mask`` MUST be a strict 0/1 boolean grid (``dtype=bool``). With
-        this precondition, ``rasterio.features.shapes(connectivity=4)``
-        cannot produce sub-pixel degenerate rings — the smallest possible
-        output is a 1×1-pixel square at pixel-corner coordinates — so this
-        helper does NOT need the ``min_area=1e-4`` filter that
-        ``_build_color_extruded_mesh_shapely_v1`` runs via
-        ``_iter_valid_polygons``. If a future caller relaxes this and
-        passes a non-bool raster (uint8 grayscale, nodata-valued float,
-        etc.), manifold3d may receive a degenerate ring and raise a
-        ``RuntimeError`` at ``CrossSection.extrude``; that path is already
-        guarded by the per-component atomicity contract (the whole color
-        aborts to None, dispatcher falls back to v1), so behaviour stays
-        safe — only correctness of the v2 fast path would silently
-        degrade.
-        前提：``mask`` 必须是严格 0/1 bool 数组。该前提下 rasterio 的
-        connectivity=4 polygonize 不会输出退化环，因此本函数不需要
-        v1 的 ``min_area`` 过滤。若未来允许非 bool 输入，由 per-component
-        atomicity 兜底（整色 abort + dispatcher fallback v1），不会爆炸，
-        但 v2 快路径的覆盖率会下降。
+    The native tracer groups closed shell and hole rings per polygon. Flipping
+    Y during tracing maps image-up to world-up. A failed component invalidates
+    the entire color so the dispatcher can retry it with Shapely V1.
 
     Args:
         mask (np.ndarray): (H, W) bool array of pixels belonging to this color.
@@ -665,15 +643,17 @@ def _build_color_extruded_mesh_v2(
     Returns:
         trimesh.Trimesh or None: Generated mesh, or None on empty mask / failure.
     """
+    import trimesh
+
     if not np.any(mask):
         return None
 
-    mask_arr = np.asarray(mask, dtype=bool)
+    mask_arr = np.ascontiguousarray(mask, dtype=bool)
     if mask_arr.ndim != 2:
         return None
 
     try:
-        rio_shapes, m3d = _get_v2_mesh_kernel_modules()
+        trace_mask, m3d = _get_v2_mesh_kernel_modules()
     except Exception as exc:  # noqa: BLE001 — import-level fallback signal
         _log.warning(
             "v2 kernel import failed",
@@ -685,36 +665,18 @@ def _build_color_extruded_mesh_v2(
         )
         return None
 
-    h = mask_arr.shape[0]
-    # rasterio.features.shapes returns each connected component's outer ring
-    # plus its interior hole rings, already grouped per component. I don't
-    # need an O(N²) hole-pairing loop because the grouping comes for free.
-    # rasterio 已按 component 聚合外环 + 孔洞环，无需手写 O(N²) 配对。
     components: list[list[np.ndarray]] = []
     try:
-        for geom, val in rio_shapes(
-            mask_arr.astype(np.uint8), mask=mask_arr, connectivity=4
-        ):
-            if val != 1:
-                continue
-            rings = geom.get("coordinates") or []
-            if not rings:
-                continue
-            contours: list[np.ndarray] = []
-            for ring in rings:
-                arr = np.asarray(ring, dtype=np.float64)
-                if len(arr) >= 2 and np.allclose(arr[0], arr[-1]):
-                    arr = arr[:-1]
-                if len(arr) < 3:
-                    continue
-                # Flip Y so world-up == image-up, matching v1's convention.
-                arr[:, 1] = float(h) - arr[:, 1]
-                contours.append(arr)
-            if contours:
-                components.append(contours)
-    except Exception as exc:  # noqa: BLE001 — rasterio runtime failure
+        xy, ring_offsets, polygon_offsets = trace_mask(mask_arr, flip_y=True)
+        for start, stop in zip(polygon_offsets[:-1], polygon_offsets[1:]):
+            # CrossSection closes each ring itself. Drop the repeated endpoint.
+            components.append([
+                xy[ring_offsets[i]:ring_offsets[i + 1] - 1]
+                for i in range(start, stop)
+            ])
+    except Exception as exc:  # noqa: BLE001 — trace_mask runtime failure
         _log.warning(
-            "rasterio.features.shapes failed",
+            "lumina_kernels.trace_mask failed",
             extra={
                 "event": "glb_kernel_v2_polygonize_failed",
                 "error_type": type(exc).__name__,
@@ -843,6 +805,8 @@ def _build_color_extruded_mesh_v2(
 
 
 def _sort_mesh_vertices_spatially_for_gzip(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
+    import trimesh
+
     vertices = np.asarray(mesh.vertices, dtype=np.float64)
     faces = np.asarray(mesh.faces, dtype=np.int64)
     if len(vertices) == 0 or len(faces) == 0:
@@ -958,7 +922,7 @@ def _build_color_extruded_mesh(
     """
     requested = _resolve_kernel_choice()
     use_v2 = False
-    if requested == "rasterio_manifold3d":
+    if requested == "native_v2":
         # Explicit v2 request: surface a WARNING when v2 is unavailable so
         # operators see why the env value got ignored. Latch it to once-per-
         # process so a single multi-colour preview does not produce one
@@ -1033,6 +997,9 @@ def _assign_mesh_material_rgba(
     *,
     material_name: str,
 ) -> None:
+    import trimesh
+    from trimesh.visual.material import PBRMaterial
+
     mesh.visual = trimesh.visual.TextureVisuals(
         material=PBRMaterial(
             name=material_name,
@@ -1068,6 +1035,8 @@ def _concatenate_layered_mesh_parts(
     metadata: dict,
 ) -> trimesh.Trimesh | None:
     """Concatenate independently coloured parts without merging vertex ranges."""
+
+    import trimesh
 
     if not parts:
         return None
@@ -1333,6 +1302,8 @@ def _build_preview_canvas_bounds_mesh(
     """Build an invisible full-canvas bounds anchor for frontend overlay placement.
     构建不可见的完整画布 bounds 锚点，用于前端叠线对齐。
     """
+    import trimesh
+
     if width <= 0 or height <= 0 or pixel_scale <= 0:
         return None
 
@@ -1372,6 +1343,8 @@ def generate_empty_bed_glb(
     Returns:
         str: Path to GLB file, or None on failure.
     """
+    import trimesh
+
     try:
         # Lazy import: _create_bed_mesh lives in converter.py until P06 is wired
         from core.converter import _create_bed_mesh
@@ -1469,6 +1442,8 @@ def generate_segmented_glb(
         ``cache`` 本身属于单个会话，因此该写入不会跨会话，但调用方
         不能把入参当作只读。
     """
+    import trimesh
+
     check_task_cancelled()
     if cache is None:
         return None
@@ -1669,7 +1644,7 @@ def generate_segmented_glb(
             material_scale_transform[2, 2] = material_layer_height_mm
         _t_mask_build = 0.0
         requested_kernel = _resolve_kernel_choice()
-        use_material_color = requested_kernel in {"rasterio_manifold3d", "auto"}
+        use_material_color = requested_kernel in {"native_v2", "auto"}
         for code_idx, code in enumerate(unique_codes):
             check_task_cancelled()
             r = int((code >> 16) & 0xFF)
@@ -1841,7 +1816,7 @@ def generate_segmented_glb(
         _t = time.perf_counter()
         glb_path = output_path
         export_kwargs = {}
-        if _resolve_kernel_choice() in {"rasterio_manifold3d", "auto"}:
+        if _resolve_kernel_choice() in {"native_v2", "auto"}:
             export_kwargs["buffer_postprocessor"] = _sort_triangle_index_buffers_for_gzip
         check_task_cancelled()
         scene.export(glb_path, file_type="glb", **export_kwargs)
@@ -1956,6 +1931,9 @@ def generate_realtime_glb(cache: dict, output_path: str) -> Optional[str]:
 
 def _apply_enamel_preview(ctx: dict, geometry: dict) -> None:
     """Show matched enamel on the printed faces and filament on their edges."""
+    import trimesh
+    from trimesh.visual.material import PBRMaterial
+
     design = ctx.get("cloisonne_design")
     rgb = ctx.get("matched_rgb")
     pitch = ctx.get("pixel_scale")
@@ -2008,6 +1986,9 @@ def _apply_enamel_preview(ctx: dict, geometry: dict) -> None:
 
 
 def _cloisonne_preview_scene(ctx: dict) -> trimesh.Scene:
+    import trimesh
+    from trimesh.visual.material import PBRMaterial
+
     scene = ctx["scene"]
     if not ctx.get("cloisonne_parts_built"):
         return scene

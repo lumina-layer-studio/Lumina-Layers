@@ -1,3 +1,4 @@
+import { PLATE_PREVIEW_TOKENS } from "../theme/uiTokens";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { fetchRegionRecipe } from "../api/converter";
@@ -33,7 +34,7 @@ interface ResolvedChannelVisual {
   hex: string | null;
 }
 
-const DEFAULT_FALLBACK_SWATCH = "#9E9E9E";
+const DEFAULT_FALLBACK_SWATCH = PLATE_PREVIEW_TOKENS.unknownMaterialSwatch;
 
 function normalizeHex6(value: string | null | undefined): string | null {
   if (!value) return null;

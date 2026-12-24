@@ -40,6 +40,63 @@ _PROTECTED_LINE_WIDTH_KEYS = (
     "support_line_width",
 )
 
+NATIVE_POST_COMPOSE_PROCESS_FIELDS: frozenset[str] = frozenset({
+    "infill_direction",
+    "internal_solid_infill_pattern",
+    "bottom_shell_thickness",
+    "top_shell_thickness",
+})
+
+_SOLID_INFILL_DIRECTION_SLICERS: frozenset[str] = frozenset({
+    "OrcaSlicer",
+    "AnycubicSlicerNext",
+    "ElegooSlicer",
+    "SnapmakerOrca",
+    "FlashStudio",
+})
+
+
+def strip_native_post_compose_settings(
+    settings: Mapping[str, Any] | None,
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """Separate process fields that FatCat preserves outside its override API."""
+    compose_settings: dict[str, Any] = {}
+    native_settings: dict[str, str] = {}
+    for key, value in (settings or {}).items():
+        if key in NATIVE_POST_COMPOSE_PROCESS_FIELDS and value is not None:
+            native_settings[key] = str(value)
+        else:
+            compose_settings[key] = value
+    return compose_settings, native_settings
+
+
+def apply_native_post_compose_settings(
+    project: dict[str, Any],
+    settings: Mapping[str, str],
+    slicer_id: str,
+) -> None:
+    """Apply native planar infill and shell-floor overrides after FatCat composition."""
+    if not settings:
+        return
+    if slicer_id == "PrusaSlicer":
+        containers = project.get("config_containers")
+        if isinstance(containers, list) and containers and isinstance(containers[0], dict):
+            print_settings = containers[0].get("configuration", {}).get("print_settings")
+            if isinstance(print_settings, dict):
+                if "infill_direction" in settings:
+                    print_settings["fill_angle"] = int(float(settings["infill_direction"]))
+                if "bottom_shell_thickness" in settings:
+                    print_settings["bottom_solid_min_thickness"] = float(settings["bottom_shell_thickness"])
+                if "top_shell_thickness" in settings:
+                    print_settings["top_solid_min_thickness"] = float(settings["top_shell_thickness"])
+        return
+    from utils.fatcat_metadata import set_process_setting
+
+    for key, value in settings.items():
+        set_process_setting(project, key, value, slicer_id)
+    if "infill_direction" in settings and slicer_id in _SOLID_INFILL_DIRECTION_SLICERS:
+        set_process_setting(project, "solid_infill_direction", settings["infill_direction"], slicer_id)
+
 
 def _format_mm(value: float) -> str:
     return f"{value:.2f}".rstrip("0").rstrip(".")
@@ -50,12 +107,41 @@ def _nozzle_line_widths(nozzle_mm: float) -> tuple[str, str]:
     return line_width, "0.25" if nozzle_mm <= 0.25 else line_width
 
 
-def align_native_initial_layer_infill_width(project: dict[str, Any], nozzle_size: str) -> None:
+def align_native_initial_layer_infill_width(project: dict[str, Any], nozzle_size: str, slicer_id: str) -> None:
     """Adjust the first-layer infill width declared by the native preset."""
     field = "initial_layer_infill_line_width"
     if nozzle_size in {"0.2", "0.4"} and field in project:
         _, initial_line_width = _nozzle_line_widths(float(nozzle_size))
-        project[field] = initial_line_width
+        from utils.fatcat_metadata import set_process_setting
+
+        set_process_setting(project, field, initial_line_width, slicer_id)
+
+
+_BAMBU_MIXED_SUBLAYER_DEFAULT_MODELS = frozenset({"Bambu Lab P3C", "Bambu Lab H3C"})
+
+
+def _is_bambu_mixed_sublayer_default_project(project: Mapping[str, Any]) -> bool:
+    if project.get("printer_model") not in _BAMBU_MIXED_SUBLAYER_DEFAULT_MODELS:
+        return False
+    nozzles = project.get("nozzle_diameter")
+    first_nozzle = nozzles[0] if isinstance(nozzles, list) and nozzles else nozzles
+    return format_native_nozzle_size(first_nozzle or project.get("printer_variant")) == "0.4"
+
+
+def disable_bambu_mixed_color_sublayer(project: dict[str, Any], slicer_id: str) -> None:
+    """Disable Bambu 3-series mixed-color sublayer on fine-layer Lumina exports."""
+    if slicer_id != "BambuStudio":
+        return
+    field = "enable_mixed_color_sublayer"
+    value = project.get(field)
+    if value in (None, "0", 0, False) and not _is_bambu_mixed_sublayer_default_project(project):
+        return
+    from utils.fatcat_metadata import set_process_setting
+
+    if value == "0":
+        # Register "0" in different_settings_to_system so Bambu does not revert to "1".
+        project.pop(field, None)
+    set_process_setting(project, field, "0", slicer_id)
 
 
 def merge_lumina_process_settings(

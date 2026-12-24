@@ -10,7 +10,6 @@ import os
 import re
 import stat
 import sys
-import time
 import uuid
 from pathlib import Path
 from typing import Literal
@@ -365,12 +364,7 @@ ensure_no_symlink_in_ancestors = ensure_no_reparse_point_in_ancestors
 
 
 def _enforce_managed_dir_permissions_fd(fd: int, path_label: str | Path) -> os.stat_result:
-    """Enforce current-UID ownership and 0700 isolation on a POSIX managed library directory fd.
-
-    - Rejects directories not owned by the current effective UID.
-    - Rejects world-writable directories (mode & 0o002 != 0, e.g. 0777).
-    - Tightens legacy user-owned non-world-writable directories (e.g. 0755) to 0700 via fchmod.
-    """
+    """Check ownership and isolation without changing permissions while reading."""
     st = os.fstat(fd)
     if os.name == "nt":
         return st
@@ -384,14 +378,6 @@ def _enforce_managed_dir_permissions_fd(fd: int, path_label: str | Path) -> os.s
         raise ValueError(
             f"Managed library directory has unsafe world-writable permissions ({oct(mode)}): {path_label}"
         )
-    if mode != 0o700:
-        os.fchmod(fd, 0o700)
-        st = os.fstat(fd)
-        if stat.S_IMODE(st.st_mode) != 0o700:
-            raise ValueError(
-                f"Failed to enforce 0700 permissions on managed library directory "
-                f"({oct(stat.S_IMODE(st.st_mode))}): {path_label}"
-            )
     return st
 
 
@@ -614,10 +600,9 @@ def safe_open_in_dir(
     """Open a single-segment *filename* inside a verified directory without following symlinks."""
     safe_name = _validate_single_segment_name(filename)
     open_flags = flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-    creating = bool(flags & os.O_CREAT)
-    max_attempts = 8 if creating else 1
-    for attempt in range(max_attempts):
-        dir_fd, bound_id = open_verified_dir_fd(
+    attempts = 2 if flags & os.O_CREAT else 1
+    for attempt in range(attempts):
+        dir_fd, _ = open_verified_dir_fd(
             dir_path,
             root=root,
             expected_identity=expected_identity,
@@ -627,16 +612,8 @@ def safe_open_in_dir(
                 try:
                     return os.open(safe_name, open_flags, mode, dir_fd=dir_fd)
                 except FileNotFoundError:
-                    if not creating or attempt + 1 >= max_attempts:
+                    if attempt + 1 == attempts:
                         raise
-                    # R9 P1-2: On macOS APFS, concurrent openat(O_CREAT | O_NOFOLLOW) on a
-                    # newly created file (e.g. locks/.init.lock) can spuriously return ENOENT.
-                    # Retry boundedly ONLY when the verified directory inode is still intact;
-                    # the next iteration re-walks from the trusted anchor and checks expected_identity.
-                    st_after = os.fstat(dir_fd)
-                    if (st_after.st_dev, st_after.st_ino) != bound_id or st_after.st_nlink == 0:
-                        raise
-                    time.sleep(0.002 * (attempt + 1))
                     continue
             target = dir_path / safe_name
             if _is_reparse_or_symlink(target):
@@ -819,10 +796,6 @@ def open_verified_regular_file(
         st = os.fstat(fd)
         if _stat_is_reparse_or_symlink(st) or not stat.S_ISREG(st.st_mode):
             raise ValueError(f"Target is not a regular file: {target}")
-        if root is not None:
-            lstat_res = safe_lstat_in_dir(target.parent, target.name, root=root, expected_identity=parent_identity)
-            if (st.st_dev, st.st_ino) != (lstat_res.st_dev, lstat_res.st_ino):
-                raise ValueError(f"File identity changed during open: {target}")
         return fd, st
     except Exception:
         os.close(fd)

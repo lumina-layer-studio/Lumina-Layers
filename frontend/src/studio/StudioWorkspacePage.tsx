@@ -27,7 +27,7 @@ export default function StudioWorkspacePage({
   hideToolbar?: boolean;
 }) {
   useConverterDataInit();
-  const { dropImportIntent } = useConverterDropRouting();
+  const { dropImportIntent } = useConverterDropRouting(importProjectImages);
   const { t } = useI18n();
   const workspace = getProjectWorkspace();
   const busy = useStore(workspace.ui, (state) => state.busy);
@@ -57,7 +57,7 @@ export default function StudioWorkspacePage({
   const enableCloisonne = useConverterStore((state) => state.enable_cloisonne);
   const enableFridgeMagnet = useConverterStore((state) => state.enable_fridge_magnet);
   const enableCoating = useConverterStore((state) => state.enable_coating);
-  const enableOutline = useConverterStore((state) => state.enable_outline);
+  const enableOutline = useConverterStore((state) => state.enable_outline || state.enable_inner_outline);
   const addLoop = useConverterStore((state) => state.add_loop);
   const currentName = objects.find((object) => object.id === selectedObjectId)?.name;
   const bedLabel = useConverterStore((state) => state.bed_label);

@@ -9,16 +9,11 @@ import {
 } from "../serial/helloProtocol";
 import { WebSerialLeaseController, classifyWebSerialError } from "../serial/webSerialAdapter";
 import { matchHardwareCandidatesLocally } from "../v3/HardwareConnectBar";
-import { evaluateWorkshopVersionPolicy } from "../v3/policy";
 import { workshopV3Registry } from "../v3/registry";
 import { WorkshopV3Runtime } from "../v3/loader";
-import {
-  BUILTIN_FRAME_FORM_ID,
-  BUILTIN_FRAME_MANIFEST,
-  BUILTIN_FRAME_PLUGIN_ID,
-  BUILTIN_FRAME_PROVIDER_ID,
-  frameReferencePluginExports,
-} from "../v3/builtin/frameReferencePlugin";
+import { activateTestForm, testForm } from "./testFormPlugin";
+import type { V3PluginHostApi } from "../v3/hostApi";
+import { workshopV3Runtime } from "../v3/loader";
 import {
   buildWorkflowSnapshotFromConverter,
   evaluateWorkshopFormExportGuard,
@@ -26,7 +21,6 @@ import {
 } from "../v3/workflowBridge";
 import { captureConverterDocument, generatedSceneInputsChanged } from "../../stores/converter/document";
 import { DEFAULT_STATE } from "../../stores/converter/store";
-import type { WorkshopFormSelection } from "../v3/workflowTypes";
 
 describe("Workshop v3 serial hello protocol & Web Serial adapter (P1-04)", () => {
   it("parses valid fragmented hello_ack, rejects split-chunk conflicting acks, and preserves trailing bytes", () => {
@@ -178,7 +172,7 @@ describe("Workshop v3 serial hello protocol & Web Serial adapter (P1-04)", () =>
 });
 
 describe("Workshop v3 client-side local hardware matcher (P1-07)", () => {
-  it("matches verified catalog locally on device, enforces reviewScope & luminaVersion, and blocks downgrades/discontinued", () => {
+  it("matches catalog locally on device and checks luminaVersion compatibility", () => {
     const candidates = matchHardwareCandidatesLocally(
       {
         verified: true,
@@ -204,7 +198,6 @@ describe("Workshop v3 client-side local hardware matcher (P1-07)", () => {
                   requiredCapabilities: ["serial"],
                   platforms: ["web", "darwin"],
                   hardwareMatch: { device_models: ["lab.box-v1"] },
-                  reviewScope: ["native-frontend", "hardware-match"],
                   state: "active",
                 },
               ],
@@ -224,27 +217,6 @@ describe("Workshop v3 client-side local hardware matcher (P1-07)", () => {
                   requiredCapabilities: ["serial"],
                   platforms: ["web"],
                   hardwareMatch: { device_models: ["lab.box-v1"] },
-                  reviewScope: ["native-frontend", "hardware-match"],
-                  state: "active",
-                },
-              ],
-            },
-            {
-              moduleId: "b.no-hw-review",
-              publisher: "Unreviewed",
-              name: { "zh-CN": "U", "en-US": "U" },
-              summary: { "zh-CN": "U", "en-US": "U" },
-              versions: [
-                {
-                  version: "1.0.0",
-                  sha256: "a".repeat(64),
-                  manifestSha256: "b".repeat(64),
-                  nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" },
-                  luminaVersion: { min: "2.0.0" },
-                  requiredCapabilities: ["serial"],
-                  platforms: ["web"],
-                  hardwareMatch: { device_models: ["lab.box-v1"] },
-                  reviewScope: ["native-frontend"],
                   state: "active",
                 },
               ],
@@ -344,7 +316,7 @@ describe("Workshop v3 runtime concurrency, revoke-first teardown, no auto option
       return new Response("{}", { status: 200 });
     }) as unknown as typeof fetch;
 
-    let capturedHost: Parameters<typeof frameReferencePluginExports.activate>[0] | null = null;
+    let capturedHost: V3PluginHostApi | null = null;
     await runtime.activate(
       {
         manifestVersion: 3,
@@ -405,33 +377,8 @@ describe("Workshop v3 runtime concurrency, revoke-first teardown, no auto option
 
 describe("Workshop v3 creative form guard & strict provider/version/schema matching (P1-10)", () => {
   it("validates exact formId + providerId + providerVersion + schemaVersion and blocks missing/mismatched providers", async () => {
-    const runtime = new WorkshopV3Runtime();
-    runtime.registerBuiltinModule(BUILTIN_FRAME_PLUGIN_ID, frameReferencePluginExports);
-    runtime.configureWorkflowBridge(
-      () =>
-        buildWorkflowSnapshotFromConverter(
-          {
-            imageFile: null,
-            target_width_mm: 40,
-            target_height_mm: 24,
-            face_orientation: "up",
-            layer_height_mm: 0.08,
-            workshopForm: null,
-          },
-          1,
-        ),
-      () => () => {},
-    );
-    await runtime.activate(BUILTIN_FRAME_MANIFEST);
-
-    const validForm: WorkshopFormSelection = {
-      formId: BUILTIN_FRAME_FORM_ID,
-      providerId: BUILTIN_FRAME_PROVIDER_ID,
-      providerVersion: "1.0.0",
-      schemaVersion: 1,
-      params: { borderWidthMm: 8, backplateThicknessMm: 1.6, hangingHoleDiameterMm: 4, frameSlotIndex: 1 },
-      managedAssetRefs: [],
-    };
+    await activateTestForm();
+    const validForm = testForm;
     expect(evaluateWorkshopFormExportGuard(validForm).allowed).toBe(true);
 
     // Mismatched providerId MUST be blocked
@@ -464,39 +411,51 @@ describe("Workshop v3 creative form guard & strict provider/version/schema match
     const plan = await generateActiveFormPlan(snapshot, new AbortController().signal);
     expect(plan).not.toBeNull();
     expect(plan!.sourceRevision).toBe(7);
-    expect(plan!.boundingBoxMm).toEqual({ width: 56, height: 40, depth: 2.8 });
+    expect(plan!.boundingBoxMm).toEqual({ width: 40, height: 24, depth: 2 });
 
     const stateBefore = { ...DEFAULT_STATE, workshopForm: validForm };
     const stateAfter = {
       ...DEFAULT_STATE,
-      workshopForm: { ...validForm, params: { ...validForm.params, borderWidthMm: 12 } },
+      workshopForm: { ...validForm, params: { ...validForm.params, depth: 3 } },
     };
-    expect(captureConverterDocument(stateBefore).workshopForm?.params.borderWidthMm).toBe(8);
+    expect(captureConverterDocument(stateBefore).workshopForm?.params.depth).toBe(2);
     expect(generatedSceneInputsChanged(stateBefore, stateAfter)).toBe(true);
 
     // Disabling plugin immediately blocks export
-    await runtime.dispose(BUILTIN_FRAME_PLUGIN_ID);
+    await workshopV3Runtime.dispose("lab.forms");
     expect(evaluateWorkshopFormExportGuard(validForm).allowed).toBe(false);
   });
 
-  it("enforces publisher-discontinued/low policy consistently on frontend", () => {
-    const allowed = evaluateWorkshopVersionPolicy({
-      state: "blocked",
-      revocationReasonCode: "publisher-discontinued",
-      revocationSeverity: "low",
-      operation: "run_existing",
-      installedIntact: true,
-    });
-    expect(allowed.allowed).toBe(true);
-    expect(allowed.discontinuedNotice).toBe(true);
-
-    const tampered = evaluateWorkshopVersionPolicy({
-      state: "blocked",
-      revocationReasonCode: "publisher-discontinued",
-      revocationSeverity: "low",
-      operation: "run_existing",
-      installedIntact: false,
-    });
-    expect(tampered.allowed).toBe(false);
+  it("loads local, github, and seed installed v3 packages from /v3/modules rather than /v3/local-dev", async () => {
+    const runtime = new WorkshopV3Runtime();
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      for (const source of ["local", "github", "seed"] as const) {
+        const urls: string[] = [];
+        const manifest = {
+          manifestVersion: 3 as const,
+          id: `lab.${source}`,
+          version: "2.1.0",
+          entry: "index.js",
+          nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" },
+          requiredCapabilities: ["ui"] as const,
+          source,
+        };
+        await runtime.activate(manifest, {
+          moduleLoader: async (url) => {
+            urls.push(url);
+            return { activate() {} };
+          },
+        });
+        expect(urls).toEqual([
+          `/api/workshop/v1/v3/modules/lab.${source}/2.1.0/assets/index.js`,
+        ]);
+        expect(await runtime.checkLocalDevReload(manifest)).toBe(false);
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+      await runtime.disposeAll();
+    }
   });
 });

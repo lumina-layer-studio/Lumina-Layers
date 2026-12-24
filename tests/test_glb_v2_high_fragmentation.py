@@ -16,15 +16,13 @@ input. Asserts only the relative invariants required by spec R11.6:
   fail even when their volumes are right.
 
 This test does NOT compare against the Reference_Image absolute thresholds —
-those are reserved for ``profile_stage3.py`` (task 17). Skipped if v2 deps
-absent.
+those are reserved for ``profile_stage3.py`` (task 17).
 
 Feature: glb-preview-mesh-kernel-optimization (v2)
 """
 
 from __future__ import annotations
 
-import importlib.util
 from pathlib import Path
 
 import numpy as np
@@ -32,19 +30,6 @@ import pytest
 import shapely
 import trimesh
 from shapely.geometry import box
-
-
-def _v2_deps_present() -> bool:
-    return bool(
-        importlib.util.find_spec("rasterio.features")
-        and importlib.util.find_spec("manifold3d")
-    )
-
-
-_skip_no_v2 = pytest.mark.skipif(
-    not _v2_deps_present(),
-    reason="optional v2 deps (rasterio + manifold3d) not installed in this venv",
-)
 
 
 def _build_high_fragmentation_cache(seed: int = 11) -> dict:
@@ -114,7 +99,6 @@ def _iou(left, right) -> float:
     return float(left.intersection(right).area / left.union(right).area)
 
 
-@_skip_no_v2
 def test_high_fragmentation_relative_invariants(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
@@ -135,6 +119,10 @@ def test_high_fragmentation_relative_invariants(
     layer_height_mm = float(PrinterConfig.LAYER_HEIGHT)
 
     out_path = tmp_path / "high_frag_v2.glb"
+    monkeypatch.setattr(
+        s11, "_build_color_extruded_mesh_shapely_v1",
+        lambda *args, **kwargs: pytest.fail("V2 unexpectedly fell back to V1"),
+    )
     glb_path = generate_segmented_glb(cache, str(out_path))
     assert glb_path is not None, "generate_segmented_glb returned no path"
     assert Path(glb_path).exists(), f"missing GLB: {glb_path}"

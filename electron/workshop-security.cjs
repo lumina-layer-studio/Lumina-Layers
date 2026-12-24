@@ -307,25 +307,6 @@ function resolveCommunityPageUrl(value, registryUrl) {
   return secureUrl && target.pathname === webPath && communityRoute ? target.href : null;
 }
 
-/**
- * Require the current trusted main window and its top-level frame for Wiki IPC.
- *
- * Workshop iframes deliberately do not satisfy this contract, and a missing
- * frame URL is never treated as an authority signal.
- */
-function isAllowedWikiIpcSender(details) {
-  return (
-    details !== null &&
-    typeof details === "object" &&
-    details.isMainFrame === true &&
-    Number.isInteger(details.senderWebContentsId) &&
-    details.senderWebContentsId === details.trustedWebContentsId &&
-    typeof details.senderFrameUrl === "string" &&
-    details.senderFrameUrl === details.trustedMainFrameUrl &&
-    isTrustedHostUrl(details.senderFrameUrl)
-  );
-}
-
 function isAllowedWorkshopPopup(details) {
   if (
     !isTrustedHostUrl(details.openerUrl) ||
@@ -380,7 +361,6 @@ module.exports = {
   isAllowedWorkshopPermission,
   isAllowedWorkshopPopup,
   isAllowedWorkshopRequest,
-  isAllowedWikiIpcSender,
   isAllowedWikiUrl,
   isWorkshopFrameProcessIsolated,
   resolveCommunityPageUrl,

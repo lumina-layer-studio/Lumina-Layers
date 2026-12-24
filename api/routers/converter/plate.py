@@ -73,6 +73,7 @@ _LOCKED_Z_UNSUPPORTED_FEATURE_FLAGS = (
     "enable_fridge_magnet",
     "enable_coating",
     "enable_outline",
+    "enable_inner_outline",
     "add_loop",
     "separate_backing",
 )

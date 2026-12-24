@@ -186,3 +186,84 @@ def test_native_svg_relief_keeps_alternating_runs_in_one_material_object() -> No
         for data in by_slot.values()
         for mesh in data["meshes"]
     )
+
+
+@pytest.mark.slow
+def test_native_photo_180mm_without_jit_matches_reference_3mf(tmp_path) -> None:
+    """Exercise fresh native workers and check watertight 180 mm geometry and 3MF."""
+    import subprocess
+    import sys
+    import textwrap
+    from zipfile import ZipFile
+
+    pytest.importorskip("lumina_kernels")
+    script = textwrap.dedent("""
+        import importlib.util
+        import sys
+        from pathlib import Path
+        from dataclasses import astuple
+
+        out = Path(sys.argv[1])
+        sys.modules["numba"] = sys.modules["llvmlite"] = None
+
+        import config
+        config.TEMP_DIR = config.OUTPUT_DIR = config.MODELS_DIR = str(out)
+        import cv2
+        import numpy as np
+        from PIL import Image
+        from api.routers.converter.generation_params import build_generation_worker_params
+        from api.schemas.converter import ConvertGenerateRequest
+        from api.workers.converter_workers import worker_generate_model
+        from core import layered_meshing as layered, mesh_generators, material_dynamic_solver as solver
+        from core.mesh_export_parts import get_mesh_export_part_ranges
+        from utils.stats import Stats
+
+        Stats._file = str(out / "stats")
+        assert layered.kernels.ENGINE == solver.kernels.ENGINE == "native"
+        def audited(labels, **kwargs):
+            mesh = layered.build_labeled_surface_mesh(labels, **kwargs, policy=layered.LayeredMeshPolicy(True))
+            if mesh is not None:
+                assert mesh.is_watertight and mesh.is_winding_consistent
+                assert mesh.volume == mesh.metadata["layered_mesh_stats"]["source_voxel_count"]
+                np.savez(out / f"mesh-{kwargs['material_id']}.npz", vertices=mesh.vertices,
+                         faces=mesh.faces, parts=[astuple(r) for r in get_mesh_export_part_ranges(mesh)],
+                         volume=mesh.volume, stats=str(mesh.metadata))
+            return mesh
+
+        mesh_generators.build_labeled_surface_mesh = audited
+        image = out / "photo.png"
+        Image.open("test_images/photo.jpg").resize((1200, 1200), Image.Resampling.LANCZOS).save(image)
+        lut = next(Path("tests/fixtures/frozen_assets/luts/4c").glob("*RYBW*"))
+        req = ConvertGenerateRequest(lut_name=lut.stem, target_width_mm=180, quantize_colors=64,
+                                     enable_cleanup=True, color_mode="4-Color (RYBW)",
+                                     modeling_mode="high-fidelity", add_loop=False)
+        cv2.setRNGSeed(42)
+        params = build_generation_worker_params(req)
+        params.update(target_width_mm=180, modeling_mode=config.ModelingMode.HIGH_FIDELITY)
+        result = worker_generate_model(str(image), str(lut.resolve()), params)
+        assert result["threemf_path"] and Path(result["glb_path"]).stat().st_size, result
+        Path(result["threemf_path"]).rename(out / "model.3mf")
+
+        colors = np.load(lut).reshape(-1, 3)
+        catalog = solver.build_dynamic_candidate_catalog(colors, np.zeros((len(colors), 5), np.int32),
+                                                         np.full(len(colors), 5, np.int16), 5)
+        assert solver.search_dynamic_catalog_exact(colors[:256], catalog, 5, 5).engine == "native"
+        assert sys.modules["numba"] is sys.modules["llvmlite"] is None
+        assert importlib.util.find_spec("numba") is None
+        assert importlib.util.find_spec("llvmlite") is None
+        assert "core._numba_kernels" not in sys.modules
+    """)
+    native = tmp_path / "native"
+    native.mkdir()
+    subprocess.run([sys.executable, "-c", script, str(native)], check=True, timeout=180)
+    meshes = sorted(p.name for p in native.glob("mesh-*.npz"))
+    assert len(meshes) == 4
+    for name in meshes:
+        with np.load(native / name) as mesh:
+            assert mesh["vertices"].size and mesh["faces"].size
+            assert float(mesh["volume"]) > 0
+    with ZipFile(native / "model.3mf") as archive:
+        names = archive.namelist()
+        assert "3D/3dmodel.model" in names
+        assert "Metadata/project_settings.config" in names
+        assert any(name.endswith(".model") and b"<triangle " in archive.read(name) for name in names)

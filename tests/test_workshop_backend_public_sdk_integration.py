@@ -19,7 +19,6 @@ import pytest
 from core.workshop.backend import model_files, wheel_files
 from core.workshop.backend.downloads import DownloadPreferences
 from core.workshop.backend.locks import WheelSourcePolicy
-from core.workshop.backend.review import ReviewContext
 from core.workshop.backend.runtime import RuntimeSettings, TaskInputFile, WorkshopBackendRuntime
 from core.workshop.backend.tooling import locate_uv_executable
 from core.workshop.installer import WorkshopInstaller
@@ -138,7 +137,6 @@ def test_python_dependency_only_packages_prepare_and_run_with_the_public_sdk(
         installer_factory=installer,
         uv_executable=locate_uv_executable(),
         model_fetcher=None,  # type: ignore[arg-type]
-        review_context=lambda: ReviewContext(registry=None, attestations=None),
         track_downloads=True,
         external_python=Path(sys._base_executable),
         settings=RuntimeSettings(cancel_grace_seconds=2.0, start_timeout_seconds=60.0),
@@ -263,7 +261,6 @@ def test_download_selection_verifies_mirrors_and_reuses_bytes_across_locks(
             installer_factory=installer,
             uv_executable=locate_uv_executable(),
             model_fetcher=model_files.HttpsModelFetcher(),
-            review_context=lambda: ReviewContext(registry=None, attestations=None),
             external_python=Path(sys._base_executable),
             wheel_sources=WheelSourcePolicy(offline=offline),
             track_downloads=True,

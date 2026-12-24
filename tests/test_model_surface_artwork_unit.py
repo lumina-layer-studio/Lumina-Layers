@@ -36,7 +36,7 @@ def test_surface_svg_repairs_self_intersection_before_clipping(tmp_path, monkeyp
         {"poly": Polygon([(2, 1), (2, 5), (2, 8)]), "color": (0, 0, 255)},
     ]
     monkeypatch.setattr(
-        "core.model_surface.artwork.parse_svg_geometry",
+        "core.vector_engine.parse_svg_geometry",
         lambda *args, **kwargs: (shapes, 1.0, (0, 0, 20, 20)),
     )
     result = render_surface_artwork(
@@ -187,7 +187,7 @@ def test_surface_svg_preserves_clipped_curve_across_encodings(
         assert isinstance(native_outcomes[0], native_svg_adapter.NativeSvgGeometry)
     else:
         assert native_outcomes[0] == native_svg_adapter.NativeSvgFallback(
-            reason_code="unsupported_xml_encoding", native_version="0.3.5",
+            reason_code="unsupported_xml_encoding", native_version="0.3.6",
         )
     processor = VectorProcessor.__new__(VectorProcessor)
     processor._init_runtime_defaults()

@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { WorkshopSerialCoordinator, workshopSerialCoordinator } from "../serial/serialBridge";
 import { workshopV3Runtime } from "../v3/loader";
 import { ensureWorkshopV3Bootstrapped } from "../v3/bootstrap";
-import { BUILTIN_FRAME_FORM_ID, BUILTIN_FRAME_PROVIDER_ID } from "../v3/builtin/frameReferencePlugin";
+import { activateTestForm, testForm } from "./testFormPlugin";
 import { ConverterWorkshopFormSection } from "../v3/ConverterWorkshopFormSection";
 import { WorkshopPanel } from "../WorkshopPanel";
 import { HardwareConnectBar, type V3CatalogResponseDto } from "../v3/HardwareConnectBar";
@@ -152,9 +152,7 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
       (window as unknown as { showSaveFilePicker?: unknown }).showSaveFilePicker = origSavePicker;
     }
     for (const inst of workshopV3Runtime.listActiveInstances()) {
-      if (inst.manifest.id !== "builtin.picture-frame") {
-        await workshopV3Runtime.dispose(inst.manifest.id).catch(() => {});
-      }
+      await workshopV3Runtime.dispose(inst.manifest.id).catch(() => {});
     }
     vi.restoreAllMocks();
   });
@@ -496,7 +494,6 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
       last_verified_at: "2026-12-19T00:00:00Z",
       host_native_api: "1.0.0",
       host_lumina_version: "2.0.1",
-      effective_revocations: {},
       index: {
         schemaVersion: 3,
         sequence: 1,
@@ -515,10 +512,8 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
                 platforms: ["darwin", "win32", "linux", "web"],
                 luminaVersion: { min: "2.0.0" },
                 nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" },
-                reviewScope: ["native-frontend", "hardware-match"],
                 requiredCapabilities: ["ui", "serial"],
                 hardwareMatch: { device_models: ["lab.box-v1"] },
-                revocation: null,
               },
             ],
           },
@@ -530,9 +525,6 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
           version: "1.0.0",
           source: "registry",
           enabled: true,
-          intact: true,
-          package_sha256: "a".repeat(64),
-          manifest_sha256: "b".repeat(64),
         },
       },
     };
@@ -594,6 +586,7 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
     );
 
     render(<WorkshopPanel api={mockApi as never} runtimeMode="desktop-secure" />);
+    fireEvent.click(screen.getByRole("button", { name: /连接测色硬件|Connect Colorimeter/i }));
 
     const identifyBtn = await screen.findByRole("button", { name: /连接 \/ 识别测色硬件/ });
     await waitFor(() => expect(identifyBtn).not.toBeDisabled());
@@ -646,7 +639,8 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
   // P1-11: Restored project auto-preview MUST attach async workshop_form_plan
   //        (same FormData pipeline as manual preview, for both PNG and SVG)
   // -------------------------------------------------------------------------
-  it("P1-11: converterAdapter restore auto-preview attaches workshop_form_plan for builtin picture-frame (PNG & SVG)", async () => {
+  it("P1-11: converterAdapter restore auto-preview attaches workshop_form_plan for an external form (PNG & SVG)", async () => {
+    await activateTestForm();
     const converterAdapter = createConverterProjectAdapter();
     for (const sample of [
       {
@@ -687,24 +681,12 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
         lutListFull: [{ name: "RYBW_Test", color_mode: ColorMode.FOUR_COLOR_RYBW, path: "RYBW_Test.npz" }],
         color_mode: ColorMode.FOUR_COLOR_RYBW,
         source_version: "legacy",
-        workshopForm: {
-          formId: BUILTIN_FRAME_FORM_ID,
-          providerId: BUILTIN_FRAME_PROVIDER_ID,
-          providerVersion: "1.0.0",
-          schemaVersion: 1,
-          params: {
-            borderWidthMm: 8,
-            backplateThicknessMm: 1.6,
-            hangingHoleDiameterMm: 4,
-            frameSlotIndex: 0,
-          },
-          managedAssetRefs: [],
-        },
+        workshopForm: testForm,
       });
 
       const captured = await converterAdapter.capture();
       const snapshot = createProjectSnapshot({
-        name: `Frame Project (${sample.name})`,
+        name: `Tile Project (${sample.name})`,
         workflowKinds: ["converter"],
         documents: [captured.document],
         assets: captured.assets,
@@ -757,7 +739,7 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
         runtimeEpoch: 1,
         isCurrent: () => true,
       })) as { state?: { workshopForm?: { formId?: string } | null } };
-      expect(prepared.state?.workshopForm?.formId).toBe(BUILTIN_FRAME_FORM_ID);
+      expect(prepared.state?.workshopForm?.formId).toBe(testForm.formId);
       expect(capturedFormData).toBeInstanceOf(FormData);
       expect(capturedFormData!.get("target_width_mm")).toBe("40");
 
@@ -768,12 +750,12 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
         parts: Array<{ partId: string }>;
         boundingBoxMm: { width: number; height: number; depth: number };
       };
-      expect(plan.formId).toBe(BUILTIN_FRAME_FORM_ID);
+      expect(plan.formId).toBe(testForm.formId);
       expect(Array.isArray(plan.parts)).toBe(true);
       expect(plan.parts.length).toBeGreaterThan(0);
-      expect(plan.boundingBoxMm.width).toBeCloseTo(56, 3);
-      expect(plan.boundingBoxMm.height).toBeCloseTo(40, 3);
-      expect(plan.boundingBoxMm.depth).toBeCloseTo(2.8, 3);
+      expect(plan.boundingBoxMm.width).toBeCloseTo(40, 3);
+      expect(plan.boundingBoxMm.height).toBeCloseTo(24, 3);
+      expect(plan.boundingBoxMm.depth).toBeCloseTo(2, 3);
     }
   });
 
@@ -1048,7 +1030,6 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
       last_verified_at: "2026-12-19T00:00:00Z",
       host_native_api: "1.0.0",
       host_lumina_version: "2.0.1",
-      effective_revocations: {},
       index: {
         schemaVersion: 3,
         sequence: 1,
@@ -1067,10 +1048,8 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
                 platforms: ["darwin", "win32", "linux", "web"],
                 luminaVersion: { min: "2.0.0" },
                 nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" },
-                reviewScope: ["native-frontend", "hardware-match"],
                 requiredCapabilities: ["ui", "serial"],
                 hardwareMatch: { device_models: ["lab.box-v1"] },
-                revocation: null,
               },
             ],
           },
@@ -1082,9 +1061,6 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
           version: "1.0.0",
           source: "registry",
           enabled: true,
-          intact: true,
-          package_sha256: "a".repeat(64),
-          manifest_sha256: "b".repeat(64),
         },
       },
     };
@@ -1338,7 +1314,6 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
       last_verified_at: "2026-12-19T00:00:00Z",
       host_native_api: "1.0.0",
       host_lumina_version: "2.0.1",
-      effective_revocations: {},
       index: {
         schemaVersion: 3,
         sequence: 2,
@@ -1357,10 +1332,8 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
                 platforms: ["darwin", "win32", "linux", "web"],
                 luminaVersion: { min: "2.0.0" },
                 nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" },
-                reviewScope: ["native-frontend", "hardware-match"],
                 requiredCapabilities: ["ui", "serial"],
                 hardwareMatch: { device_models: ["lab.box-v1"] },
-                revocation: null,
               },
             ],
           },
@@ -1378,10 +1351,8 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
                 platforms: ["darwin", "win32", "linux", "web"],
                 luminaVersion: { min: "2.0.0" },
                 nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" },
-                reviewScope: ["native-frontend", "hardware-match"],
                 requiredCapabilities: ["ui", "serial"],
                 hardwareMatch: { device_models: ["lab.box-v1"] },
-                revocation: null,
               },
             ],
           },
@@ -1393,18 +1364,12 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
           version: "1.0.0",
           source: "registry",
           enabled: true,
-          intact: true,
-          package_sha256: "a".repeat(64),
-          manifest_sha256: "b".repeat(64),
         },
         "lab.meter.b": {
           module_id: "lab.meter.b",
           version: "1.0.0",
           source: "registry",
           enabled: true,
-          intact: true,
-          package_sha256: "c".repeat(64),
-          manifest_sha256: "d".repeat(64),
         },
       },
     };
@@ -1622,7 +1587,6 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
       last_verified_at: "2026-12-19T00:00:00Z",
       host_native_api: "1.0.0",
       host_lumina_version: "2.0.1",
-      effective_revocations: {},
       index: {
         schemaVersion: 3,
         sequence: 2,
@@ -1641,10 +1605,8 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
                 platforms: ["darwin", "win32", "linux", "web"],
                 luminaVersion: { min: "2.0.0" },
                 nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" },
-                reviewScope: ["native-frontend", "hardware-match"],
                 requiredCapabilities: ["ui", "serial"],
                 hardwareMatch: { device_models: ["CM-R8-1", "CM-R8-2"] },
-                revocation: null,
               },
             ],
           },
@@ -1656,9 +1618,6 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
           version: "1.0.0",
           source: "registry",
           enabled: true,
-          intact: true,
-          package_sha256: "a".repeat(64),
-          manifest_sha256: "b".repeat(64),
         },
       },
     };

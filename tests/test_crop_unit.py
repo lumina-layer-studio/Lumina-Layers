@@ -209,8 +209,10 @@ class TestCropTempFileLifecycle:
         )
 
         assert response.status_code == 500
-        assert_internal_error(response.json()["detail"], "crop")
-        assert "registry unavailable" not in response.text
+        detail = response.json()["detail"]
+        assert detail["stage"] == 'crop'
+        assert detail["recoverable"] is False
+        assert "registry unavailable" in response.text
         assert sorted(tmp_path.iterdir()) == []
 
 

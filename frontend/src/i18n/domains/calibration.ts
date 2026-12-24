@@ -3,6 +3,30 @@ import type { TranslationEntry } from "../translations";
 export const calibrationTranslations: Record<string, TranslationEntry> = {
   material_guide_next_extract: { zh: "拍好照片后去提取", en: "Next: Extract from photo" },
   material_guide_name_placeholder: { zh: "系列、颜色或色号（可稍后补充）", en: "Series, color, or code (optional)" },
+  lut_profile_guide_title: {
+    zh: "推荐优先使用耗材档案",
+    en: "Material Profiles Recommended First",
+  },
+  lut_profile_guide_body: {
+    zh: "想制作手头耗材的色彩数据，建议优先使用耗材档案：先去耗材库找现成档案，没有同款时只需按单卷耗材打印小张黑白梯度卡，省时省料、成功率高，以后换一卷料也不用整套重打。全量 LUT 校准板耗时长、拍照容错较低，更适合维护已有经典 LUT 配方时使用。",
+    en: "To build color data for filaments on hand, start with Material Profiles: check the material library for ready-made profiles first, or print a small black-and-white gradient card per spool if no match exists. It saves time and filament with a higher success rate, and swapping a single spool later does not require reprinting the whole set. Full LUT calibration boards take longer and are more sensitive to photo conditions, so they are best reserved for maintaining existing classic LUT recipes.",
+  },
+  lut_profile_guide_compact_body: {
+    zh: "首次自建耗材色彩数据，推荐优先用耗材档案或单卷梯度卡，省时省料、成功率更高。",
+    en: "For new filament color data, start with Material Profiles or a single-spool gradient card for faster, more reliable results.",
+  },
+  lut_profile_guide_open_library: {
+    zh: "去耗材库找现成档案",
+    en: "Browse Material Library",
+  },
+  lut_profile_guide_open_gradient: {
+    zh: "去打印单卷梯度卡",
+    en: "Print Gradient Card",
+  },
+  lut_profile_guide_dismiss: {
+    zh: "不再提示",
+    en: "Don't show again",
+  },
   cal_desc: {
     zh: "生成1024种颜色的校准板，打印后用于提取打印机的实际色彩数据。",
     en: "Generate a 1024-color calibration board to extract your printer's actual color data.",
@@ -1025,6 +1049,14 @@ export const calibrationTranslations: Record<string, TranslationEntry> = {
   mat_gradient_save_material_btn: {
     zh: "保存耗材档案",
     en: "Save Material Archive",
+  },
+  mat_gradient_share_after_save: {
+    zh: "保存后顺手分享到公共耗材库",
+    en: "Share to public material library after saving",
+  },
+  mat_gradient_share_after_save_hint: {
+    zh: "默认不勾选；保存成功后自动弹出投稿确认框，并预填品牌、名称及刚上传的双底色卡照，保留你的署名并遵循 Lumina 数据协议",
+    en: "Off by default. Opens the contribution dialog after saving with your brand, name, and uploaded white/black card photos pre-filled, keeping your attribution under the Lumina Data License.",
   },
   mat_gradient_warp_preview_title: {
     zh: "透视校正预览",

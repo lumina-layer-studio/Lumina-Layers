@@ -66,6 +66,18 @@ describe("Feature: global-settings, Property 1: Settings persist round-trip", ()
     );
   });
 
+  it("defaults print-resolution preview on and persists an explicit opt-out", () => {
+    expect(DEFAULT_SETTINGS.enablePrintResolutionPreview).toBe(true);
+
+    useSettingsStore.getState().setEnablePrintResolutionPreview(false);
+
+    expect(useSettingsStore.getState().enablePrintResolutionPreview).toBe(false);
+    const raw = localStorage.getItem("lumina-settings");
+    expect(raw).toBeTruthy();
+    const persisted: { state: SettingsState } = JSON.parse(raw ?? "{}");
+    expect(persisted.state.enablePrintResolutionPreview).toBe(false);
+  });
+
   it("defaults the smooth Vector renderer on and persists an explicit opt-out", () => {
     expect(DEFAULT_SETTINGS.enableSmoothVectorPreview).toBe(true);
 

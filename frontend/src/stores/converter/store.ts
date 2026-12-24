@@ -1737,59 +1737,50 @@ function buildSvgHoleCompensationResizeState(
   return buildSvgHoleCompensationChangeState(current, {});
 }
 
+function readLocalPreference<T>(
+  key: string,
+  fallback: T,
+  parse: (stored: string | null) => T | undefined,
+): T {
+  try { return parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
+}
+
 function loadEnableCrop(): boolean {
-  try {
-    const stored = localStorage.getItem("lumina_enableCrop");
-    if (stored === null) return true;
-    return stored === "true";
-  } catch {
-    return true;
-  }
+  return readLocalPreference("lumina_enableCrop", true, (stored) => stored === null ? true : stored === "true");
 }
 
 const STRUCTURE_MODE_STORAGE_KEY = "lumina_structureMode";
 
 function loadStructureMode(): StructureMode {
-  try {
-    const stored = localStorage.getItem(STRUCTURE_MODE_STORAGE_KEY);
-    if (
-      stored === StructureModeEnum.SINGLE_SIDED ||
-      stored === StructureModeEnum.DOUBLE_SIDED
-    ) {
-      return stored;
-    }
-  } catch {
-    // Local preferences are best-effort when browser storage is unavailable.
-  }
-  return StructureModeEnum.SINGLE_SIDED;
+  return readLocalPreference(STRUCTURE_MODE_STORAGE_KEY, StructureModeEnum.SINGLE_SIDED, (stored) =>
+    stored === StructureModeEnum.SINGLE_SIDED || stored === StructureModeEnum.DOUBLE_SIDED ? stored : undefined);
 }
 
 const OUTPUT_DIMENSIONS_STORAGE_KEY = "lumina_outputDimensions";
 const BACKING_THICKNESS_STORAGE_KEY = "lumina_backingThickness";
 
 function loadOutputDimensions() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(OUTPUT_DIMENSIONS_STORAGE_KEY) ?? "null");
-    if (
-      saved && Number.isFinite(saved.target_width_mm) && saved.target_width_mm >= 10 &&
-      Number.isFinite(saved.target_height_mm) && saved.target_height_mm >= 10
-    ) {
-      return { target_width_mm: saved.target_width_mm as number, target_height_mm: saved.target_height_mm as number };
-    }
-  } catch {
-    // Browser preferences are best-effort.
-  }
-  return { target_width_mm: 60, target_height_mm: 60 };
+  return readLocalPreference(OUTPUT_DIMENSIONS_STORAGE_KEY, { target_width_mm: 60, target_height_mm: 60 }, (stored) => {
+      try {
+        const saved = JSON.parse(stored ?? "null");
+        if (
+          saved && Number.isFinite(saved.target_width_mm) && saved.target_width_mm >= 10 &&
+          Number.isFinite(saved.target_height_mm) && saved.target_height_mm >= 10
+        ) {
+          return { target_width_mm: saved.target_width_mm as number, target_height_mm: saved.target_height_mm as number };
+        }
+      } catch {
+        return undefined;
+      }
+      return undefined;
+    });
 }
 
 function loadBackingThickness(): number {
-  try {
-    const saved = Number(localStorage.getItem(BACKING_THICKNESS_STORAGE_KEY));
-    if (Number.isFinite(saved) && saved >= 0.2 && saved <= 10) return saved;
-  } catch {
-    // Browser preferences are best-effort.
-  }
-  return 1.2;
+  return readLocalPreference(BACKING_THICKNESS_STORAGE_KEY, 1.2, (stored) => {
+    const saved = Number(stored);
+    return Number.isFinite(saved) && saved >= 0.2 && saved <= 10 ? saved : undefined;
+  });
 }
 
 function buildImageAspectRatioState(state: ConverterState, ratio: number): Partial<ConverterState> {
@@ -1828,11 +1819,7 @@ function buildPrinterDimensionState(state: ConverterState): Partial<ConverterSta
 }
 
 function loadLutName(): string {
-  try {
-    return localStorage.getItem("lumina_lastLut") ?? "";
-  } catch {
-    return "";
-  }
+  return readLocalPreference("lumina_lastLut", "", (stored) => stored ?? "");
 }
 
 function areStringArraysEqual(left: string[], right: string[]): boolean {
@@ -2083,6 +2070,8 @@ export const DEFAULT_STATE: ConverterState = {
   enable_outline: false,
   outline_width: 2.0,
   outline_through_backing: false,
+  enable_inner_outline: false,
+  inner_outline_width: 2.0,
   enable_cloisonne: false,
   cloisonne_wire_source: "structural",
   cloisonne_fill_mode: "printed",
@@ -4383,7 +4372,11 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
     setOutlineThroughBacking: documentCommand((enabled: boolean) =>
       set({ outline_through_backing: enabled, threemfDiskPath: null, downloadUrl: null })),
     setOutlineWidth: documentCommand((width: number) =>
-      set({ outline_width: clampValue(width, 0.5, 10.0) })),
+      set({ outline_width: clampValue(width, 0.5, 10.0), threemfDiskPath: null, downloadUrl: null })),
+    setEnableInnerOutline: documentCommand((enabled: boolean) =>
+      set({ enable_inner_outline: enabled, threemfDiskPath: null, downloadUrl: null })),
+    setInnerOutlineWidth: documentCommand((width: number) =>
+      set({ inner_outline_width: clampValue(width, 0.5, 10.0), threemfDiskPath: null, downloadUrl: null })),
 
     // --- 掐丝珐琅（互斥） ---
     setEnableCloisonne: documentCommand((enabled: boolean) =>
@@ -7555,6 +7548,8 @@ const createConverterState: StateCreator<ConverterStore> = (publish, _get, api) 
           quantize_colors: previewParams.quantize_colors,
           enable_outline: previewParams.enable_outline,
           outline_width: previewParams.outline_width,
+          enable_inner_outline: previewParams.enable_inner_outline,
+          inner_outline_width: previewParams.inner_outline_width,
         });
         const response = await apiConvertPreview(
           imageFile,

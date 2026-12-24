@@ -87,9 +87,7 @@ def _handle_core_error(
     context: str,
     public_detail: str,
 ) -> None:
-    """Map core exceptions to sanitized HTTP 500 errors.
-    将 core 模块异常转换为脱敏的 HTTP 500 错误。
-    """
+    """Return the core exception text with the operation context."""
     log.error(
         "Calibration core operation failed",
         extra={
@@ -99,7 +97,11 @@ def _handle_core_error(
             "error_message": str(e),
         },
     )
-    raise HTTPException(status_code=500, detail=public_detail)
+    detail = f"{public_detail} {str(e).strip()}".strip()
+    raise HTTPException(
+        status_code=500,
+        detail={"code": "calibration_core_operation_failed", "message": detail},
+    ) from e
 
 
 def _handle_output_preparation_error(
@@ -120,7 +122,11 @@ def _handle_output_preparation_error(
             "error_message": str(e),
         },
     )
-    raise HTTPException(status_code=500, detail=public_detail)
+    detail = f"{public_detail} {str(e).strip()}".strip()
+    raise HTTPException(
+        status_code=500,
+        detail={"code": "calibration_output_preparation_failed", "message": detail},
+    ) from e
 
 
 def _log_optional_preview_registration_failure(
@@ -355,7 +361,7 @@ def calibration_generate(
         download_url=f"/api/files/{download_id}",
         preview_url=preview_url,
         layer_urls=layer_urls if layer_urls else None,
-        threemf_disk_path=None,
+        threemf_disk_path=str(path),
         warnings=placement_warnings,
     )
 

@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
-import trimesh
 
 from core.manifold_compat import remove_degenerate_triangles
 from core.model_surface.cleanup import (
@@ -15,6 +16,9 @@ from core.model_surface.types import (
     MODEL_SURFACE_SELECTION_TOO_COMPLEX,
     ModelSurfaceError,
 )
+
+if TYPE_CHECKING:
+    import trimesh
 
 MODEL_SURFACE_MESH_NOT_WATERTIGHT = "model_surface_mesh_not_watertight"
 MODEL_SURFACE_MESH_NOT_VOLUME = "model_surface_mesh_not_volume"
@@ -40,6 +44,8 @@ def _retriangulate_collinear_faces(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
     edge preserves the surface, vertex positions and oriented outer boundary;
     deleting those faces independently would leave a hole or a T-junction.
     """
+    import trimesh
+
     vertices = np.asarray(mesh.vertices)
     faces = np.asarray(mesh.faces).copy()
     pending = set(np.flatnonzero(mesh.area_faces == 0.0).tolist())
@@ -95,6 +101,8 @@ def prepare_surface_base_for_export(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
     topology operation, then retriangulate any remaining collinear seams.
     No independent triangle filtering or wider geometric tolerance is used.
     """
+    import trimesh
+
     vertices = np.asarray(mesh.vertices, dtype=np.float32).astype(np.float64)
     if not np.all(np.isfinite(vertices)):
         raise ModelSurfaceError(MODEL_SURFACE_BOOLEAN_FAILED)
@@ -160,6 +168,8 @@ def validate_model_surface_mesh_for_boolean(
             当网格开放、为空、绕序不一致或不构成实体时抛出。
     """
 
+    import trimesh
+
     if not isinstance(mesh, trimesh.Trimesh) or len(mesh.faces) == 0:
         raise ModelSurfaceError(MODEL_SURFACE_MESH_NOT_VOLUME)
     if not mesh.is_watertight:
@@ -182,6 +192,8 @@ def _extract_submesh_for_faces(
     faces: np.ndarray,
     face_indices: np.ndarray,
 ) -> trimesh.Trimesh:
+    import trimesh
+
     selected_faces = faces[face_indices]
     referenced, inverse = np.unique(selected_faces.reshape(-1), return_inverse=True)
     local_faces = inverse.reshape((-1, 3))
@@ -206,6 +218,8 @@ def prepare_model_surface_mesh_for_boolean_with_face_map(
     are mapped 1:1 in the returned ``face_map`` (rebuilt intersecting-group
     faces map to ``-1``; ``None`` means the mesh was untouched with identity map).
     """
+
+    import trimesh
 
     if _analysis is None:
         validate_model_surface_mesh_for_boolean(mesh)
@@ -297,6 +311,8 @@ def get_prepared_boolean_mesh_with_face_map(
     Repeated callers (candidate listing, footprint clipping, thickness ray
     probing) reuse the exact same local-union result keyed by geometry digest.
     """
+
+    import trimesh
 
     metadata = mesh.metadata
     fingerprint = (

@@ -15,7 +15,7 @@ from core.errors import CoreValidationError
 class PlateZPlanError(CoreValidationError, ValueError):
     """Raised when an explicit physical plate Z plan is invalid or conflicts with model parameters."""
 
-    def __init__(self, detail: str):
+    def __init__(self, detail: str) -> None:
         CoreValidationError.__init__(self, detail)
         self.error_type = "plate_z_plan_error"
 

@@ -10,6 +10,7 @@ import sys
 import time
 import zipfile
 from contextlib import contextmanager
+from importlib import metadata
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -52,9 +53,16 @@ def test_clean_install_uses_frozen_lut_without_touching_user_library(
     marker.write_text("personal data")
     monkeypatch.setenv("LUMINA_CUSTOM_LUT_DIR", str(personal))
     monkeypatch.setattr(verify_source_install.subprocess, "run", lambda *args, **kwargs: None)
-    monkeypatch.setattr(verify_source_install.metadata, "distribution", lambda name: SimpleNamespace(
-        version="test", read_text=lambda filename: None,
-    ))
+
+    def installed_distribution(name: str) -> SimpleNamespace:
+        if name in {"numba", "llvmlite", "rasterio"}:
+            raise metadata.PackageNotFoundError(name)
+        return SimpleNamespace(
+            version="0.1.1" if name == "lumina-kernels" else "test",
+            read_text=lambda filename: None,
+        )
+
+    monkeypatch.setattr(verify_source_install.metadata, "distribution", installed_distribution)
     selected_library: list[Path] = []
 
     @contextmanager

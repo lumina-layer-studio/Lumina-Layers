@@ -247,31 +247,43 @@ export const converterAdvancedTranslations: Record<string, TranslationEntry> = {
   },
   outline_enable: {
     zh: "启用外轮廓",
-    en: "Enable Outline",
+    en: "Enable Outer Outline",
   },
   outline_enable_hint: {
     zh: "沿作品外缘生成可调宽度的边框。旧预览仅显示近似轮廓。",
-    en: "Adds an adjustable border around the design. Older previews show an approximate outline.",
+    en: "Adds an adjustable outside border. Older previews show an approximate outline.",
+  },
+  inner_outline_enable: {
+    zh: "启用内轮廓",
+    en: "Enable Inner Outline",
+  },
+  inner_outline_enable_hint: {
+    zh: "沿封闭孔洞内侧描边。孔内的小块也会扩展，较窄的孔洞可能闭合。",
+    en: "Expands into enclosed holes, including around islands. Narrow holes may close.",
+  },
+  inner_outline_width_label: {
+    zh: "内轮廓宽度",
+    en: "Inner Outline Width",
   },
   outline_through_backing_label: {
-    zh: "外轮廓贯穿底板",
+    zh: "描边贯穿底板",
     en: "Extend Outline Through Backing",
   },
   outline_through_off: {
-    zh: "底板延伸到外缘，侧面可见底板颜色。",
-    en: "The backing extends to the edge. Its color is visible on the sides.",
+    zh: "在底板层，已启用的描边区域显示为底板颜色。",
+    en: "At the backing layers, enabled outline areas use the backing color.",
   },
   outline_through_on: {
-    zh: "侧面保持整圈轮廓色。使用不同耗材时，底板每层可能需要换料。",
-    en: "The outline covers the entire sidewall. Different filaments may require a swap on every backing layer.",
+    zh: "已启用的描边贯穿底板层，侧面保留描边颜色。若两者使用不同耗材，底板每层可能需要换料。",
+    en: "Enabled outlines keep their color through the backing layers. Different filaments may require a swap on every backing layer.",
   },
   outline_through_relief: {
     zh: "不同高度的彩层可能在侧面形成多段色带。",
     en: "Color layers at different heights may form several bands on the sides.",
   },
   outline_width_hint: {
-    zh: "外描边线条的宽度（毫米）。值越大轮廓线越粗，值越小轮廓线越细。",
-    en: "Width of the outline stroke (in mm). Larger values produce thicker lines, smaller values produce thinner lines.",
+    zh: "描边宽度（毫米）。数值越大，描边越宽。",
+    en: "Outline width in millimeters. Higher values make the border wider.",
   },
   outline_enable_unsupported_alpha_unavailable: {
     zh: "无法在透明通道不可用的素材上启用外轮廓",
@@ -406,9 +418,9 @@ export const converterAdvancedTranslations: Record<string, TranslationEntry> = {
     zh: "启用透明镀层",
     en: "Enable Transparent Coating",
   },
-  coating_disabled_model_surface: {
-    zh: "模型贴图不支持透明镀层。关闭模型贴图后即可使用。",
-    en: "Model texture mode does not support transparent coating. Turn off Model texture to use it.",
+  coating_model_surface_embed_hint: {
+    zh: "透明镀层会随彩色图案一起齐平嵌入所选模型表面。",
+    en: "The transparent coating is embedded flush with the color layers in the selected model surface.",
   },
   coating_enable_hint: {
     zh: "在作品表面增加透明耗材保护层。材质跟随模型耗材，混合材质默认使用 PLA。",

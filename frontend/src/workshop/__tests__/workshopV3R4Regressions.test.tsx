@@ -2,8 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { WorkshopSerialCoordinator, workshopSerialCoordinator } from "../serial/serialBridge";
 import { workshopV3Runtime } from "../v3/loader";
-import { ensureWorkshopV3Bootstrapped } from "../v3/bootstrap";
-import { BUILTIN_FRAME_FORM_ID, BUILTIN_FRAME_PROVIDER_ID } from "../v3/builtin/frameReferencePlugin";
+import { activateTestForm, testForm } from "./testFormPlugin";
 import { ConverterWorkshopFormSection } from "../v3/ConverterWorkshopFormSection";
 import { WorkshopPanel } from "../WorkshopPanel";
 import type { V3CatalogResponseDto } from "../v3/HardwareConnectBar";
@@ -110,9 +109,7 @@ describe("Workshop v3 R4 Regressions (P1-04 / P1-05 / P1-10 / P1-11)", () => {
     });
     (window as unknown as { electronAPI?: unknown }).electronAPI = origElectronApi;
     for (const inst of workshopV3Runtime.listActiveInstances()) {
-      if (inst.manifest.id !== "builtin.picture-frame") {
-        await workshopV3Runtime.dispose(inst.manifest.id);
-      }
+      await workshopV3Runtime.dispose(inst.manifest.id);
     }
   });
 
@@ -270,24 +267,18 @@ describe("Workshop v3 R4 Regressions (P1-04 / P1-05 / P1-10 / P1-11)", () => {
                 requiredCapabilities: ["ui", "serial"],
                 platforms: ["web", "darwin", "win32", "linux"],
                 hardwareMatch: { device_models: ["lab.box-v1"] },
-                reviewScope: ["native-frontend", "hardware-match"],
                 state: "active",
-                revocation: null,
               },
             ],
           },
         ],
       },
-      effective_revocations: {},
       installed: {
         "lab.meter": {
           module_id: "lab.meter",
           version: "1.0.0",
           source: "registry",
           enabled: true,
-          intact: true,
-          package_sha256: "a".repeat(64),
-          manifest_sha256: "b".repeat(64),
         },
       },
     };
@@ -339,6 +330,7 @@ describe("Workshop v3 R4 Regressions (P1-04 / P1-05 / P1-10 / P1-11)", () => {
     };
 
     render(<WorkshopPanel api={mockApi as never} runtimeMode="desktop-secure" />);
+    fireEvent.click(screen.getByRole("button", { name: /连接测色硬件|Connect Colorimeter/i }));
 
     const identifyBtn = await screen.findByRole("button", { name: /连接 \/ 识别测色硬件/ });
     await waitFor(() => expect(identifyBtn).not.toBeDisabled());
@@ -417,8 +409,8 @@ describe("Workshop v3 R4 Regressions (P1-04 / P1-05 / P1-10 / P1-11)", () => {
     expect(useProjectSessionStore.getState().activeProjectId).toBe("original");
   });
 
-  it("P1-11: submitPreview sends valid JSON-encoded workshop_form_plan in FormData when built-in picture frame is enabled", async () => {
-    ensureWorkshopV3Bootstrapped();
+  it("P1-11: submitPreview sends valid JSON-encoded workshop_form_plan in FormData when an external form is enabled", async () => {
+    await activateTestForm();
 
     const capturedFormData: FormData[] = [];
     const origAdapter = apiClient.defaults.adapter;
@@ -453,19 +445,7 @@ describe("Workshop v3 R4 Regressions (P1-04 / P1-05 / P1-10 / P1-11)", () => {
         aspectRatio: 80 / 48,
         spacer_thick: 1.2,
         face_orientation: "up",
-        workshopForm: {
-          formId: BUILTIN_FRAME_FORM_ID,
-          providerId: BUILTIN_FRAME_PROVIDER_ID,
-          providerVersion: "1.0.0",
-          schemaVersion: 1,
-          params: {
-            borderWidthMm: 8,
-            backplateThicknessMm: 1.6,
-            hangingHoleDiameterMm: 4,
-            frameSlotIndex: 1,
-          },
-          managedAssetRefs: [],
-        },
+        workshopForm: testForm,
       });
 
       await useConverterStore.getState().submitPreview();
@@ -480,10 +460,10 @@ describe("Workshop v3 R4 Regressions (P1-04 / P1-05 / P1-10 / P1-11)", () => {
         formId: string;
         boundingBoxMm?: { width?: number; height?: number; depth?: number };
       };
-      expect(parsed.formId).toBe(BUILTIN_FRAME_FORM_ID);
-      expect(parsed.boundingBoxMm?.width).toBeCloseTo(56, 3);
-      expect(parsed.boundingBoxMm?.height).toBeCloseTo(40, 3);
-      expect(parsed.boundingBoxMm?.depth).toBeCloseTo(2.8, 3);
+      expect(parsed.formId).toBe(testForm.formId);
+      expect(parsed.boundingBoxMm?.width).toBeCloseTo(40, 3);
+      expect(parsed.boundingBoxMm?.height).toBeCloseTo(24, 3);
+      expect(parsed.boundingBoxMm?.depth).toBeCloseTo(2, 3);
     } finally {
       apiClient.defaults.adapter = origAdapter;
     }

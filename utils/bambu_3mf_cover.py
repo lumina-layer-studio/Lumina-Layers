@@ -35,12 +35,14 @@ __all__ = [
     "clear_cover_thumbnail_cache",
     "build_plate_small_preview",
     "build_empty_plate_preview",
+    "build_preview_cover_image",
+    "resolve_export_cover_source",
     "PlatePreviewRenderer",
 ]
 
 
 class PlatePreviewRenderer:
-    """Bounded NumPy depth rasterizer for native top and object-picking images.
+    """Render top and object-picking images with the native depth rasterizer.
 
     The orthographic camera covers the printable bed, with +Y upward. Picking
     stores model_instance.identify_id in little-endian RGB, with alpha 255;
@@ -69,8 +71,18 @@ class PlatePreviewRenderer:
         identify_id: int, transform: list[float] | tuple[float, ...] | None = None,
     ) -> None:
         """Project actual triangles, preserving concavities, holes and occlusion."""
-        points = np.asarray(vertices, dtype=np.float64)
-        face_indices = np.asarray(faces)
+        from lumina_kernels import project_plate
+
+        # Merged plates can pair float64 positions with uint32 indices. Widen
+        # indices for the double-precision overload to preserve pixel coverage.
+        raw_points = np.asarray(vertices)
+        raw_faces = np.asarray(faces)
+        if raw_points.dtype == np.float32 and raw_faces.dtype == np.uint32:
+            points = np.ascontiguousarray(raw_points)
+            face_indices = np.ascontiguousarray(raw_faces)
+        else:
+            points = np.ascontiguousarray(raw_points, dtype=np.float64)
+            face_indices = np.ascontiguousarray(raw_faces, dtype=np.int64)
         for name, values in (("vertices", points), ("faces", face_indices)):
             if values.size and (values.ndim != 2 or values.shape[1] != 3):
                 raise ValueError(f"Preview {name} must have shape (N, 3)")
@@ -78,47 +90,18 @@ class PlatePreviewRenderer:
             return
         if not 0 <= identify_id <= 0xFFFFFF:
             raise ValueError("Native picking identify_id must fit in 24 bits")
-        if transform is not None:
-            matrix = np.asarray(transform, dtype=np.float64)
-            points = points @ matrix[:9].reshape(3, 3) + matrix[9:]
-        projected = points.copy()
-        projected[:, 0] = (points[:, 0] - self._center[0]) * self._scale + self.size / 2
-        projected[:, 1] = (self._center[1] - points[:, 1]) * self._scale + self.size / 2
-        triangles = projected[face_indices]
-        a, b, c = triangles[:, 0], triangles[:, 1], triangles[:, 2]
-        denominator = (b[:, 1] - c[:, 1]) * (a[:, 0] - c[:, 0]) + (c[:, 0] - b[:, 0]) * (a[:, 1] - c[:, 1])
-        lower = np.maximum(np.ceil(triangles[:, :, :2].min(axis=1) - .5), 0).astype(np.int64)
-        upper = np.minimum(np.floor(triangles[:, :, :2].max(axis=1) - .5), self.size - 1).astype(np.int64)
-        widths = np.maximum(upper - lower + 1, 0)
-        counts = widths[:, 0] * widths[:, 1]
-        active = (np.abs(denominator) > 1e-12) & (counts > 0)
-        triangles, denominator, lower, widths, counts = (
-            value[active] for value in (triangles, denominator, lower, widths, counts)
+        project_plate(
+            points,
+            face_indices,
+            color,
+            identify_id,
+            transform,
+            self._center,
+            self._scale,
+            self._depth,
+            self._top,
+            self._pick,
         )
-        cumulative = np.cumsum(counts)
-        pick_color = (identify_id & 255, (identify_id >> 8) & 255, (identify_id >> 16) & 255, 255)
-        start = 0
-        while start < len(triangles):
-            # At most one canvas worth of fragments per vectorized batch.
-            previous = int(cumulative[start - 1]) if start else 0
-            end = max(start + 1, int(np.searchsorted(cumulative, previous + self.size ** 2, side="right")))
-            n = counts[start:end]
-            indices = np.repeat(np.arange(start, end), n)
-            offsets = np.arange(int(n.sum())) - np.repeat(np.cumsum(n) - n, n)
-            x = lower[indices, 0] + offsets % widths[indices, 0]
-            y = lower[indices, 1] + offsets // widths[indices, 0]
-            a, b, c = triangles[indices, 0], triangles[indices, 1], triangles[indices, 2]
-            px, py = x + .5 - c[:, 0], y + .5 - c[:, 1]
-            wa = ((b[:, 1] - c[:, 1]) * px + (c[:, 0] - b[:, 0]) * py) / denominator[indices]
-            wb = ((c[:, 1] - a[:, 1]) * px + (a[:, 0] - c[:, 0]) * py) / denominator[indices]
-            inside = (wa >= -1e-9) & (wb >= -1e-9) & (wa + wb <= 1 + 1e-9)
-            pixels = (y * self.size + x)[inside]
-            z = (wa * a[:, 2] + wb * b[:, 2] + (1 - wa - wb) * c[:, 2])[inside]
-            np.maximum.at(self._depth, pixels, z)
-            visible = pixels[z >= self._depth[pixels]]
-            self._top[visible] = (*color, 255)
-            self._pick[visible] = pick_color
-            start = end
 
     def images(self) -> tuple[Image.Image, Image.Image]:
         """Return aligned RGBA images without introducing picking edge colors."""
@@ -613,6 +596,82 @@ def _build_cover_bundle_uncached(source: _CoverSource) -> CoverPngBundle:
 # ---------------------------------------------------------------------------
 # Public builder
 # ---------------------------------------------------------------------------
+
+
+def build_preview_cover_image(
+    matched_rgb: object,
+    mask_solid: object = None,
+    *,
+    max_edge: int = 1024,
+) -> Optional[Image.Image]:
+    """Build a bounded PIL cover image from Lumina's already-generated 2D preview arrays.
+
+    从 Lumina 已生成的 2D 配色预览数组（``matched_rgb`` 与可选透明掩膜 ``mask_solid``）
+    构造用于 3MF 封面的轻量化 PIL 图像，避免重复光栅化或落回未转换原图。
+    """
+
+    if matched_rgb is None:
+        return None
+    try:
+        arr = np.asarray(matched_rgb)
+    except Exception:
+        return None
+    if arr.ndim != 3 or arr.shape[0] < 1 or arr.shape[1] < 1 or arr.shape[2] not in (3, 4):
+        return None
+    if arr.dtype != np.uint8:
+        arr = np.clip(np.rint(arr), 0, 255).astype(np.uint8)
+
+    if arr.shape[2] == 4:
+        img = Image.fromarray(np.ascontiguousarray(arr), mode="RGBA")
+    else:
+        rgba = None
+        if mask_solid is not None:
+            try:
+                mask_arr = np.asarray(mask_solid)
+                if mask_arr.ndim == 2 and mask_arr.shape == arr.shape[:2]:
+                    alpha = np.where(mask_arr.astype(bool, copy=False), 255, 0).astype(np.uint8)
+                    rgba = np.empty((arr.shape[0], arr.shape[1], 4), dtype=np.uint8)
+                    rgba[:, :, :3] = arr
+                    rgba[:, :, 3] = alpha
+            except Exception:
+                rgba = None
+        if rgba is not None:
+            img = Image.fromarray(rgba, mode="RGBA")
+        else:
+            img = Image.fromarray(np.ascontiguousarray(arr), mode="RGB")
+
+    if max_edge > 0 and max(img.size) > max_edge:
+        img.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+    return img
+
+
+def resolve_export_cover_source(
+    ctx: dict,
+    *,
+    piece_path: object = None,
+) -> Union[str, bytes, Image.Image, None]:
+    """Resolve the 3MF cover source, preferring Lumina's 2D color-matched preview.
+
+    解析 3MF 封面图源：
+    1. 拼图切片（``piece_path``）静默占位，返回 ``None``；
+    2. 调用方显式传入且不同于原图路径的自定义 ``cover_source_path`` 保持优先；
+    3. 优先直接复用管线中已生成的 2D 预览（``matched_rgb`` + ``mask_solid``）；
+    4. 缺失时平滑回退到 ``cover_source_path`` 或 ``image_path``。
+    """
+
+    if piece_path:
+        return None
+    explicit_cover = ctx.get("cover_source_path")
+    image_path = ctx.get("image_path")
+    if explicit_cover and explicit_cover != image_path:
+        return explicit_cover
+    preview_cover = build_preview_cover_image(
+        ctx.get("matched_rgb"),
+        ctx.get("mask_solid"),
+    )
+    if preview_cover is not None:
+        return preview_cover
+    return explicit_cover or image_path
 
 
 class CoverThumbnailBuilder:

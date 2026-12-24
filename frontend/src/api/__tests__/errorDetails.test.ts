@@ -40,7 +40,7 @@ describe("structured converter failures", () => {
     });
   });
 
-  it("keeps an unknown internal stage generic while retaining the request ID", () => {
+  it("preserves the original internal error while retaining the request ID", () => {
     const failure = converterFailure(httpError(500, {
       code: "internal_processing_error",
       stage: "unrecognized_stage",
@@ -48,7 +48,7 @@ describe("structured converter failures", () => {
       recoverable: false,
     }, "failure-origin"));
     expect(failure.error).toContain("Request ID: failure-origin");
-    expect(failure.error).not.toMatch(/unrecognized_stage|Private worker diagnostics|api_stage_/);
+    expect(failure.error).toContain("Private worker diagnostics");
     expect(failure.errorMeta).toMatchObject({
       code: "internal_processing_error", stage: "unrecognized_stage",
       statusCode: 500, recoverable: false, action: null, requestId: "failure-origin",

@@ -22,7 +22,8 @@ import {
 
 type PrimaryTabId = 'converter' | 'lut-management' | 'material-management' | 'vectorizer' | 'workshop' | 'settings';
 type LutSubTabId = 'lut-library' | 'calibration' | 'extractor' | 'lut-manager' | 'lut-cloud-sync' | 'lut-details' | 'lut-compare' | 'five-color';
-type MaterialSubTabId =
+export type MaterialSubTabId =
+  | 'material-measurements'
   | 'gradient-card-generate'
   | 'gradient-card-extract'
   | 'material-library'
@@ -32,7 +33,7 @@ type MaterialSubTabId =
   | 'material-cache';
 
 const LUT_SUB_TAB_IDS: LutSubTabId[] = ['lut-library', 'calibration', 'extractor', 'lut-manager', 'lut-cloud-sync', 'lut-details', 'lut-compare', 'five-color'];
-const MATERIAL_SUB_TAB_IDS: MaterialSubTabId[] = ['material-library', 'material-cloud-sync', 'gradient-card-generate', 'gradient-card-extract', 'material-recipe', 'material-gamut', 'material-cache'];
+const MATERIAL_SUB_TAB_IDS: MaterialSubTabId[] = ['material-library', 'material-measurements', 'material-cloud-sync', 'gradient-card-generate', 'gradient-card-extract', 'material-recipe', 'material-gamut', 'material-cache'];
 
 const PRIMARY_TAB_ICONS: Record<PrimaryTabId, React.ReactNode> = {
   'converter': (
@@ -87,8 +88,8 @@ export function isLutSubTab(tab: TabId): tab is LutSubTabId {
   return LUT_SUB_TAB_IDS.includes(tab as LutSubTabId);
 }
 
-export function isMaterialSubTab(tab: TabId): tab is MaterialSubTabId {
-  return MATERIAL_SUB_TAB_IDS.includes(tab as MaterialSubTabId);
+export function isMaterialSubTab(tab: TabId): tab is MaterialSubTabId | `material-plugin:${string}` {
+  return tab.startsWith("material-plugin:") || MATERIAL_SUB_TAB_IDS.includes(tab as MaterialSubTabId);
 }
 
 export function resolvePrimaryTab(activeTab: TabId): PrimaryTabId {

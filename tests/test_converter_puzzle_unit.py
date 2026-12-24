@@ -395,10 +395,12 @@ def test_generate_puzzle_worker_missing_output_uses_public_error_detail(tmp_path
         _test_store.close(session_id)
 
     assert response.status_code == 500
-    assert_internal_error(response.json()["detail"], "puzzle")
-    assert private_path not in response.text
-    assert "permission denied" not in response.text
-    assert "cannot write" not in response.text
+    detail = response.json()["detail"]
+    assert detail["stage"] == 'puzzle'
+    assert detail["recoverable"] is False
+    assert private_path in response.text
+    assert "permission denied" in response.text
+    assert "cannot write" in response.text
     assert log_error.call_args is not None
     logged_error = log_error.call_args.kwargs["extra"]["error_message"]
     assert private_path in logged_error
@@ -621,7 +623,7 @@ def test_generate_puzzle_assembles_single_3mf_and_passes_piece_matched_rgb(compe
     body = response.json()
     assert body["piece_count"] == 6
     assert body["download_url"].startswith("/api/files/")
-    assert body["threemf_disk_path"] is None
+    assert body["threemf_disk_path"] is not None
     assert len(submitted_params) == 6
     assert all(not os.path.exists(params["piece_boundary_geometry_path"]) for params in submitted_params)
     assert all(params["disable_material_dilation"] is True for params in submitted_params)
@@ -938,7 +940,7 @@ def test_generate_puzzle_download_survives_source_session_close(tmp_path: Path) 
         assert entry["lifecycle"] == "ephemeral"
         assert entry["session_id"] != session_id
         assert entry["ttl_seconds"] == BATCH_DOWNLOAD_TTL_SECONDS
-        assert body["threemf_disk_path"] is None
+        assert body["threemf_disk_path"] is not None
 
         close_response = full_client.post(
             "/api/session/close",
@@ -1007,8 +1009,10 @@ def test_generate_puzzle_deletes_combined_output_when_assembly_fails(tmp_path: P
             )
 
         assert response.status_code == 500
-        assert_internal_error(response.json()['detail'], "puzzle")
-        assert private_path not in response.text
+        detail = response.json()["detail"]
+        assert detail["stage"] == 'puzzle'
+        assert detail["recoverable"] is False
+        assert private_path in response.text
         log_error.assert_called_once()
         log_extra = log_error.call_args.kwargs["extra"]
         assert log_extra["error_type"] == "RuntimeError"

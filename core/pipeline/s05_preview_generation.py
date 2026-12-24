@@ -16,6 +16,7 @@ from core.errors import LoopMaterialError
 from api.structured_logging import get_logger
 from core.geometry_utils import keychain_loop_footprint
 from core.keychain_attachment import LoopProfile, solve_raster_loop
+from core.outline_geometry import outline_pixels, outline_widths
 from core.pipeline.p06_bed_rendering import draw_keychain_footprint
 from core.pipeline.preview_color_utils import (
     build_material_preview_warning_extra,
@@ -247,11 +248,12 @@ def run(ctx: dict) -> dict:
         envelope = mask_solid
         if ctx.get("backing_mask") is not None:
             envelope = envelope | ctx["backing_mask"]
-        if ctx.get("enable_outline") and ctx.get("loop_pos") is None:
+        widths = outline_widths(ctx)
+        if any(widths) and ctx.get("loop_pos") is None:
             from core.raster_frame import expanded_mask
 
-            radius = max(1, round(ctx.get("outline_width", 2.) / pixel_scale))
-            body, envelope = expanded_mask(envelope, radius)
+            outer, inner = (outline_pixels(width, pixel_scale) for width in widths)
+            body, envelope = expanded_mask(envelope, outer, inner)
             # S06 reshapes cloisonné artwork for the nozzle. Only ordinary
             # raster jobs keep the exact same footprint through meshing.
             if not ctx.get("enable_cloisonne"):
@@ -269,7 +271,7 @@ def run(ctx: dict) -> dict:
             offset_y=ctx.get('loop_offset_y', 0.0),
             position_preset=ctx.get('loop_position_preset') or "top-center",
             envelope=envelope,
-            framed=bool(ctx.get("enable_outline")),
+            framed=any(widths),
         )
 
         if loop_info:

@@ -108,6 +108,7 @@ export function ModelSurfaceToolbar({
   selecting,
   candidateCount,
   selectionMode,
+  showAllSelectableFaces,
   placement,
   display,
   contextualPanel,
@@ -116,6 +117,7 @@ export function ModelSurfaceToolbar({
   onUpdatePlacement,
   onFlipView,
   onSelectionModeChange,
+  onToggleShowAllSelectableFaces,
   onToggleDisplay,
   onView,
   onFitView,
@@ -128,6 +130,7 @@ export function ModelSurfaceToolbar({
   selecting: boolean;
   candidateCount: number;
   selectionMode: SurfaceSelectionMode;
+  showAllSelectableFaces: boolean;
   placement: ModelSurfacePlacement;
   display: ViewDisplayOptions;
   contextualPanel?: ReactNode;
@@ -136,6 +139,7 @@ export function ModelSurfaceToolbar({
   onUpdatePlacement?: (updates: Partial<ModelSurfacePlacement>) => void;
   onFlipView: () => void;
   onSelectionModeChange: (mode: SurfaceSelectionMode) => void;
+  onToggleShowAllSelectableFaces: () => void;
   onToggleDisplay: (key: keyof ViewDisplayOptions) => void;
   onView: (view: ViewDirection) => void;
   onFitView: () => void;
@@ -205,9 +209,9 @@ export function ModelSurfaceToolbar({
     + (activeTab === tab
       ? "border-blue-500 text-blue-700 dark:text-blue-200"
       : "border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100");
-  const modeButtonClass = (mode: SurfaceSelectionMode): string =>
+  const selectionButtonClass = (active: boolean): string =>
     "inline-flex h-8 items-center justify-center rounded-xl border px-2 text-[11px] font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--focus-ring)] "
-    + (selectionMode === mode
+    + (active
       ? "border-blue-500/70 bg-blue-500/18 text-blue-700 dark:text-blue-200"
       : "border-slate-200/80 bg-slate-100/85 text-slate-600 hover:bg-slate-200/90 dark:border-slate-700/80 dark:bg-slate-900/70 dark:text-slate-300 dark:hover:bg-slate-800/80");
   const placementModeButtonClass = (active: boolean): string =>
@@ -420,10 +424,9 @@ export function ModelSurfaceToolbar({
             <button
               type="button"
               aria-label={t("model_surface_selection_mode_grouped_action")}
-              title={t("model_surface_selection_mode_grouped_action")}
               aria-pressed={selectionMode === "grouped"}
               onClick={() => onSelectionModeChange("grouped")}
-              className={modeButtonClass("grouped")}
+              className={selectionButtonClass(selectionMode === "grouped")}
             >
               {t("model_surface_selection_mode_grouped")}
             </button>
@@ -438,14 +441,32 @@ export function ModelSurfaceToolbar({
             <button
               type="button"
               aria-label={t("model_surface_selection_mode_triangle_action")}
-              title={t("model_surface_selection_mode_triangle_action")}
               aria-pressed={selectionMode === "triangle"}
               onClick={() => onSelectionModeChange("triangle")}
-              className={modeButtonClass("triangle")}
+              className={selectionButtonClass(selectionMode === "triangle")}
             >
               {t("model_surface_selection_mode_triangle")}
             </button>
           </WikiTooltip>
+          {selectionMode === "grouped" ? (
+            <WikiTooltip
+              title={t("model_surface_show_all_selectable_faces")}
+              description={t("model_surface_show_all_selectable_faces_hint")}
+              placement="bottom"
+              delay={0}
+              asChild
+            >
+              <button
+                type="button"
+                aria-label={t("model_surface_show_all_selectable_faces")}
+                aria-pressed={showAllSelectableFaces}
+                onClick={onToggleShowAllSelectableFaces}
+                className={selectionButtonClass(showAllSelectableFaces)}
+              >
+                {t("model_surface_show_all_selectable_faces")}
+              </button>
+            </WikiTooltip>
+          ) : null}
         </>
       ) : null}
     </>

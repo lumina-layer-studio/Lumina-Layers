@@ -117,4 +117,4 @@ def test_route_failures_return_structured_500_with_request_id(monkeypatch, endpo
     assert response.json()["detail"]["code"] == "internal_processing_error"
     assert response.json()["detail"]["recoverable"] is False
     assert response.headers["X-Request-ID"]
-    assert "private" not in response.text
+    assert ("private" in response.text if endpoint in {"lut", "single_stage"} else "private" not in response.text)

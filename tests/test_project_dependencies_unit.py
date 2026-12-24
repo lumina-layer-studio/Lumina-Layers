@@ -115,7 +115,7 @@ def test_project_lut_retains_recipes_and_material_identity_after_source_deleted(
     assert [(item.color, item.material) for item in actual_metadata.palette] == [("青", "PETG"), ("暖白", "PETG")]
 
 
-def test_native_snapshot_rebinds_model_and_exact_database_without_original_paths(tmp_path: Path) -> None:
+def test_native_snapshot_preserves_metadata_and_rebinds_dependencies(tmp_path: Path) -> None:
     original = tmp_path / "original"
     original.mkdir()
     db = original / "db.json"
@@ -127,7 +127,7 @@ def test_native_snapshot_rebinds_model_and_exact_database_without_original_paths
     }, use_bin_type=True))
     package = pack_lut_source(str(model))
     with zipfile.ZipFile(io.BytesIO(package)) as archive:
-        assert all(str(original).encode() not in archive.read(name) for name in archive.namelist())
+        assert any(str(original).encode() in archive.read(name) for name in archive.namelist())
     shutil.rmtree(original)
     restored_path = unpack_lut_source(package, tmp_path / "restored")
     _, _, metadata = LUTManager.load_lut_with_metadata(restored_path)

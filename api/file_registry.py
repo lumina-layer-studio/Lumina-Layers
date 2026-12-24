@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator, Optional, Tuple
 
-from api.file_paths import compute_fd_sha256, compute_file_sha256, physical_file_key
+from api.file_paths import compute_file_sha256, open_verified_file_digest, physical_file_key
 from config import MATERIALS_DIR, TEMP_DIR
 from core.library.paths import is_protected_library_path
 
@@ -102,6 +102,18 @@ class FileRegistry:
                 "purpose": purpose,
             }
         return file_id
+
+    def bind_library_preview(self, file_id: str, path: str) -> None:
+        """Own a worker-created GLB for exactly the lifetime of its download, without a URL."""
+        key = self._path_key(path)
+        with self._path_lock(key):
+            digest = compute_file_sha256(path, expected_key=key)
+            with self._lock:
+                entry = self._registry[file_id]
+                if not entry["content_sha256"] or "library_preview" in entry:
+                    raise ValueError("Missing or already bound download")
+                entry["library_preview"] = (path, key, digest)
+                self._path_references[key] = self._path_references.get(key, 0) + 1
 
     def register_bytes(
         self,
@@ -604,11 +616,19 @@ class FileRegistry:
                     raise FileIdentityMismatchError(
                         f"Registered file {file_id} is missing a verified content digest; regenerate and retry"
                     )
-            open_flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
             try:
-                bound_fd = os.open(path, open_flags)
+                bound_fd, hashed_sha256 = open_verified_file_digest(
+                    path,
+                    expected_key=key,
+                    verify_current=lambda: self._require_current_file(path, key),
+                    with_digest=effective_sha256 is not None,
+                )
             except FileNotFoundError:
                 raise
+            except ValueError as exc:
+                raise FileIdentityMismatchError(
+                    f"Source file at {path} changed while verifying digest"
+                ) from exc
             except OSError as exc:
                 if isinstance(exc, PermissionError) or exc.errno in (errno.EACCES, errno.EPERM):
                     if key.startswith("inode:") and self._path_key(path) != key:
@@ -619,38 +639,12 @@ class FileRegistry:
                         f"Source file at {path} is not readable"
                     ) from exc
                 raise
-            try:
-                st = os.fstat(bound_fd)
-                if not stat.S_ISREG(st.st_mode):
-                    raise FileIdentityMismatchError(f"Source path {path} is not a regular file")
-                if key.startswith("inode:") and f"inode:{st.st_dev}:{st.st_ino}" != key:
-                    raise FileIdentityMismatchError(
-                        f"Source file at {path} was replaced before read lease"
-                    )
-                self._require_current_file(path, key)
-                if effective_sha256 is not None:
-                    try:
-                        actual_sha256 = compute_fd_sha256(bound_fd)
-                    except ValueError as exc:
-                        raise FileIdentityMismatchError(
-                            f"Source file at {path} changed while verifying digest"
-                        ) from exc
-                    if actual_sha256 != effective_sha256:
-                        raise FileIdentityMismatchError(
-                            f"Source file at {path} was modified in place before read lease"
-                        )
-                    post_st = os.fstat(bound_fd)
-                    if key.startswith("inode:") and f"inode:{post_st.st_dev}:{post_st.st_ino}" != key:
-                        raise FileIdentityMismatchError(
-                            f"Source file at {path} physical identity changed after digest check"
-                        )
-            except BaseException:
-                try:
-                    os.close(bound_fd)
-                except OSError:
-                    pass
+            if effective_sha256 is not None and hashed_sha256 != effective_sha256:
+                os.close(bound_fd)
                 bound_fd = None
-                raise
+                raise FileIdentityMismatchError(
+                    f"Source file at {path} was modified in place before read lease"
+                )
             self._path_references[key] = self._path_references.get(key, 0) + 1
         try:
             yield BoundReadLease(
@@ -665,17 +659,20 @@ class FileRegistry:
                     os.close(bound_fd)
                 except OSError:
                     pass
-            pending_to_unlink: set[str] | None = None
-            with self._path_lock(key):
-                with self._lock:
-                    count = self._path_references.get(key, 0)
-                    if count <= 1:
-                        self._path_references.pop(key, None)
-                        pending_to_unlink = self._pending_unlinks.pop(key, None)
-                    else:
-                        self._path_references[key] = count - 1
-                if pending_to_unlink:
-                    self._unlink_registered_names(pending_to_unlink, key)
+            self._release_reference(key)
+
+    def _release_reference(self, key: str, owned_path: str | None = None) -> None:
+        with self._path_lock(key):
+            with self._lock:
+                if owned_path is not None:
+                    self._pending_unlinks.setdefault(key, set()).add(owned_path)
+                self._path_references[key] -= 1
+                if self._path_references[key]:
+                    return
+                del self._path_references[key]
+                pending = self._pending_unlinks.pop(key, None)
+            if pending:
+                self._unlink_registered_names(pending, key)
 
     def _cleanup_entries(
         self, file_ids: list[str], expire_failed_session_bound: bool = False, expired_only: bool = False,
@@ -707,6 +704,8 @@ class FileRegistry:
                         removed += 1
                     elif expire_failed_session_bound and current["lifecycle"] == "session_bound":
                         current["expires_at"] = time.time()
+            if cleaned and (preview := current.get("library_preview")):
+                self._release_reference(preview[1], preview[0])
         return removed
 
     def _should_delete_path(self, path: str) -> bool:

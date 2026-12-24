@@ -288,6 +288,7 @@ def _reproduction_suggestion(
 _INDEX_TOGGLE_GROUPS: tuple[tuple[str, str], ...] = (
     ("relief", "enable_relief"),
     ("outline", "enable_outline"),
+    ("outline", "enable_inner_outline"),
     ("cloisonne", "enable_cloisonne"),
     ("coating", "enable_coating"),
     ("loop", "add_loop"),
@@ -398,6 +399,11 @@ def _format_advanced_params_section(context: dict[str, Any]) -> str:
         else:
             lines.append(f"- {toggle_key}: {_MISSING}")
 
+    outline = ap.get("outline")
+    if isinstance(outline, dict):
+        for field in ("outline_width", "inner_outline_width"):
+            lines.append(f"- {field}: {_safe_str(outline.get(field, _MISSING))}")
+
     coating = ap.get("coating")
     if isinstance(coating, dict) and coating.get("enable_coating"):
         lines.append("- coating_material: automatic (source material type; mixed defaults to PLA)")
@@ -446,13 +452,14 @@ def _render_advanced_params_section_safe(context: dict[str, Any]) -> str:
 # Feature toggles surfaced in the one-line Chinese summary. Each entry maps a
 # top-level ``advanced_params`` group key to the canonical toggle field inside
 # that group and the short Chinese label to display. Order is the display
-# order in the summary line. Note this list has six entries (no coating,
-# no loop) per design; summary keeps only user-facing features that matter
+# order in the summary line. Coating and loop are omitted; the summary
+# keeps only user-facing features that matter
 # for quick triage.
 # summary.txt 里列出的开关：组键 -> 组内开关字段名 -> 中文短标签。
 _SUMMARY_TOGGLE_CHECKS: tuple[tuple[str, str, str], ...] = (
     ("relief", "enable_relief", "浮雕"),
     ("outline", "enable_outline", "描边"),
+    ("outline", "enable_inner_outline", "内轮廓"),
     ("cloisonne", "enable_cloisonne", "景泰蓝"),
     ("fridge_magnet", "enable_fridge_magnet", "冰箱贴"),
     ("puzzle", "puzzleEnabled", "拼图"),
@@ -576,10 +583,38 @@ def _format_workshop_diagnostics_summary(
     )
 
 
+def _format_skipped_uploads_markdown(skipped_attachments: list[dict[str, Any]] | None) -> str:
+    if not skipped_attachments:
+        return ""
+    lines = ["", "### Skipped from Cloud Upload (Size Limit)", ""]
+    for item in skipped_attachments:
+        name = _safe_str(item.get("name"))
+        size = item.get("size_bytes")
+        size_label = f"{size:,} bytes" if isinstance(size, int) else _safe_str(size)
+        reason = _safe_str(item.get("reason") or "too_large")
+        lines.append(f"- `{name}` ({size_label}) — skipped (`{reason}`)")
+    return "\n".join(lines)
+
+
+def _format_skipped_uploads_summary(skipped_attachments: list[dict[str, Any]] | None) -> str:
+    if not skipped_attachments:
+        return ""
+    lines = ["\n已跳过云端上传的大附件（本机保留，优先保日志）："]
+    for item in skipped_attachments:
+        name = _safe_str(item.get("name"))
+        size = item.get("size_bytes")
+        size_label = f"{size:,} bytes" if isinstance(size, int) else _safe_str(size)
+        reason = _safe_str(item.get("reason") or "too_large")
+        lines.append(f"- {name}（{size_label}，原因：{reason}）")
+    return "\n".join(lines)
+
+
 def generate_index_markdown(
     ticket_id: str,
     ticket_dir: Path,
     payload: dict[str, Any],
+    *,
+    skipped_attachments: list[dict[str, Any]] | None = None,
 ) -> str:
     """Render a human-readable index.md for ``ticket_id``.
 
@@ -673,7 +708,8 @@ def generate_index_markdown(
             "",
             "## Attachments",
             "",
-            _format_attachments_table(attachments).rstrip(),
+            _format_attachments_table(attachments).rstrip()
+            + _format_skipped_uploads_markdown(skipped_attachments),
             "",
             "## Reproduction Suggestion",
             "",
@@ -694,7 +730,12 @@ def generate_index_markdown(
     return "\n".join(out)
 
 
-def generate_summary_text(ticket_id: str, payload: dict[str, Any]) -> str:
+def generate_summary_text(
+    ticket_id: str,
+    payload: dict[str, Any],
+    *,
+    skipped_attachments: list[dict[str, Any]] | None = None,
+) -> str:
     """Render a compact Chinese summary for AI assistants.
 
     为 AI 助手渲染简洁的中文摘要。
@@ -832,6 +873,7 @@ def generate_summary_text(ticket_id: str, payload: dict[str, Any]) -> str:
         f"最近 API 错误：{' / '.join(error_lines) if error_lines else '(无)'}。\n\n"
         f"复现资源：\n"
         + ("\n".join(attachment_lines) if attachment_lines else "(无附件)")
+        + _format_skipped_uploads_summary(skipped_attachments)
         + f"\n\n跑 `python scripts/load_bug_repro.py {ticket_id}` 可在本地重建 session。\n"
     )
     return summary

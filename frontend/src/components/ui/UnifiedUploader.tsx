@@ -1,3 +1,4 @@
+import { nativeFileInput } from "../../integrations/electron";
 import { useState, useRef, useCallback } from "react";
 import { useI18n } from "../../i18n/context";
 import { isShareCardFile } from "../../recipe/importFlow";
@@ -226,6 +227,7 @@ export default function UnifiedUploader({
           <input
             ref={addMoreInputRef}
             type="file"
+            onClick={nativeFileInput("import_image")}
             accept={acceptedFormats}
             multiple
             onChange={handleAddMoreChange}
@@ -260,6 +262,7 @@ export default function UnifiedUploader({
           <input
             ref={inputRef}
             type="file"
+            onClick={nativeFileInput("import_image")}
             accept={acceptedFormats}
             onChange={handleReplaceChange}
             className="hidden"
@@ -293,6 +296,7 @@ export default function UnifiedUploader({
           <input
             ref={addMoreInputRef}
             type="file"
+            onClick={nativeFileInput("import_image")}
             accept={acceptedFormats}
             multiple
             onChange={handleAddMoreChange}
@@ -323,6 +327,7 @@ export default function UnifiedUploader({
       <input
         ref={inputRef}
         type="file"
+        onClick={nativeFileInput("import_image")}
         accept={acceptedFormats}
         multiple
         onChange={handleChange}

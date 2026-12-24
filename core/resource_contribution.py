@@ -6,7 +6,9 @@ from dataclasses import dataclass
 import hashlib
 import io
 import json
-from pathlib import Path
+from math import isfinite
+from pathlib import Path, PureWindowsPath
+import re
 from typing import Any, Literal
 import zipfile
 
@@ -14,6 +16,7 @@ from core.filament_display import filament_display
 from core.lut_details.parser import LutParser
 from core.lut_board_preview import lut_board_preview
 from core.single_stage import material_files, material_package, material_runs
+from core.single_stage.measurement import BackingSnapshot
 from utils.lut_manager import LUTManager
 
 ResourceKind = Literal["materials", "luts"]
@@ -51,6 +54,15 @@ class PreparedContribution:
                 "bytes": sum(len(value) for value in self.files.values())}
 
 
+def _copy_calibration(value: Any) -> Any:
+    """Copy calibration data while preserving its diagnostic fields."""
+    if isinstance(value, dict):
+        return {key: _copy_calibration(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_copy_calibration(item) for item in value]
+    return value
+
+
 def prepare_contribution(kind: ResourceKind, key: str) -> PreparedContribution:
     if kind == "materials":
         directory = material_files.resolve_saved_material_dir(Path(material_files.MATERIALS_DIR), key)
@@ -77,6 +89,11 @@ def prepare_contribution(kind: ResourceKind, key: str) -> PreparedContribution:
             "fit_summary", "material_summary", "verification_count",
         ) if field in archive}
         public_archive["stage_a_params_file"] = "stage_A_parameters.json"
+        if "backing_snapshot" in archive:
+            public_archive["backing_snapshot"] = {
+                side: BackingSnapshot.model_validate(archive["backing_snapshot"][side]).public_fields()
+                for side in ("white", "black")
+            }
         public_params = {field: params[field] for field in (
             "param_type", "parameters", "fitted_substrates", "validation",
         ) if field in params}
@@ -85,11 +102,19 @@ def prepare_contribution(kind: ResourceKind, key: str) -> PreparedContribution:
         ) if field in params.get("meta", {})}
         # Geometry is needed to reproduce model previews; file provenance is not.
         public_params["source"] = {"spec": params.get("source", {}).get("spec", {})}
+        raw_layer_height = archive.get("material_summary", {}).get("layer_height_mm")
+        layer_height_mm = (
+            float(raw_layer_height)
+            if not isinstance(raw_layer_height, bool)
+            and isinstance(raw_layer_height, (int, float))
+            and isfinite(raw_layer_height)
+            else None
+        )
         return PreparedContribution(kind, key, sha(archive_bytes + b"\0" + params_bytes), display,
                                     {"material_schema_version": str(archive.get("schema_version", "1.1")),
-                                     "layer_height_mm": archive.get("material_summary", {}).get("layer_height_mm")},
-                                    {"material.json": json_bytes(public_archive),
-                                     "stage_A_parameters.json": json_bytes(public_params)})
+                                     "layer_height_mm": layer_height_mm},
+                                     {"material.json": json_bytes(_copy_calibration(public_archive)),
+                                     "stage_A_parameters.json": json_bytes(_copy_calibration(public_params))})
     path_value = LUTManager.get_lut_path(key)
     if not path_value:
         raise FileNotFoundError("The selected LUT is no longer in the local library.")

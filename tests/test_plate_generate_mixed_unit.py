@@ -106,9 +106,11 @@ def test_generate_plate_mixed_raster_and_svg_survives_session_cleanup(tmp_path: 
     store.put(s2, "preview_cache", {**preview_cache, "target_w": 35, "target_h": 35, "target_width_mm": 35.0})
 
     observed_outline: dict[str, bool] = {}
+    observed_inner: dict[str, tuple[bool | None, float]] = {}
 
     async def fake_convert_generate(body, *, store, registry, pool):
         observed_outline[body.session_id] = body.params.outline_through_backing
+        observed_inner[body.session_id] = (body.params.enable_inner_outline, body.params.inner_outline_width)
         src = src_png_3mf if body.session_id == s1 else src_svg_3mf
         copy_path = tmp_path / f"gen_{body.session_id}.3mf"
         copy_path.write_bytes(src.read_bytes())
@@ -167,6 +169,8 @@ def test_generate_plate_mixed_raster_and_svg_survives_session_cleanup(tmp_path: 
                     "separate_backing": True,
                     "enable_outline": True,
                     "outline_through_backing": True,
+                    "enable_inner_outline": True,
+                    "inner_outline_width": 3.25,
                     "printer_id": "bambu-h2d",
                     "slicer": "BambuStudio",
                     "nozzle_size": "0.4",
@@ -182,12 +186,25 @@ def test_generate_plate_mixed_raster_and_svg_survives_session_cleanup(tmp_path: 
         data = res.json()
         assert data["status"] == "ok"
         assert observed_outline == {s1: False, s2: True}
+        assert observed_inner == {s1: (None, 2.0), s2: (True, 3.25)}
         locked = client.post(
             "/api/convert/generate-plate",
             json={**payload, "plate_z_boundaries_um": [0, 80, 160, 360, 560, 760]},
         )
         assert locked.status_code == 422
         assert "incompatible with a locked plate Z plan" in locked.json()["detail"]
+        inner_only_items = [
+            {**item, "params": {**item["params"], "enable_outline": False,
+                                "separate_backing": False, "outline_through_backing": False,
+                                "enable_inner_outline": item["object_id"] == "obj-svg"}}
+            for item in payload["objects"]
+        ]
+        locked_inner = client.post(
+            "/api/convert/generate-plate",
+            json={**payload, "objects": inner_only_items, "plate_z_boundaries_um": [0, 80, 160, 360, 560, 760]},
+        )
+        assert locked_inner.status_code == 422
+        assert "enable_inner_outline" in locked_inner.json()["detail"]
         download_url = data["download_url"]
         assert download_url.startswith("/api/files/")
 

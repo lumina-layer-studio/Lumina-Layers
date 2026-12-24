@@ -1,9 +1,9 @@
 import { useState, type ReactNode } from "react";
-import { ArrowTopRightOnSquareIcon } from "@heroicons/react/24/outline";
+import { ArrowTopRightOnSquareIcon, UserIcon } from "@heroicons/react/24/outline";
 import type { LocalLutVersion } from "../../api/types";
 import { useI18n } from "../../i18n/context";
 import CalibrationThumbnail, { type CalibrationThumbnailProps } from "./CalibrationThumbnail";
-import { filamentIdentity, type FilamentIdentity } from "../../utils/filamentIdentity";
+import { cleanContributorName, filamentIdentity, type FilamentIdentity } from "../../utils/filamentIdentity";
 import { resourceColors, resourceFilaments } from "../../utils/resourcePresentation";
 import { useFilamentMarket } from "../../hooks/useFilamentMarket";
 import { useSettingsStore } from "../../stores/settingsStore";
@@ -137,20 +137,28 @@ export function LibraryCardIdentity({
   name,
   subtitle,
   logo,
+  contributor,
   thumbnail,
   metric,
   localVersion,
   showMeta = true,
+  showContributor = true,
 }: {
   name: string;
   subtitle: string;
   logo?: string;
+  contributor?: string;
   thumbnail: CalibrationThumbnailProps;
   metric?: string;
   localVersion?: LocalLutVersion | null;
   showMeta?: boolean;
+  showContributor?: boolean;
 }) {
   const { t, lang } = useI18n();
+  const contributorName = showContributor ? cleanContributorName(contributor) : undefined;
+  const contributorLabel = contributorName
+    ? `${t("resources_contributor")}${lang === "zh" ? "：" : ": "}${contributorName}`
+    : undefined;
   const versionDate =
     localVersion?.installed_at && Number.isFinite(Date.parse(localVersion.installed_at))
       ? new Date(localVersion.installed_at).toLocaleString(lang === "zh" ? "zh-CN" : "en-US", {
@@ -170,6 +178,16 @@ export function LibraryCardIdentity({
         <LibraryBrandLogo logo={logo} size="xs" />
         <span className="min-w-0 truncate">{subtitle}</span>
       </span>
+      {contributorName && (
+        <span
+          data-testid="library-card-contributor"
+          aria-label={contributorLabel}
+          className="mt-1 flex min-w-0 items-center gap-1 text-xs text-[var(--surface-text-muted)]"
+        >
+          <UserIcon className="h-3.5 w-3.5 shrink-0 opacity-75" aria-hidden="true" />
+          <span className="min-w-0 truncate">{contributorName}</span>
+        </span>
+      )}
       {showMeta && (
         <>
           <LibraryColorSummary thumbnail={thumbnail} compact />

@@ -40,7 +40,7 @@ def test_load_model_surface_mesh_memory_error_is_fatal(tmp_path, monkeypatch):
     path = tmp_path / "large.stl"
     path.write_bytes(b"solid large\nendsolid large\n")
     monkeypatch.setattr(
-        "core.model_surface.loader.trimesh.load_mesh",
+        "trimesh.load_mesh",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             MemoryError("model load allocation")
         ),

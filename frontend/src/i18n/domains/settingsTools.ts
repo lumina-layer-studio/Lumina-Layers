@@ -492,6 +492,22 @@ export const settingsToolsTranslations: Record<string, TranslationEntry> = {
     zh: "关于平滑 SVG 轻量预览",
     en: "About smooth lightweight SVG preview",
   },
+  "settings.print_resolution_preview_heading": {
+    zh: "模拟真实打印效果",
+    en: "Simulate real print output",
+  },
+  "settings.print_resolution_preview_description": {
+    zh: "在 2D 预览中，按切片软件的工艺参数模拟实际打印出来的效果。关闭后隐藏模拟开关和小尺寸提示。",
+    en: "Simulate actual printed results in the 2D preview using the slicer process parameters. Turn off to hide the simulation switch and small-size tips.",
+  },
+  "settings.print_resolution_preview_hint": {
+    zh: "默认开启，使用切片软件默认工艺参数；选中自定义 3MF 模板后，自动按模板里的工艺参数模拟。",
+    en: "On by default using standard slicer process parameters; when a custom 3MF template is selected, its process parameters are used automatically.",
+  },
+  "settings.print_resolution_preview_help_aria": {
+    zh: "关于模拟真实打印效果",
+    en: "About simulating real print output",
+  },
   "settings.auto_replace_gradient_tip": {
     zh: "开启后，预览会等待颜色合并完成。关闭不会撤销已有合并；可在颜色工作站撤销，或关闭后重新导入原图。",
     en: "Preview waits for color merging to finish. Turning this off does not undo existing merges; undo them in the Color Workstation or re-import the original image after disabling it.",

@@ -1,3 +1,4 @@
+import { activateTestForm, testForm } from "./testFormPlugin";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useSettingsStore } from "../../stores/settingsStore";
@@ -24,19 +25,23 @@ describe("PR #417 R2 audit regressions", () => {
     await ensureWorkshopV3Bootstrapped();
   });
 
-  it("renders built-in picture frame in English with zero CJK characters and switches to Chinese cleanly", async () => {
-    useSettingsStore.setState({ language: "en" });
-    const { container, rerender } = render(<ConverterWorkshopFormSection />);
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Mounted Picture Frame" })).toBeTruthy();
-    });
-    expect(container.textContent).not.toMatch(/[\u4e00-\u9fff]/);
-
-    useSettingsStore.setState({ language: "zh" });
-    rerender(<ConverterWorkshopFormSection />);
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: "装裱画框" })).toBeTruthy();
-    });
+  it("starts without forms and shows only registered extensions", async () => {
+    const { container, unmount } = render(<ConverterWorkshopFormSection />);
+    expect(workshopV3Registry.listBySlot("converter.form")).toEqual([]);
+    expect(container.firstChild).toBeNull();
+    await activateTestForm();
+    try {
+      fireEvent.click(await screen.findByRole("button", { name: "Tile" }));
+      expect(useConverterStore.getState().workshopForm).toEqual(testForm);
+      expect(screen.getByRole("region", { name: "Creative Form" }).textContent).not.toContain(testForm.formId);
+      useSettingsStore.setState({ language: "zh" });
+      fireEvent.click(await screen.findByRole("button", { name: "基础平面" }));
+      expect(useConverterStore.getState().workshopForm).toBeNull();
+      expect(screen.getByRole("region", { name: "创作形态" }).textContent).toContain("方砖");
+    } finally {
+      unmount();
+      await workshopV3Runtime.dispose("lab.forms");
+    }
   });
 
   it("prevents short providerId hijacking across modules and advances workflow revision monotonically", async () => {
@@ -583,23 +588,13 @@ describe("PR #417 R2 audit regressions", () => {
     }
   });
 
-  it("N1: legacy bare mounted-frame-v1 providerId matches builtin.picture-frame/mounted-frame-v1", async () => {
-    const { ensureWorkshopV3Bootstrapped } = await import("../v3/bootstrap");
-    const { workshopV3Registry } = await import("../v3/registry");
-    const { BUILTIN_FRAME_FORM_ID, BUILTIN_FRAME_PROVIDER_ID } = await import(
-      "../v3/builtin/frameReferencePlugin"
-    );
-
-    await ensureWorkshopV3Bootstrapped();
-    const matched = workshopV3Registry.getMatchingProvider({
-      formId: BUILTIN_FRAME_FORM_ID,
-      providerId: "mounted-frame-v1",
-      providerVersion: "1.0.0",
-      schemaVersion: 1,
-      params: { borderWidthMm: 8, backplateThicknessMm: 1.6, hangingHoleDiameterMm: 4, frameSlotIndex: 0 },
-      managedAssetRefs: [],
-    });
-    expect(matched).not.toBeNull();
-    expect(matched?.qualifiedId).toBe(BUILTIN_FRAME_PROVIDER_ID);
+  it("matches a legacy short provider ID within its module", async () => {
+    await activateTestForm();
+    try {
+      const matched = workshopV3Registry.getMatchingProvider({ ...testForm, providerId: "tile-v1" });
+      expect(matched?.qualifiedId).toBe(testForm.providerId);
+    } finally {
+      await workshopV3Runtime.dispose("lab.forms");
+    }
   });
 });

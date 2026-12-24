@@ -15,6 +15,7 @@ import Slider from "./ui/Slider";
 import Checkbox from "./ui/Checkbox";
 import Button from "./ui/Button";
 import CalibrationResourceReturn from "./ui/CalibrationResourceReturn";
+import LutMaterialProfileGuide from "./ui/LutMaterialProfileGuide";
 import { ExtractedLutContribution } from "./ResourceContribution";
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp } from "./ui/icons";
 import ImageUpload from "./ui/ImageUpload";
@@ -385,6 +386,7 @@ export default function ExtractorPanel() {
       className={`${panelSurfaceClass} h-auto max-h-[46dvh] w-full overflow-y-auto xl:h-full xl:max-h-none xl:w-[400px] xl:shrink-0 2xl:w-[480px]`}
     >
       <div className="flex flex-col gap-2">
+        <LutMaterialProfileGuide compact />
         <section className={`${sectionCardClass} flex flex-col gap-2`}>
           <div className="grid gap-2 lg:grid-cols-1 xl:grid-cols-1 2xl:grid-cols-1">
             <div data-testid="color-mode-select">

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator, Optional, Tuple
 
-from api.file_paths import compute_fd_sha256, compute_file_sha256, physical_file_key
+from api.file_paths import compute_file_sha256, open_verified_file_digest, physical_file_key
 from config import MATERIALS_DIR, TEMP_DIR
 from core.library.paths import is_protected_library_path
 
@@ -616,11 +616,19 @@ class FileRegistry:
                     raise FileIdentityMismatchError(
                         f"Registered file {file_id} is missing a verified content digest; regenerate and retry"
                     )
-            open_flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
             try:
-                bound_fd = os.open(path, open_flags)
+                bound_fd, hashed_sha256 = open_verified_file_digest(
+                    path,
+                    expected_key=key,
+                    verify_current=lambda: self._require_current_file(path, key),
+                    with_digest=effective_sha256 is not None,
+                )
             except FileNotFoundError:
                 raise
+            except ValueError as exc:
+                raise FileIdentityMismatchError(
+                    f"Source file at {path} changed while verifying digest"
+                ) from exc
             except OSError as exc:
                 if isinstance(exc, PermissionError) or exc.errno in (errno.EACCES, errno.EPERM):
                     if key.startswith("inode:") and self._path_key(path) != key:
@@ -631,38 +639,12 @@ class FileRegistry:
                         f"Source file at {path} is not readable"
                     ) from exc
                 raise
-            try:
-                st = os.fstat(bound_fd)
-                if not stat.S_ISREG(st.st_mode):
-                    raise FileIdentityMismatchError(f"Source path {path} is not a regular file")
-                if key.startswith("inode:") and f"inode:{st.st_dev}:{st.st_ino}" != key:
-                    raise FileIdentityMismatchError(
-                        f"Source file at {path} was replaced before read lease"
-                    )
-                self._require_current_file(path, key)
-                if effective_sha256 is not None:
-                    try:
-                        actual_sha256 = compute_fd_sha256(bound_fd)
-                    except ValueError as exc:
-                        raise FileIdentityMismatchError(
-                            f"Source file at {path} changed while verifying digest"
-                        ) from exc
-                    if actual_sha256 != effective_sha256:
-                        raise FileIdentityMismatchError(
-                            f"Source file at {path} was modified in place before read lease"
-                        )
-                    post_st = os.fstat(bound_fd)
-                    if key.startswith("inode:") and f"inode:{post_st.st_dev}:{post_st.st_ino}" != key:
-                        raise FileIdentityMismatchError(
-                            f"Source file at {path} physical identity changed after digest check"
-                        )
-            except BaseException:
-                try:
-                    os.close(bound_fd)
-                except OSError:
-                    pass
+            if effective_sha256 is not None and hashed_sha256 != effective_sha256:
+                os.close(bound_fd)
                 bound_fd = None
-                raise
+                raise FileIdentityMismatchError(
+                    f"Source file at {path} was modified in place before read lease"
+                )
             self._path_references[key] = self._path_references.get(key, 0) + 1
         try:
             yield BoundReadLease(

@@ -1161,6 +1161,25 @@ VECTOR_HANDLED_ERRORS = (
 )
 VECTOR_FATAL_ERRORS = (MemoryError,)
 
+
+def _stroke_buffer_styles(element: object) -> tuple[str, str]:
+    """Read SVG cap and join values with the same defaults for every stroke path."""
+    try:
+        linecap = str(getattr(element, "stroke_linecap", None) or "round").strip().lower()
+    except VECTOR_FATAL_ERRORS:
+        raise
+    except (AttributeError, TypeError, ValueError):
+        linecap = "round"
+    try:
+        linejoin = str(getattr(element, "stroke_linejoin", None) or "round").strip().lower()
+    except VECTOR_FATAL_ERRORS:
+        raise
+    except (AttributeError, TypeError, ValueError):
+        linejoin = "round"
+    cap_style = "flat" if linecap == "butt" else ("square" if linecap == "square" else "round")
+    join_style = "mitre" if linejoin == "miter" else linejoin
+    return cap_style, join_style
+
 _OCCLUSION_PARALLEL_MIN_SHAPES = 64
 _OCCLUSION_QUERY_CHUNKS_PER_WORKER = 8
 _OCCLUSION_WORK_UNITS_PER_WORKER = 512
@@ -9747,20 +9766,7 @@ class VectorProcessor:
                             continue
 
                     if stroke_rgb is not None and stroke_width > 0.0:
-                        try:
-                            linecap = str(getattr(element, "stroke_linecap", None) or "round").strip().lower()
-                        except VECTOR_FATAL_ERRORS:
-                            raise
-                        except Exception:
-                            linecap = "round"
-                        try:
-                            linejoin = str(getattr(element, "stroke_linejoin", None) or "round").strip().lower()
-                        except VECTOR_FATAL_ERRORS:
-                            raise
-                        except Exception:
-                            linejoin = "round"
-                        cap_style = "flat" if linecap == "butt" else ("square" if linecap == "square" else "round")
-                        join_style = "mitre" if linejoin == "miter" else linejoin
+                        cap_style, join_style = _stroke_buffer_styles(element)
                         stroke_geom = _sample_path_to_stroke_geometry(
                             element,
                             stroke_width,
@@ -9835,16 +9841,7 @@ class VectorProcessor:
                             element = Path(element)
                         except (AttributeError, TypeError, ValueError, NotImplementedError):
                             continue
-                    try:
-                        linecap = str(getattr(element, "stroke_linecap", None) or "round").strip().lower()
-                    except (AttributeError, TypeError, ValueError):
-                        linecap = "round"
-                    try:
-                        linejoin = str(getattr(element, "stroke_linejoin", None) or "round").strip().lower()
-                    except (AttributeError, TypeError, ValueError):
-                        linejoin = "round"
-                    cap_style = "flat" if linecap == "butt" else ("square" if linecap == "square" else "round")
-                    join_style = "mitre" if linejoin == "miter" else linejoin
+                    cap_style, join_style = _stroke_buffer_styles(element)
                     stroke_geom = _sample_path_to_stroke_geometry(
                         element,
                         stroke_width,

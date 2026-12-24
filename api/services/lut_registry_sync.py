@@ -1101,7 +1101,12 @@ def _validate_lut_bytes_are_loadable(lut_bytes: bytes, lut_path: str) -> None:
             pass
 
 
-def _read_lut_from_package(package_data: bytes, entry_content_hash: str, *, local_path: str | None = None) -> bytes:
+def _read_lut_from_package(
+    package_data: bytes,
+    entry_content_hash: str,
+    *,
+    local_path: str | None = None,
+) -> tuple[bytes, str]:
     try:
         with zipfile.ZipFile(BytesIO(package_data)) as zf:
             infos = zf.infolist()
@@ -1180,7 +1185,7 @@ def _read_lut_from_package(package_data: bytes, entry_content_hash: str, *, loca
     if manifest_content_hash is None and file_entry.get("content_hash") is None:
         raise LutRegistryPackageError("LUT package content_hash is required")
 
-    return lut_bytes
+    return lut_bytes, lut_file_sha256
 
 
 def _resolve_same_origin_package_url(raw_url: Any, base_url: str) -> str:
@@ -1564,7 +1569,11 @@ def install_lut_archive_bytes(
     target = _safe_cloud_target(canonical_local_path)
     _validate_expected_bytes(package_data, package_bytes, "LUT package")
     _validate_expected_sha256(package_data, package_sha256, "LUT package")
-    lut_bytes = _read_lut_from_package(package_data, content_hash, local_path=canonical_local_path)
+    lut_bytes, lut_file_sha256 = _read_lut_from_package(
+        package_data,
+        content_hash,
+        local_path=canonical_local_path,
+    )
     target_relative_path = _relative_lut_preset_path(target)
     if target_relative_path is None:
         raise LutRegistryPackageError("LUT install target is outside preset root")
@@ -1597,7 +1606,7 @@ def install_lut_archive_bytes(
                 return previous
             if target.exists() and target.read_bytes() != lut_bytes:
                 target = _safe_cloud_target(
-                    f"_revisions/{_sha256(lut_bytes)}/{Path(canonical_local_path).name}"
+                    f"_revisions/{lut_file_sha256}/{Path(canonical_local_path).name}"
                 )
                 if target.exists() and target.read_bytes() != lut_bytes:
                     # Preserve a locally edited revision even when its original

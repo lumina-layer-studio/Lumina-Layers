@@ -1069,8 +1069,8 @@ def register_machine_layer_minimum(project: dict[str, Any], *, slicer_id: str | 
 
 
 def set_process_setting(project: dict[str, Any], key: str, value: Any, slicer_id: str) -> None:
-    """Keep post-composition edits when Bambu reloads the system process."""
-    if slicer_id == "BambuStudio" and project.get(key) != value:
+    """Keep post-composition edits when Bambu-family slicers reload the system process."""
+    if isinstance(project.get("different_settings_to_system"), list) and project.get(key) != value:
         _register_difference(project, 0, key)
     project[key] = value
 

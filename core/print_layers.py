@@ -326,6 +326,11 @@ class ExportPlan:
     def mirror_single_sided(self) -> bool:
         return self.structure.face == "down" and ("Single" in self.structure.mode or "单面" in self.structure.mode)
 
+    @property
+    def optical_layers(self) -> int:
+        """Return the exported planar optical layers for one viewing face."""
+        return max(1, round(self.color_height_mm / self.layer_height_mm))
+
     def layer_settings(self, *, vector_line_width: str | None = None) -> dict[str, str]:
         height = f"{self.layer_height_mm:g}"
         settings = {"layer_height": height}
@@ -335,8 +340,22 @@ class ExportPlan:
                 settings.update(line_width=vector_line_width, initial_layer_line_width=vector_line_width)
         elif self.coating_height_mm > 0.0:
             settings["initial_layer_height"] = f"{self.initial_layer_height_mm:g}"
-        if self.flat_face_up:
-            settings.update(top_shell_layers="1", top_surface_pattern="monotonicline")
+        if not self.relief and not self.surface and (
+            self.structure.face in {"down", "double"} or self.flat_face_up
+        ):
+            layers = str(self.optical_layers)
+            settings.update(
+                infill_direction="0",
+                internal_solid_infill_pattern="monotonic",
+                bottom_shell_thickness="0",
+                top_shell_thickness="0",
+            )
+            if self.structure.face == "down":
+                settings["bottom_shell_layers"] = layers
+            elif self.flat_face_up:
+                settings.update(top_shell_layers=layers, top_surface_pattern="monotonicline")
+            else:
+                settings.update(bottom_shell_layers=layers, top_shell_layers=layers, top_surface_pattern="monotonicline")
         return settings
 
     def mesh_metadata(self) -> dict[str, object]:

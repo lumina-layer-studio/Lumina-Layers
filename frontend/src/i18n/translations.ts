@@ -7304,6 +7304,14 @@ export const translations: Record<string, TranslationEntry> = {
     zh: "设置项旁边的问号图标可以查看说明和在线文档；右上角这个菜单里的“反馈问题”可以把问题发给开发者。\n想再看一遍这份引导，随时打开这个菜单选择“新手引导”。祝打印顺利！",
     en: "The question-mark icons next to settings show explanations and link to the online docs, and Report a bug in this menu at the top right sends problems to the developers.\nTo see this tour again, open this menu and choose Beginner tour any time. Happy printing!",
   },
+  "workshop.form.title": {
+    zh: "创作形态",
+    en: "Creative Form",
+  },
+  "workshop.form.missing": {
+    zh: "此项目需要的形态插件不可用。请安装或启用匹配的版本，或创建基础平面副本后再导出。",
+    en: "The form plugin for this project is unavailable. Install or enable the matching version, or create a flat copy before exporting.",
+  },
 
 };
 

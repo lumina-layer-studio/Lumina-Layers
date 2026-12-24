@@ -425,4 +425,37 @@ describe("Workshop v3 creative form guard & strict provider/version/schema match
     await workshopV3Runtime.dispose("lab.forms");
     expect(evaluateWorkshopFormExportGuard(validForm).allowed).toBe(false);
   });
+
+  it("loads local, github, and seed installed v3 packages from /v3/modules rather than /v3/local-dev", async () => {
+    const runtime = new WorkshopV3Runtime();
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      for (const source of ["local", "github", "seed"] as const) {
+        const urls: string[] = [];
+        const manifest = {
+          manifestVersion: 3 as const,
+          id: `lab.${source}`,
+          version: "2.1.0",
+          entry: "index.js",
+          nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" },
+          requiredCapabilities: ["ui"] as const,
+          source,
+        };
+        await runtime.activate(manifest, {
+          moduleLoader: async (url) => {
+            urls.push(url);
+            return { activate() {} };
+          },
+        });
+        expect(urls).toEqual([
+          `/api/workshop/v1/v3/modules/lab.${source}/2.1.0/assets/index.js`,
+        ]);
+        expect(await runtime.checkLocalDevReload(manifest)).toBe(false);
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+      await runtime.disposeAll();
+    }
+  });
 });

@@ -204,21 +204,6 @@ def _draw_dashed_rect(
             cv2.line(img, (sx, sy), (ex, ey), color, thickness)
 
 
-def _normalize_6color_mode(color_mode: str) -> str:
-    """Normalize six-color variants to unified CMYW recipe mode.
-    将 6 色变体统一归一到 CMYW 配方模式。
-
-    Args:
-        color_mode (str): Input color mode string. (输入颜色模式)
-
-    Returns:
-        str: Normalized color mode string. (归一化后的颜色模式)
-    """
-    if "6-Color" in str(color_mode):
-        return "6-Color (CMYWGK 1296)"
-    return color_mode
-
-
 def _parse_page_number(page_choice: str, default: int = 1) -> int:
     match = re.search(r"(\d+)", str(page_choice))
     if match is None:

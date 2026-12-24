@@ -24,6 +24,11 @@ from urllib.parse import urljoin, urlsplit
 
 from api.structured_logging import get_logger
 from core.filament_display import catalog_thumbnail_metadata
+from core.material_registry import (
+    _filter_material_registry_catalog,
+    _paginate_material_registry_catalog,
+    _normalize_material_registry_query,
+)
 from core.errors import (
     CoreError, MaterialRegistryNetworkError, MaterialRegistryPackageError,
     MaterialRegistryProxyError, MaterialRegistryTimeoutError, MaterialSyncBusyError,
@@ -518,89 +523,6 @@ def _normalize_material_registry_catalog_pagination(
     return normalized_limit, normalized_offset
 
 
-def _page_material_registry_catalog_entries(
-    entries: list[dict[str, Any]],
-    *,
-    limit: int | None,
-    offset: int,
-) -> list[dict[str, Any]]:
-    if limit is None:
-        return entries[offset:]
-    return entries[offset : offset + limit]
-
-
-def _page_material_registry_catalog(
-    catalog: dict[str, Any],
-    *,
-    limit: int | None,
-    offset: int,
-) -> dict[str, Any]:
-    raw_entries = catalog.get("materials")
-    entries = raw_entries if isinstance(raw_entries, list) else []
-    paged_entries = _page_material_registry_catalog_entries(
-        entries,
-        limit=limit,
-        offset=offset,
-    )
-    payload = dict(catalog)
-    payload["count"] = len(paged_entries)
-    payload["total_count"] = int(catalog.get("total_count") or len(entries))
-    payload["offset"] = offset
-    payload["limit"] = limit
-    payload["materials"] = paged_entries
-    return material_files._json_clone(payload)
-
-
-def _normalize_material_registry_catalog_query(query: str | None = None) -> str:
-    return " ".join(str(query or "").casefold().split())
-
-
-def _material_registry_catalog_entry_matches_query(
-    entry: dict[str, Any],
-    query: str,
-) -> bool:
-    if not query:
-        return True
-    searchable_values: list[str] = [
-        str(entry.get("material_id") or ""),
-        str(entry.get("revision_id") or ""),
-        str(entry.get("content_hash") or ""),
-        str(entry.get("channel") or ""),
-        str(entry.get("visibility") or ""),
-        str(entry.get("local_directory") or ""),
-    ]
-    for key in ("display", "compatibility"):
-        value = entry.get(key)
-        if isinstance(value, dict):
-            searchable_values.append(json.dumps(value, ensure_ascii=False, sort_keys=True))
-    haystack = " ".join(searchable_values).casefold()
-    return all(token in haystack for token in query.split())
-
-
-def _filter_material_registry_catalog(
-    catalog: dict[str, Any],
-    *,
-    query: str,
-) -> dict[str, Any]:
-    if not query:
-        return material_files._json_clone(catalog)
-    raw_entries = catalog.get("materials")
-    entries = raw_entries if isinstance(raw_entries, list) else []
-    filtered_entries = [
-        entry
-        for entry in entries
-        if isinstance(entry, dict)
-        and _material_registry_catalog_entry_matches_query(entry, query)
-    ]
-    payload = dict(catalog)
-    payload["materials"] = filtered_entries
-    payload["count"] = len(filtered_entries)
-    payload["total_count"] = len(filtered_entries)
-    payload["offset"] = 0
-    payload["limit"] = None
-    return material_files._json_clone(payload)
-
-
 def _cached_material_registry_remote_catalog(
     *,
     registry_url: str,
@@ -710,7 +632,7 @@ def list_material_registry_catalog(
         limit=limit,
         offset=offset,
     )
-    normalized_query = _normalize_material_registry_catalog_query(query)
+    normalized_query = _normalize_material_registry_query(query)
     auth_token = str(
         token
         if token is not None
@@ -739,7 +661,7 @@ def list_material_registry_catalog(
                 query=normalized_query,
             )
             if cached_full_catalog is not None:
-                return _page_material_registry_catalog(
+                return _paginate_material_registry_catalog(
                     cached_full_catalog,
                     limit=normalized_limit,
                     offset=normalized_offset,
@@ -789,7 +711,7 @@ def list_material_registry_catalog(
         full_catalog = {"schema_version": payload.get("schema_version", "1.0") if isinstance(payload, dict) else "1.0",
                         "channels": normalized_channels, "materials": entries, "count": len(entries),
                         "total_count": len(entries), "offset": 0, "limit": None}
-        page = _page_material_registry_catalog(_filter_material_registry_catalog(full_catalog, query=normalized_query),
+        page = _paginate_material_registry_catalog(_filter_material_registry_catalog(full_catalog, query=normalized_query),
                                                limit=normalized_limit, offset=normalized_offset)
         return httpx.Response(200, json=page, headers=full_response.headers, request=full_response.request)
 
@@ -898,7 +820,7 @@ def list_material_registry_catalog(
             query=normalized_query,
             payload=filtered_full_catalog,
         )
-    return _page_material_registry_catalog(
+    return _paginate_material_registry_catalog(
         filtered_full_catalog,
         limit=normalized_limit,
         offset=normalized_offset,

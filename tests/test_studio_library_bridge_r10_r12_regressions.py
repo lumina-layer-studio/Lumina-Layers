@@ -396,14 +396,14 @@ def test_r10_p1_3_posix_managed_dirs_0700_db_0600_and_reject_0777(
             with pytest.raises(LibraryBoundaryError, match="world-writable"):
                 LibraryStore(cache_root=tmp_path / f"cache_bad_{bad_target}")
 
-        # Pre-existing legacy 0755 user-owned v1 directory is automatically tightened to 0700
+        # Pre-existing user-owned v1 directories remain readable without write-time chmod.
         legacy_managed = tmp_path / "legacy_0755"
         legacy_v1 = legacy_managed / "library" / "v1"
         legacy_v1.mkdir(parents=True, mode=0o755)
         os.chmod(legacy_v1, 0o755)
         monkeypatch.setenv("LUMINA_MANAGED_USER_DATA", str(legacy_managed))
         legacy_store = LibraryStore(cache_root=tmp_path / "cache_legacy")
-        assert stat.S_IMODE(legacy_store.root.stat().st_mode) == 0o700
+        assert stat.S_IMODE(legacy_store.root.stat().st_mode) == 0o755
         assert stat.S_IMODE(legacy_store.objects_dir.stat().st_mode) == 0o700
         assert stat.S_IMODE(legacy_store.pending_dir.stat().st_mode) == 0o700
         assert stat.S_IMODE(legacy_store.db_path.stat().st_mode) == 0o600

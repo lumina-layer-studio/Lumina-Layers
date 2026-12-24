@@ -70,7 +70,6 @@ _WRITE_TOTAL_TIMEOUT_S = 6.0
 _WRITE_RETRY_BASE_SLEEP = 0.03
 _MAX_EXTERNAL_HASH_BYTES = 256 * 1024 * 1024  # 256 MiB cap when expected_sha256 is omitted
 _EXTERNAL_IN_MEMORY_SNAPSHOT_BYTES = 16 * 1024 * 1024  # 16 MiB in-memory immutable snapshot cap
-_MAX_VERIFIED_EXTERNAL_HASH_BYTES = 512 * 1024 * 1024  # 512 MiB cap when expected_sha256 is provided
 _COPY_CHUNK_BYTES = 1024 * 1024  # 1 MiB streaming buffer
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._\-\u4e00-\u9fff]+")
 _PROTECTED_SUMMARY_KEYS = frozenset(
@@ -92,6 +91,15 @@ _PROTECTED_SUMMARY_KEYS = frozenset(
 )
 
 _T = TypeVar("_T")
+
+
+def _stat_matches_open_file(left: os.stat_result, right: os.stat_result) -> bool:
+    """Compare an open handle with its path entry using stable fields on each platform."""
+    if left.st_size != right.st_size or left.st_mtime_ns != right.st_mtime_ns:
+        return False
+    if os.name == "nt":
+        return True
+    return (left.st_dev, left.st_ino) == (right.st_dev, right.st_ino)
 
 
 def is_sqlite_transient_error(exc: BaseException) -> bool:
@@ -336,6 +344,10 @@ def _write_all_fd(fd: int, encoded: bytes) -> None:
     os.fsync(fd)
 
 
+def _encode_json(payload: dict[str, Any]) -> bytes:
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
 def _atomic_write_json(
     target: Path,
     payload: dict[str, Any],
@@ -355,7 +367,7 @@ def _atomic_write_json(
 
     Returns the ``(st_dev, st_ino)`` file identity of the written file.
     """
-    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    encoded = _encode_json(payload)
     tmp_name = (
         f"{temp_name_prefix}.{uuid.uuid4().hex}.tmp"
         if temp_name_prefix
@@ -465,7 +477,7 @@ def _create_json_exclusive(
     parent_identity: tuple[int, int] | None = None,
 ) -> bool:
     """Create *target* exclusively (O_CREAT | O_EXCL). Returns False if it already exists."""
-    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    encoded = _encode_json(payload)
     if root is not None:
         resolved_parent_id = ensure_safe_directory(
             target.parent,
@@ -660,31 +672,35 @@ class _FdHashResult(tuple):
         return obj
 
 
-def _hash_open_fd(src_fd: int, *, max_bytes: int | None = None) -> _FdHashResult:
-    """Hash an already-opened file descriptor from offset 0 in a single streaming pass.
-
-    Simultaneously computes ``full_sha256`` and the first 65,536-byte ``head_sha256``
-    from the exact same read bytes, then rewinds *src_fd* to offset 0.
-    """
+def _stream_fd_once(
+    src_fd: int,
+    *,
+    max_bytes: int | None = None,
+    write_chunk: Callable[[bytes], Any] | None = None,
+    overflow_message: str | None = None,
+) -> _FdHashResult:
     st = os.fstat(src_fd)
-    if max_bytes is not None and st.st_size > max_bytes:
+    if max_bytes is not None and st.st_size > max_bytes and overflow_message is None:
         os.lseek(src_fd, 0, os.SEEK_SET)
-        return _FdHashResult(None, st.st_size, head_sha256=None, head_sample_bytes=0)
+        return _FdHashResult(None, st.st_size)
     os.lseek(src_fd, 0, os.SEEK_SET)
     hasher = hashlib.sha256()
     head_hasher = hashlib.sha256()
-    head_bytes = 0
-    total = 0
-    while True:
-        chunk = os.read(src_fd, _COPY_CHUNK_BYTES)
-        if not chunk:
-            break
+    head_bytes = total = 0
+    while chunk := os.read(src_fd, _COPY_CHUNK_BYTES):
+        total += len(chunk)
+        if max_bytes is not None and total > max_bytes:
+            if overflow_message is not None:
+                raise LibraryObjectConflictError(overflow_message)
+            os.lseek(src_fd, 0, os.SEEK_SET)
+            return _FdHashResult(None, total)
         hasher.update(chunk)
         if head_bytes < _HEAD_SAMPLE_BYTES:
             take = min(len(chunk), _HEAD_SAMPLE_BYTES - head_bytes)
             head_hasher.update(chunk[:take])
             head_bytes += take
-        total += len(chunk)
+        if write_chunk is not None:
+            write_chunk(chunk)
     os.lseek(src_fd, 0, os.SEEK_SET)
     return _FdHashResult(
         hasher.hexdigest(),
@@ -692,6 +708,15 @@ def _hash_open_fd(src_fd: int, *, max_bytes: int | None = None) -> _FdHashResult
         head_sha256=head_hasher.hexdigest(),
         head_sample_bytes=head_bytes,
     )
+
+
+def _hash_open_fd(src_fd: int, *, max_bytes: int | None = None) -> _FdHashResult:
+    """Hash an already-opened file descriptor from offset 0 in a single streaming pass.
+
+    Simultaneously computes ``full_sha256`` and the first 65,536-byte ``head_sha256``
+    from the exact same read bytes, then rewinds *src_fd* to offset 0.
+    """
+    return _stream_fd_once(src_fd, max_bytes=max_bytes)
 
 
 def _hash_verified_file_bound(
@@ -843,7 +868,6 @@ class LibraryStore:
         self.trash_dir = self.root / "trash"
         self.db_path = self.root / "index.sqlite3"
         self.meta_path = self.root / "library.json"
-        self._dir_identities: dict[Path, tuple[int, int]] = {}
         self._db_identity: tuple[int, int] | None = None
         self._written_pending_identities: dict[str, tuple[int, int]] = {}
         self._pending_write_options: dict[str, tuple[bool, tuple[int, int] | None]] = {}
@@ -855,18 +879,16 @@ class LibraryStore:
 
     def _ensure_cache_layout(self) -> None:
         try:
-            cache_id = ensure_safe_directory(
+            ensure_safe_directory(
                 self.cache_dir,
                 root=self.cache_dir,
                 create=True,
             )
-            self._dir_identities[self.cache_dir] = cache_id
-            thumbs_id = ensure_safe_directory(
+            ensure_safe_directory(
                 self.thumbnails_dir,
                 root=self.cache_dir,
                 create=True,
             )
-            self._dir_identities[self.thumbnails_dir] = thumbs_id
         except (ValueError, OSError) as exc:
             raise LibraryCacheBoundaryError(f"Unsafe library cache directory: {exc}") from exc
 
@@ -879,31 +901,25 @@ class LibraryStore:
         enforcing 0700) and refresh the cached ``(dev, ino)`` identities only when all checks pass.
         """
         try:
-            cache_id = ensure_safe_directory(
+            ensure_safe_directory(
                 self.cache_dir,
                 root=self.cache_dir,
                 expected_identity=None,
                 create=True,
             )
-            if self._dir_identities.get(self.cache_dir) != cache_id:
-                self._dir_identities[self.cache_dir] = cache_id
-                self._dir_identities.pop(self.thumbnails_dir, None)
-
             thumbs_id = ensure_safe_directory(
                 self.thumbnails_dir,
                 root=self.cache_dir,
                 expected_identity=None,
                 create=True,
             )
-            self._dir_identities[self.thumbnails_dir] = thumbs_id
             return thumbs_id
         except (ValueError, OSError) as exc:
             raise LibraryCacheBoundaryError(f"Unsafe library cache directory: {exc}") from exc
 
     def _ensure_layout(self) -> None:
         try:
-            root_id = ensure_safe_directory(self.root, root=self.root, create=True)
-            self._dir_identities[self.root] = root_id
+            ensure_safe_directory(self.root, root=self.root, create=True)
             for subdir in (
                 self.objects_dir,
                 self.pending_dir,
@@ -912,7 +928,7 @@ class LibraryStore:
                 self.locks_dir,
                 self.trash_dir,
             ):
-                self._dir_identities[subdir] = ensure_safe_directory(
+                ensure_safe_directory(
                     subdir,
                     root=self.root,
                     create=True,
@@ -921,35 +937,8 @@ class LibraryStore:
             raise LibraryBoundaryError(str(exc)) from exc
 
     def _verify_dir(self, dir_path: Path, *, create: bool = False) -> tuple[int, int]:
-        """Verify bound identity of *self.root* and *dir_path* (rejecting post-init replacement)."""
+        """Verify a directory for this operation without a process-lifetime identity pin."""
         try:
-            root_bound = self._dir_identities.get(self.root)
-            ensure_safe_directory(self.root, root=self.root, expected_identity=root_bound, create=False)
-            if dir_path == self.root:
-                return root_bound or ensure_safe_directory(self.root, root=self.root, create=False)
-            for top_dir in (
-                self.objects_dir,
-                self.pending_dir,
-                self.staging_dir,
-                self.quarantine_dir,
-                self.locks_dir,
-                self.trash_dir,
-            ):
-                if dir_path == top_dir:
-                    return ensure_safe_directory(
-                        top_dir,
-                        root=self.root,
-                        expected_identity=self._dir_identities.get(top_dir),
-                        create=False,
-                    )
-                if dir_path.is_relative_to(top_dir):
-                    ensure_safe_directory(
-                        top_dir,
-                        root=self.root,
-                        expected_identity=self._dir_identities.get(top_dir),
-                        create=False,
-                    )
-                    return ensure_safe_directory(dir_path, root=self.root, create=create)
             return ensure_safe_directory(dir_path, root=self.root, create=create)
         except (ValueError, FileNotFoundError) as exc:
             raise LibraryBoundaryError(str(exc)) from exc
@@ -1188,12 +1177,10 @@ class LibraryStore:
         allow_create: bool = False,
         read_only: bool = False,
     ) -> sqlite3.Connection:
-        root_bound = self._dir_identities.get(self.root)
         try:
             root_fd, _ = open_verified_dir_fd(
                 self.root,
                 root=self.root,
-                expected_identity=root_bound,
                 create=False,
             )
         except (ValueError, FileNotFoundError) as exc:
@@ -1874,9 +1861,7 @@ class LibraryStore:
         if (
             _stat_is_reparse_or_symlink(path_st)
             or not stat.S_ISREG(path_st.st_mode)
-            or (path_st.st_dev, path_st.st_ino) != (expected_st.st_dev, expected_st.st_ino)
-            or path_st.st_size != expected_st.st_size
-            or path_st.st_mtime_ns != expected_st.st_mtime_ns
+            or not _stat_matches_open_file(path_st, expected_st)
         ):
             raise LibraryObjectConflictError(
                 f"op_id {op_id} {context}: path identity changed or replaced"
@@ -1967,7 +1952,7 @@ class LibraryStore:
         raw_identity = self._capture_external_source_identity_fd(ext_fh.fileno(), ext_st)
         post_cap_st = os.fstat(ext_fh.fileno())
         if (
-            (post_cap_st.st_dev, post_cap_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
+            not _stat_matches_open_file(post_cap_st, ext_st)
             or post_cap_st.st_size != ext_st.st_size
             or post_cap_st.st_mtime_ns != ext_st.st_mtime_ns
         ):
@@ -2186,7 +2171,7 @@ class LibraryStore:
                 try:
                     if ext_st is not None:
                         if (
-                            (cur_st.st_dev, cur_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
+                            not _stat_matches_open_file(cur_st, ext_st)
                             or cur_st.st_size != ext_st.st_size
                             or cur_st.st_mtime_ns != ext_st.st_mtime_ns
                         ):
@@ -2196,7 +2181,7 @@ class LibraryStore:
                     disk_identity_raw = self._capture_external_source_identity_fd(cur_fd, cur_st)
                     post_cur_st = os.fstat(cur_fd)
                     if (
-                        (post_cur_st.st_dev, post_cur_st.st_ino) != (cur_st.st_dev, cur_st.st_ino)
+                        not _stat_matches_open_file(post_cur_st, cur_st)
                         or post_cur_st.st_size != cur_st.st_size
                         or post_cur_st.st_mtime_ns != cur_st.st_mtime_ns
                     ):
@@ -2254,7 +2239,7 @@ class LibraryStore:
                             )
                     cur_fd_st = os.fstat(ext_fh.fileno())
                     if (
-                        (cur_fd_st.st_dev, cur_fd_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
+                        not _stat_matches_open_file(cur_fd_st, ext_st)
                         or cur_fd_st.st_size != ext_st.st_size
                         or cur_fd_st.st_mtime_ns != ext_st.st_mtime_ns
                     ):
@@ -2271,7 +2256,7 @@ class LibraryStore:
                         )
                     post_ext_fd_st = os.fstat(ext_fh.fileno())
                     if (
-                        (post_ext_fd_st.st_dev, post_ext_fd_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
+                        not _stat_matches_open_file(post_ext_fd_st, ext_st)
                         or post_ext_fd_st.st_size != ext_st.st_size
                         or post_ext_fd_st.st_mtime_ns != ext_st.st_mtime_ns
                     ):
@@ -2307,7 +2292,7 @@ class LibraryStore:
                 try:
                     if ext_st is not None:
                         if (
-                            (cur_st.st_dev, cur_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
+                            not _stat_matches_open_file(cur_st, ext_st)
                             or cur_st.st_size != ext_st.st_size
                             or cur_st.st_mtime_ns != ext_st.st_mtime_ns
                         ):
@@ -2333,7 +2318,7 @@ class LibraryStore:
                             cur_sha is None
                             or cur_sha.lower() != existing.sha256.lower()
                             or cur_size != existing.bytes
-                            or (post_cur_st.st_dev, post_cur_st.st_ino) != (cur_st.st_dev, cur_st.st_ino)
+                            or not _stat_matches_open_file(post_cur_st, cur_st)
                             or post_cur_st.st_size != cur_st.st_size
                             or post_cur_st.st_mtime_ns != cur_st.st_mtime_ns
                         ):
@@ -2361,7 +2346,7 @@ class LibraryStore:
                                     )
                     post_verify_st = os.fstat(cur_fd)
                     if (
-                        (post_verify_st.st_dev, post_verify_st.st_ino) != (cur_st.st_dev, cur_st.st_ino)
+                        not _stat_matches_open_file(post_verify_st, cur_st)
                         or post_verify_st.st_size != cur_st.st_size
                         or post_verify_st.st_mtime_ns != cur_st.st_mtime_ns
                     ):
@@ -2925,7 +2910,7 @@ class LibraryStore:
                         )
                     post_src_st = os.fstat(src_fd)
                     if (
-                        (post_src_st.st_dev, post_src_st.st_ino) != (src_st.st_dev, src_st.st_ino)
+                        not _stat_matches_open_file(post_src_st, src_st)
                         or post_src_st.st_size != src_st.st_size
                         or post_src_st.st_mtime_ns != src_st.st_mtime_ns
                     ):
@@ -3211,7 +3196,7 @@ class LibraryStore:
                                         src_sha_race, _ = _hash_open_fd(src_fd)
                                         post_src_race_st = os.fstat(src_fd)
                                         if (
-                                            (post_src_race_st.st_dev, post_src_race_st.st_ino) != (src_st.st_dev, src_st.st_ino)
+                                            not _stat_matches_open_file(post_src_race_st, src_st)
                                             or post_src_race_st.st_size != src_st.st_size
                                             or post_src_race_st.st_mtime_ns != src_st.st_mtime_ns
                                         ):
@@ -3276,7 +3261,7 @@ class LibraryStore:
                             post_copy_st = os.fstat(src_fd)
                             if (
                                 sha256 != normalized_expected_source_sha256
-                                or (post_copy_st.st_dev, post_copy_st.st_ino) != (src_st.st_dev, src_st.st_ino)
+                                or not _stat_matches_open_file(post_copy_st, src_st)
                             ):
                                 if prior_pending_id is None and owned_pending_id is not None:
                                     try:
@@ -3750,34 +3735,20 @@ class LibraryStore:
         Metadata extraction and thumbnail decoding read strictly from this immutable snapshot,
         making A->B->A tampering impossible.
         """
-        os.lseek(src_fd, 0, os.SEEK_SET)
-        hasher = hashlib.sha256()
-        total = 0
         if src_st.st_size <= _EXTERNAL_IN_MEMORY_SNAPSHOT_BYTES:
             buf = bytearray()
-            while True:
-                chunk = os.read(src_fd, _COPY_CHUNK_BYTES)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if max_bytes is not None and total > max_bytes:
-                    raise LibraryObjectConflictError(
-                        f"op_id {op_id} external file grew past snapshot limit during read"
-                    )
-                hasher.update(chunk)
-                buf.extend(chunk)
-            os.lseek(src_fd, 0, os.SEEK_SET)
+            result = _stream_fd_once(
+                src_fd,
+                max_bytes=max_bytes,
+                write_chunk=buf.extend,
+                overflow_message=f"op_id {op_id} external file grew past snapshot limit during read",
+            )
             after_st = os.fstat(src_fd)
-            if (
-                (after_st.st_dev, after_st.st_ino) != (src_st.st_dev, src_st.st_ino)
-                or after_st.st_size != src_st.st_size
-                or after_st.st_size != total
-                or after_st.st_mtime_ns != src_st.st_mtime_ns
-            ):
+            if not _stat_matches_open_file(after_st, src_st) or after_st.st_size != result[1]:
                 raise LibraryObjectConflictError(
                     f"op_id {op_id} external file changed on open handle during snapshot read"
                 )
-            return io.BytesIO(bytes(buf)), hasher.hexdigest(), total, None, None
+            return io.BytesIO(bytes(buf)), result[0], result[1], None, None
 
         staging_dir_id = self._verify_dir(self.staging_dir)
         snap_name = f".extsnap-{op_id}.{uuid.uuid4().hex}.tmp"
@@ -3793,31 +3764,20 @@ class LibraryStore:
         try:
             snap_fh = os.fdopen(snap_fd, "w+b", closefd=True)
             snap_fd = -1
-            while True:
-                chunk = os.read(src_fd, _COPY_CHUNK_BYTES)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if max_bytes is not None and total > max_bytes:
-                    raise LibraryObjectConflictError(
-                        f"op_id {op_id} external file grew past snapshot limit during read"
-                    )
-                hasher.update(chunk)
-                snap_fh.write(chunk)
+            result = _stream_fd_once(
+                src_fd,
+                max_bytes=max_bytes,
+                write_chunk=snap_fh.write,
+                overflow_message=f"op_id {op_id} external file grew past snapshot limit during read",
+            )
             snap_fh.flush()
             snap_fh.seek(0)
-            os.lseek(src_fd, 0, os.SEEK_SET)
             after_st = os.fstat(src_fd)
-            if (
-                (after_st.st_dev, after_st.st_ino) != (src_st.st_dev, src_st.st_ino)
-                or after_st.st_size != src_st.st_size
-                or after_st.st_size != total
-                or after_st.st_mtime_ns != src_st.st_mtime_ns
-            ):
+            if not _stat_matches_open_file(after_st, src_st) or after_st.st_size != result[1]:
                 raise LibraryObjectConflictError(
                     f"op_id {op_id} external file changed on open handle during snapshot read"
                 )
-            return snap_fh, hasher.hexdigest(), total, snap_name, staging_dir_id
+            return snap_fh, result[0], result[1], snap_name, staging_dir_id
         except Exception:
             if snap_fh is not None:
                 try:
@@ -3949,7 +3909,7 @@ class LibraryStore:
                 # R16 P1-1: Bind post-read fstat(ext_fh) to post-read lstat(resolved) on every retry.
                 post_ext_st = os.fstat(ext_fh.fileno())
                 if (
-                    (post_ext_st.st_dev, post_ext_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
+                    not _stat_matches_open_file(post_ext_st, ext_st)
                     or post_ext_st.st_size != ext_st.st_size
                     or post_ext_st.st_mtime_ns != ext_st.st_mtime_ns
                 ):
@@ -3973,7 +3933,7 @@ class LibraryStore:
                     )
                     post_id_st = os.fstat(ext_fh.fileno())
                     if (
-                        (post_id_st.st_dev, post_id_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
+                        not _stat_matches_open_file(post_id_st, ext_st)
                         or post_id_st.st_size != ext_st.st_size
                         or post_id_st.st_mtime_ns != ext_st.st_mtime_ns
                     ):
@@ -4181,7 +4141,7 @@ class LibraryStore:
                             )
                         post_prior_st = os.fstat(ext_fh.fileno())
                         if (
-                            (post_prior_st.st_dev, post_prior_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
+                            not _stat_matches_open_file(post_prior_st, ext_st)
                             or post_prior_st.st_size != ext_st.st_size
                             or post_prior_st.st_mtime_ns != ext_st.st_mtime_ns
                         ):
@@ -4284,7 +4244,7 @@ class LibraryStore:
                     def _assert_fd_and_path_bound(stage: str) -> os.stat_result:
                         post_fd_st = os.fstat(ext_fh.fileno())
                         if (
-                            (post_fd_st.st_dev, post_fd_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
+                            not _stat_matches_open_file(post_fd_st, ext_st)
                             or post_fd_st.st_size != ext_st.st_size
                             or post_fd_st.st_mtime_ns != ext_st.st_mtime_ns
                         ):
@@ -4300,7 +4260,7 @@ class LibraryStore:
                         if (
                             _stat_is_reparse_or_symlink(post_path_st)
                             or not stat.S_ISREG(post_path_st.st_mode)
-                            or (post_path_st.st_dev, post_path_st.st_ino) != (ext_st.st_dev, ext_st.st_ino)
+                            or not _stat_matches_open_file(post_path_st, ext_st)
                             or post_path_st.st_size != ext_st.st_size
                             or post_path_st.st_mtime_ns != ext_st.st_mtime_ns
                         ):
@@ -5564,7 +5524,7 @@ class LibraryStore:
                 return False
             post_st = os.fstat(fd)
             if (
-                (post_st.st_dev, post_st.st_ino) != (st.st_dev, st.st_ino)
+                not _stat_matches_open_file(post_st, st)
                 or post_st.st_size != st.st_size
                 or post_st.st_mtime_ns != st.st_mtime_ns
             ):
@@ -5573,7 +5533,7 @@ class LibraryStore:
             if (
                 _stat_is_reparse_or_symlink(path_st)
                 or not stat.S_ISREG(path_st.st_mode)
-                or (path_st.st_dev, path_st.st_ino) != (post_st.st_dev, post_st.st_ino)
+                or not _stat_matches_open_file(path_st, post_st)
                 or path_st.st_size != post_st.st_size
                 or path_st.st_mtime_ns != post_st.st_mtime_ns
             ):

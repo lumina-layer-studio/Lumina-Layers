@@ -586,6 +586,7 @@ describe("Workshop v3 R5 Regressions (P0-02 / P1-04 / P1-05 / P1-11)", () => {
     );
 
     render(<WorkshopPanel api={mockApi as never} runtimeMode="desktop-secure" />);
+    fireEvent.click(screen.getByRole("button", { name: /连接测色硬件|Connect Colorimeter/i }));
 
     const identifyBtn = await screen.findByRole("button", { name: /连接 \/ 识别测色硬件/ });
     await waitFor(() => expect(identifyBtn).not.toBeDisabled());

@@ -134,8 +134,8 @@ export const workshopTranslations: Record<string, TranslationEntry> = {
     en: "Lumina Studio",
   },
   "workshop.manager.description": {
-    zh: "安装、管理并在隔离环境中运行图像创作模块。",
-    en: "Install, manage, and run image-creation modules in an isolated environment.",
+    zh: "安装、管理并运行创意工坊扩展模块。",
+    en: "Install, manage, and run Creative Workshop modules.",
   },
   "workshop.manager.navigation": {
     zh: "创意工坊页面",
@@ -262,8 +262,8 @@ export const workshopTranslations: Record<string, TranslationEntry> = {
     en: "Verifying the Workshop catalog…",
   },
   "workshop.manager.catalogInvalid": {
-    zh: "目录签名验证失败，未显示任何模块。",
-    en: "Catalog signature verification failed. No modules are shown.",
+    zh: "暂时无法验证创意工坊目录，未显示任何模块。",
+    en: "Unable to verify the Workshop catalog. No modules are shown.",
   },
   "workshop.manager.catalogUnavailable": {
     zh: "暂时无法加载创意工坊目录，请检查网络后重试。",
@@ -273,17 +273,13 @@ export const workshopTranslations: Record<string, TranslationEntry> = {
     zh: "重试",
     en: "Retry",
   },
-  "workshop.manager.runtime.desktop-secure": {
-    zh: "桌面安全模式：社区模块在独立沙箱中运行，无法访问网络或本机文件路径。",
-    en: "Desktop secure mode: community modules run in an isolated sandbox without network or filesystem-path access.",
+  "workshop.manager.hardwareConnect": {
+    zh: "连接测色硬件",
+    en: "Connect Colorimeter",
   },
-  "workshop.manager.runtime.browser-restricted": {
-    zh: "浏览器限制模式：预装官方模块和签名 Registry 中的官方模块可在受限沙箱运行；社区与未审核模块需要桌面版。",
-    en: "Browser restricted mode: bundled official modules and official modules from the signed Registry can run in the restricted sandbox; community and unreviewed modules require the desktop app.",
-  },
-  "workshop.manager.runtime.unsafe-development": {
-    zh: "不安全开发模式：仅本地模块可用合成数据调试，不会获得真实图片、工程或色库。",
-    en: "Unsafe development mode: local modules receive synthetic debug data instead of real images, projects, or color libraries.",
+  "workshop.manager.hardwareHide": {
+    zh: "收起测色硬件",
+    en: "Hide Colorimeter",
   },
   "workshop.manager.operationError": {
     zh: "模块操作失败，现有安装和工程数据未被替换。",
@@ -314,8 +310,8 @@ export const workshopTranslations: Record<string, TranslationEntry> = {
     en: "Install a local module package",
   },
   "workshop.manager.localDescription": {
-    zh: "选择经过验证的 .lumina-workshop 单文件安装包。浏览器中不会向它提供真实数据。",
-    en: "Choose a validated single-file .lumina-workshop package. Browser mode does not provide it with real data.",
+    zh: "选择 .lumina-workshop 本地安装包进行安装。",
+    en: "Choose a local .lumina-workshop package to install.",
   },
   "workshop.manager.localPackage": {
     zh: "本地模块包",
@@ -362,8 +358,8 @@ export const workshopTranslations: Record<string, TranslationEntry> = {
     en: "This update requests permissions not used by the current version. The candidate will not be installed or activated before confirmation.",
   },
   "workshop.manager.permissionInstallDescription": {
-    zh: "安装包已通过校验并暂存。确认后才会在隔离环境中启动，并在成功就绪后激活。",
-    en: "The package has been validated and staged. It runs only after confirmation and activates only after becoming ready in the sandbox.",
+    zh: "安装包已就绪，确认权限后即可启动并激活。",
+    en: "The package is ready. Confirm permissions to launch and activate it.",
   },
   "workshop.manager.newPermissions": {
     zh: "新增权限",

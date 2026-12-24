@@ -592,8 +592,9 @@ class _RegistryModel(BaseModel):
 
 class RegistryVersion(_RegistryModel):
     version: str
-    release_tag: str = Field(alias="releaseTag", min_length=2, max_length=160)
-    asset_name: str = Field(alias="assetName", min_length=1, max_length=240)
+    manifest_version: int = Field(default=1, alias="manifestVersion")
+    release_tag: str = Field(default="", alias="releaseTag", max_length=160)
+    asset_name: str = Field(default="", alias="assetName", max_length=240)
     download_url: str = Field(alias="downloadUrl", min_length=1, max_length=2048)
     asset_bytes: int = Field(
         alias="assetBytes",
@@ -601,14 +602,41 @@ class RegistryVersion(_RegistryModel):
         le=100 * 1024 * 1024,
     )
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    manifest_sha256: str = Field(
+    manifest_sha256: str | None = Field(
+        default=None,
         alias="manifestSha256",
         pattern=r"^[0-9a-f]{64}$",
     )
-    workshop_api: WorkshopApiRange = Field(alias="workshopApi")
-    lumina_version: LuminaVersionRange = Field(alias="luminaVersion")
-    permissions: tuple[WorkshopPermission, ...] = Field(max_length=32)
+    workshop_api: WorkshopApiRange | None = Field(default=None, alias="workshopApi")
+    native_api: WorkshopApiRange | None = Field(default=None, alias="nativeApi")
+    lumina_version: LuminaVersionRange | None = Field(default=None, alias="luminaVersion")
+    permissions: tuple[WorkshopPermission, ...] = Field(default=(), max_length=32)
+    backend_capabilities: tuple[BackendCapability, ...] = Field(
+        default=(),
+        alias="backendCapabilities",
+        max_length=32,
+    )
+    required_capabilities: tuple[str, ...] = Field(
+        default=(),
+        alias="requiredCapabilities",
+        max_length=16,
+    )
+    platforms: tuple[str, ...] = Field(
+        default=("darwin", "win32", "linux", "web"),
+        max_length=8,
+    )
+    hardware_match: dict[str, tuple[str, ...]] | None = Field(
+        default=None,
+        alias="hardwareMatch",
+    )
     state: str = "active"
+
+    @field_validator("manifest_version")
+    @classmethod
+    def registry_manifest_version_is_supported(cls, value: int) -> int:
+        if value not in {1, 2, 3}:
+            raise ValueError("manifestVersion must be 1, 2, or 3")
+        return value
 
     @field_validator("version")
     @classmethod
@@ -632,8 +660,20 @@ class RegistryVersion(_RegistryModel):
 
     @model_validator(mode="after")
     def identity_is_consistent(self) -> "RegistryVersion":
-        if self.release_tag != f"v{self.version}":
+        expected_tag = f"v{self.version}"
+        if not self.release_tag:
+            object.__setattr__(self, "release_tag", expected_tag)
+        elif self.release_tag != expected_tag:
             raise ValueError("releaseTag must equal v<version>")
+        if not self.asset_name:
+            derived = urlsplit(self.download_url).path.rsplit("/", 1)[-1]
+            if not derived:
+                raise ValueError("assetName could not be derived from downloadUrl")
+            object.__setattr__(self, "asset_name", derived)
+        if self.manifest_version in {1, 2} and self.workshop_api is None:
+            raise ValueError("workshopApi is required for manifestVersion 1/2")
+        if self.manifest_version == 3 and self.native_api is None:
+            raise ValueError("nativeApi is required for manifestVersion 3")
         permission_names = [
             permission.name for permission in self.permissions
         ]
@@ -649,10 +689,28 @@ class RegistryModule(_RegistryModel):
     publisher: str = Field(min_length=1, max_length=200)
     name: LocalizedText
     description: LocalizedText
+    icon_url: str | None = Field(default=None, alias="iconUrl", max_length=2048)
     versions: tuple[RegistryVersion, ...] = Field(
-        min_length=1,
-        max_length=100,
+        default=(),
+        max_length=200,
     )
+
+    @field_validator("icon_url")
+    @classmethod
+    def icon_url_is_safe(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        parsed = urlsplit(value)
+        is_loopback = parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost"}
+        if (
+            (parsed.scheme != "https" and not is_loopback)
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.fragment
+        ):
+            raise ValueError("iconUrl must be a clean HTTPS URL")
+        return value
 
     @field_validator("module_id")
     @classmethod
@@ -709,11 +767,10 @@ class RegistryModule(_RegistryModel):
                 raise ValueError(
                     "assetName must match moduleId and version"
                 )
-            expected_download = (
-                f"{self.repository}/releases/download/"
-                f"{version.release_tag}/{version.asset_name}"
+            expected_suffix = (
+                f"/releases/download/{version.release_tag}/{version.asset_name}"
             )
-            if version.download_url != expected_download:
+            if not version.download_url.endswith(expected_suffix):
                 raise ValueError(
                     "downloadUrl must match repository release identity"
                 )
@@ -721,14 +778,14 @@ class RegistryModule(_RegistryModel):
 
 
 class RegistryIndex(_RegistryModel):
-    schema_version: int = Field(alias="schemaVersion")
+    schema_version: int = Field(default=1, alias="schemaVersion")
     generated_at: datetime = Field(alias="generatedAt")
     modules: tuple[RegistryModule, ...] = Field(max_length=5_000)
 
     @field_validator("schema_version")
     @classmethod
     def registry_schema_is_supported(cls, value: int) -> int:
-        if value != 1:
+        if value not in {1, 3}:
             raise ValueError("unsupported Registry schema version")
         return value
 

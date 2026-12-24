@@ -975,8 +975,9 @@ def test_github_install_rejects_encoded_repository_segments(
     assert response.status_code == 422
 
 
-def test_community_runtime_requires_desktop_token(
+def test_community_runtime_runs_in_browser_and_desktop(
     api_bundle,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client, installer, archive, registry = api_bundle
     install_direct(installer, archive)
@@ -985,50 +986,21 @@ def test_community_runtime_requires_desktop_token(
         "fixture.hello/1.0.0/runtime"
     )
 
-    missing = client.get(url)
-    wrong = client.get(
-        url,
-        headers={
-            "X-Lumina-Workshop-Desktop-Token": "wrong",
-        },
+    monkeypatch.delenv(
+        "LUMINA_WORKSHOP_DESKTOP_TOKEN",
+        raising=False,
     )
-    assert registry.refresh_calls == 0
-    allowed = client.get(
+    browser_response = client.get(url)
+    desktop_response = client.get(
         url,
         headers={
             "X-Lumina-Workshop-Desktop-Token": "desktop-token",
         },
     )
 
-    assert missing.status_code == 403
-    assert wrong.status_code == 403
-    assert allowed.status_code == 200
+    assert browser_response.status_code == 200
+    assert desktop_response.status_code == 200
     assert registry.refresh_calls == 0
-
-
-def test_community_runtime_without_desktop_host_is_deterministic(
-    api_bundle,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    client, installer, archive, _registry = api_bundle
-    install_direct(installer, archive)
-    monkeypatch.delenv(
-        "LUMINA_WORKSHOP_DESKTOP_TOKEN",
-        raising=False,
-    )
-
-    response = client.get(
-        "/api/workshop/v1/modules/"
-        "fixture.hello/1.0.0/runtime"
-    )
-
-    assert response.status_code == 503
-    assert response.json() == {
-        "detail": (
-            "Community Workshop modules require the Lumina desktop "
-            "sandbox."
-        )
-    }
 
 
 def test_official_registry_runtime_runs_without_desktop_token(
@@ -1081,33 +1053,24 @@ def test_official_registry_runtime_runs_without_desktop_token(
 
 
 @pytest.mark.parametrize("source", ["github", "local"])
-def test_untrusted_source_cannot_bypass_token_with_official_flag(
+def test_github_and_local_runtime_run_without_desktop_token(
     api_bundle,
+    monkeypatch: pytest.MonkeyPatch,
     source: str,
 ) -> None:
     client, installer, archive, _registry = api_bundle
     install_direct(installer, archive, source=source)
-    rewrite_persisted_official_flag(installer, "fixture.hello")
+    monkeypatch.delenv(
+        "LUMINA_WORKSHOP_DESKTOP_TOKEN",
+        raising=False,
+    )
     url = (
         "/api/workshop/v1/modules/"
         "fixture.hello/1.0.0/runtime"
     )
 
-    missing = client.get(url)
-    wrong = client.get(
-        url,
-        headers={"X-Lumina-Workshop-Desktop-Token": "wrong"},
-    )
-    allowed = client.get(
-        url,
-        headers={
-            "X-Lumina-Workshop-Desktop-Token": "desktop-token",
-        },
-    )
-
-    assert missing.status_code == 403
-    assert wrong.status_code == 403
-    assert allowed.status_code == 200
+    response = client.get(url)
+    assert response.status_code == 200
 
 
 def test_disabled_module_runtime_cannot_be_loaded(api_bundle) -> None:

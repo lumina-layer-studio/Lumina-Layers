@@ -153,6 +153,7 @@ it("selects an installed serial plugin without hardwareMatch, then requests the 
     getCatalog: async () => ({ source: "cache", modules: [] }),
   };
   render(<WorkshopPanel api={api as never} runtimeMode="browser-restricted" />);
+  fireEvent.click(screen.getByRole("button", { name: /连接测色硬件|Connect Colorimeter/i }));
   const choose = await screen.findByRole("button", { name: "选择已装串口插件" });
   await waitFor(() => expect(choose).toBeEnabled());
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -210,6 +211,7 @@ it("blocks Web direct connect and closes port if plugin is disabled after select
   );
   const api = { listModules: async () => ({ modules: [] }), getCatalog: async () => ({ source: "cache", modules: [] }) };
   render(<WorkshopPanel api={api as never} runtimeMode="browser-restricted" />);
+  fireEvent.click(screen.getByRole("button", { name: /连接测色硬件|Connect Colorimeter/i }));
   const choose = await screen.findByRole("button", { name: "选择已装串口插件" });
   await waitFor(() => expect(choose).toBeEnabled());
   fireEvent.click(choose);
@@ -260,6 +262,7 @@ it("closes stale direct-connect port if panel unmounts while open is pending (P1
   );
   const api = { listModules: async () => ({ modules: [] }), getCatalog: async () => ({ source: "cache", modules: [] }) };
   const view = render(<WorkshopPanel api={api as never} runtimeMode="browser-restricted" />);
+  fireEvent.click(screen.getByRole("button", { name: /连接测色硬件|Connect Colorimeter/i }));
   const choose = await screen.findByRole("button", { name: "选择已装串口插件" });
   await waitFor(() => expect(choose).toBeEnabled());
   fireEvent.click(choose);
@@ -489,6 +492,7 @@ it("blocks direct connect when serial capability is dropped (R2 P0)", async () =
   );
   const api = { listModules: async () => ({ modules: [] }), getCatalog: async () => ({ source: "cache", modules: [] }) };
   render(<WorkshopPanel api={api as never} runtimeMode="browser-restricted" />);
+  fireEvent.click(screen.getByRole("button", { name: /连接测色硬件|Connect Colorimeter/i }));
   const choose = await screen.findByRole("button", { name: "选择已装串口插件" });
   await waitFor(() => expect(choose).toBeEnabled());
   fireEvent.click(choose);
@@ -547,6 +551,7 @@ it("closes direct-connect port on verification fetch error, unmount, or port dis
   );
   const api = { listModules: async () => ({ modules: [] }), getCatalog: async () => ({ source: "cache", modules: [] }) };
   const view = render(<WorkshopPanel api={api as never} runtimeMode="browser-restricted" />);
+  fireEvent.click(screen.getByRole("button", { name: /连接测色硬件|Connect Colorimeter/i }));
   const choose = await screen.findByRole("button", { name: "选择已装串口插件" });
   await waitFor(() => expect(choose).toBeEnabled());
   fireEvent.click(choose);

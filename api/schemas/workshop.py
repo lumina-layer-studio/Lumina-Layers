@@ -23,6 +23,7 @@ class WorkshopHttpModel(BaseModel):
 class RegistryInstallRequest(WorkshopHttpModel):
     module_id: str = Field(min_length=3, max_length=128)
     version: str | None = None
+    platform: Literal["darwin", "win32", "linux", "web"] | None = None
 
     @field_validator("module_id")
     @classmethod
@@ -115,9 +116,14 @@ class WorkshopPermissionResponse(WorkshopHttpModel):
 
 class WorkshopCatalogVersionResponse(WorkshopHttpModel):
     version: str
-    workshop_api_min: str
+    manifest_version: int = 1
+    workshop_api_min: str | None = None
+    native_api_min: str | None = None
     state: str
-    permissions: tuple[WorkshopPermissionResponse, ...]
+    permissions: tuple[WorkshopPermissionResponse, ...] = ()
+    required_capabilities: tuple[str, ...] = ()
+    platforms: tuple[str, ...] = ("darwin", "win32", "linux", "web")
+    hardware_match: dict[str, tuple[str, ...]] | None = None
 
 
 class WorkshopCatalogModuleResponse(WorkshopHttpModel):
@@ -127,6 +133,7 @@ class WorkshopCatalogModuleResponse(WorkshopHttpModel):
     publisher: str
     name: LocalizedTextResponse
     description: LocalizedTextResponse
+    icon_url: str | None = None
     versions: tuple[WorkshopCatalogVersionResponse, ...]
 
 

@@ -1,8 +1,7 @@
-"""Independent Workshop v3 manifest and signed v3 registry index models.
+"""Independent Workshop v3 manifest and Registry index models.
 
-Kept strictly separate from ``core/workshop/models.py`` (v1/v2 ``registry-v1``)
-so existing v1/v2 hosts, packages (e.g. ``kolvum.probe 1.0.1`` and
-``community.lumina-imtvec 3.0.2``), and indexes remain 100% compatible.
+Kept compatible with ``core/workshop/models.py`` while supporting native v3
+manifests and unified ``registry.json`` entries.
 """
 
 from __future__ import annotations
@@ -124,7 +123,15 @@ class WorkshopManifestV3(ExtensibleV3Model):
     version: str
     name: LocalizedText | str
     entry: str = Field(default="index.js")
+    publisher: str | None = Field(default=None, min_length=1, max_length=200)
+    summary: LocalizedText | str | None = None
+    description: LocalizedText | str | None = None
     native_api: NativeApiRange = Field(alias="nativeApi")
+    lumina_version: LuminaVersionRange | None = Field(default=None, alias="luminaVersion")
+    platforms: tuple[Literal["darwin", "win32", "linux", "web"], ...] | None = Field(
+        default=None,
+        max_length=8,
+    )
     required_capabilities: tuple[str, ...] = Field(
         default=(),
         alias="requiredCapabilities",
@@ -168,14 +175,15 @@ class WorkshopManifestV3(ExtensibleV3Model):
 
 class RegistryV3Version(ExtensibleV3Model):
     version: str
-    release_tag: str = Field(alias="releaseTag", min_length=2, max_length=160)
-    asset_name: str = Field(alias="assetName", min_length=1, max_length=240)
+    manifest_version: Literal[3] = Field(default=3, alias="manifestVersion")
+    release_tag: str = Field(default="", alias="releaseTag", max_length=160)
+    asset_name: str = Field(default="", alias="assetName", max_length=240)
     download_url: str = Field(alias="downloadUrl", min_length=1, max_length=2048)
     asset_bytes: int = Field(alias="assetBytes", gt=0, le=100 * 1024 * 1024)
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    manifest_sha256: str = Field(alias="manifestSha256", pattern=r"^[0-9a-f]{64}$")
+    manifest_sha256: str | None = Field(default=None, alias="manifestSha256", pattern=r"^[0-9a-f]{64}$")
     native_api: NativeApiRange = Field(alias="nativeApi")
-    lumina_version: LuminaVersionRange = Field(alias="luminaVersion")
+    lumina_version: LuminaVersionRange | None = Field(default=None, alias="luminaVersion")
     required_capabilities: tuple[str, ...] = Field(
         default=(),
         alias="requiredCapabilities",
@@ -207,8 +215,16 @@ class RegistryV3Version(ExtensibleV3Model):
 
     @model_validator(mode="after")
     def consistent_state(self) -> "RegistryV3Version":
-        if self.release_tag != f"v{self.version}":
+        expected_tag = f"v{self.version}"
+        if not self.release_tag:
+            object.__setattr__(self, "release_tag", expected_tag)
+        elif self.release_tag != expected_tag:
             raise ValueError("releaseTag must equal v<version>")
+        if not self.asset_name:
+            derived_name = urlsplit(self.download_url).path.rsplit("/", 1)[-1]
+            if not derived_name:
+                raise ValueError("assetName could not be derived from downloadUrl")
+            object.__setattr__(self, "asset_name", derived_name)
         return self
 
 
@@ -219,7 +235,15 @@ class RegistryV3Module(ExtensibleV3Model):
     publisher: str = Field(min_length=1, max_length=200)
     name: LocalizedText
     summary: LocalizedText
+    icon_url: str | None = Field(default=None, alias="iconUrl")
     versions: tuple[RegistryV3Version, ...] = Field(min_length=1, max_length=200)
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_summary_from_description(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "summary" not in data and "description" in data:
+            return {**data, "summary": data["description"]}
+        return data
 
     @field_validator("module_id")
     @classmethod
@@ -230,8 +254,7 @@ class RegistryV3Module(ExtensibleV3Model):
 
 
 class RegistryV3Index(ExtensibleV3Model):
-    schema_version: Literal[3] = Field(alias="schemaVersion")
-    sequence: int = Field(default=1, ge=1)
+    schema_version: int = Field(default=3, alias="schemaVersion")
     generated_at: datetime = Field(alias="generatedAt")
     modules: tuple[RegistryV3Module, ...] = Field(default=(), max_length=5000)
 

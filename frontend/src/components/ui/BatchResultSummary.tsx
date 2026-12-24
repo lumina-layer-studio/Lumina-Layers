@@ -2,7 +2,6 @@ import type { BatchResponse } from "../../api/types";
 import { useI18n } from "../../i18n/context";
 import { cx, StatusBanner, wellPadClass } from "./panelPrimitives";
 import { normalizeResourceUrl } from "../../utils/resourceUrl";
-import { isUnsafeVisibleErrorText } from "../../utils/visibleErrorText";
 import { formatCoatingAlignmentWarning } from "../../constants/coating";
 
 interface BatchResultSummaryProps {
@@ -12,14 +11,6 @@ interface BatchResultSummaryProps {
 const API_BATCH_ITEM_FAILED_DETAIL =
   "This file could not be converted. Re-upload it or check the server log for details.";
 
-function shouldHideRawBatchItemError(error: string): boolean {
-  const trimmed = error.trim();
-  return (
-    trimmed === API_BATCH_ITEM_FAILED_DETAIL ||
-    isUnsafeVisibleErrorText(trimmed)
-  );
-}
-
 function visibleBatchItemError(
   error: string | undefined,
   fallback: string,
@@ -28,7 +19,7 @@ function visibleBatchItemError(
     return null;
   }
   const trimmed = error.trim();
-  return shouldHideRawBatchItemError(trimmed) ? fallback : trimmed;
+  return trimmed === API_BATCH_ITEM_FAILED_DETAIL ? fallback : trimmed;
 }
 
 export default function BatchResultSummary({ result }: BatchResultSummaryProps) {

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import Any
 
 import cv2
@@ -92,7 +92,7 @@ class LutParser:
         if rgb.shape[0] == 0 and lab.shape[0] > 0:
             rgb = standard_lab_to_rgb_uint8(lab.astype(np.float32))
         color_count = int(detected_count or rgb.shape[0] or lab.shape[0])
-        raw_metadata = self._sanitize_raw_metadata(raw_payload, metadata)
+        raw_metadata = self._json_safe_metadata(raw_payload, metadata)
         return ParsedLut(
             name=name,
             path=resolved_path,
@@ -223,7 +223,7 @@ class LutParser:
                 return False
         return True
 
-    def _sanitize_raw_metadata(self, raw_payload: Any, metadata: LUTMetadata) -> dict[str, Any]:
+    def _json_safe_metadata(self, raw_payload: Any, metadata: LUTMetadata) -> dict[str, Any]:
         if isinstance(raw_payload, dict):
             sanitized: dict[str, Any] = {}
             for key, value in raw_payload.items():
@@ -252,37 +252,4 @@ class LutParser:
             return [self._json_safe_value(item, key=key) for item in value]
         if isinstance(value, tuple):
             return [self._json_safe_value(item, key=key) for item in value]
-        if isinstance(value, str) and self._is_sensitive_local_path(value, key=key):
-            return "<local path>"
         return value
-
-    def _is_sensitive_local_path(self, value: str, *, key: str | None = None) -> bool:
-        text = value.strip()
-        if not text:
-            return False
-        if self._looks_like_local_path(text):
-            return True
-        return self._is_path_like_metadata_key(key) and text.lower().startswith("file:")
-
-    def _is_path_like_metadata_key(self, key: str | None) -> bool:
-        if not key:
-            return False
-        normalized = key.replace("-", "_").lower()
-        return any(
-            token in normalized
-            for token in ("path", "file", "dir", "folder", "url", "uri")
-        )
-
-    def _looks_like_local_path(self, value: str) -> bool:
-        normalized = value.replace("\\", "/")
-        lower = normalized.lower()
-        if lower.startswith("file://"):
-            return True
-        if normalized.startswith("~/") or normalized == "~":
-            return True
-        if value.startswith("\\\\") or value.startswith("//"):
-            return True
-        windows_path = PureWindowsPath(value)
-        if windows_path.drive:
-            return True
-        return normalized.startswith("/")

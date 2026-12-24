@@ -202,7 +202,7 @@ function resolveRecipeImportError(
   if (message === RECIPE_IMPORT_PREDICTIVE_LUT_UNAVAILABLE_ERROR) {
     return t("recipe_import_predictive_lut_unavailable");
   }
-  return t("recipe_import_error_unreadable");
+  return message || t("recipe_import_error_unreadable");
 }
 const LEGACY_BUCKET_I18N_KEY: Partial<Record<ColorModeBucket, string>> = {
   [ColorMode.BW]: "basic_lut_color_mode_bw",

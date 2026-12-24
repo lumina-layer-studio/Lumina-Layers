@@ -1606,7 +1606,7 @@ async def _generate_puzzle_in_workspace(
                 "error_message": "; ".join(errors[:5]),
             },
         )
-        raise internal_processing_error("puzzle")
+        raise internal_processing_error("puzzle", "; ".join(errors[:5]))
 
     if not successful_entries:
         raise HTTPException(
@@ -1731,7 +1731,7 @@ async def _generate_puzzle_in_workspace(
                 "error_message": _PUZZLE_ASSEMBLY_FAILED_DETAIL,
             },
         )
-        raise internal_processing_error("puzzle")
+        raise internal_processing_error("puzzle", str(exc).strip() or None) from exc
     finally:
         if not combined_registered:
             _remove_temp_path(download_path)
@@ -1753,7 +1753,7 @@ async def _generate_puzzle_in_workspace(
         status="ok",
         message=f"Generated {len(successful_entries)} puzzle pieces into a single 3MF",
         download_url=f"/api/files/{download_id}",
-        threemf_disk_path=None,
+        threemf_disk_path=download_path,
         piece_count=len(successful_entries),
         grid_cols=layout.cols,
         grid_rows=layout.rows,

@@ -36,18 +36,7 @@ def public_material_response_item(item: dict[str, object]) -> dict[str, object]:
     }
 
 
-class _NoPublic3mfDiskPathMixin(BaseModel):
-    """Redact server-local generated 3MF paths from public responses.
-    从公开响应中移除服务器本地生成 3MF 路径。
-    """
-
-    @field_validator("threemf_disk_path", mode="before", check_fields=False)
-    @classmethod
-    def _redact_threemf_disk_path(cls, _value: object) -> None:
-        return None
-
-
-class CalibrationResponse(_NoPublic3mfDiskPathMixin):
+class CalibrationResponse(BaseModel):
     """校准板生成响应。"""
 
     status: str
@@ -1162,7 +1151,7 @@ class MergePreviewResponse(BaseModel):
     colors_after: int
 
 
-class GenerateResponse(_NoPublic3mfDiskPathMixin):
+class GenerateResponse(BaseModel):
     """3MF 生成响应。"""
 
     status: str
@@ -1203,7 +1192,7 @@ class PuzzleLayoutPreviewResponse(BaseModel):
     piece_areas_mm2: list[float] = Field(default_factory=list)
 
 
-class PuzzleGenerateResponse(_NoPublic3mfDiskPathMixin):
+class PuzzleGenerateResponse(BaseModel):
     """拼图生成响应。"""
 
     status: str
@@ -1279,7 +1268,7 @@ class BatchPreviewItem(BaseModel):
     depth_mm: float
 
 
-class BatchResponse(_NoPublic3mfDiskPathMixin):
+class BatchResponse(BaseModel):
     """批量转换响应。"""
 
     status: str

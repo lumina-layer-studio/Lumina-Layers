@@ -447,8 +447,8 @@ class TestParameterMapping:
             )
 
         assert response.status_code == 200
-        assert response.json()["threemf_disk_path"] is None
-        assert calibration_artifacts["3mf"] not in response.text
+        assert response.json()["threemf_disk_path"] == calibration_artifacts["3mf"]
+        assert calibration_artifacts["3mf"] in response.text
         mock_fn.assert_called_once()
         kwargs = mock_fn.call_args.kwargs
         assert kwargs["printer_id"] == "bambu-p1s"
@@ -573,7 +573,9 @@ class TestErrorHandling:
             target_logger.removeHandler(caplog.handler)
 
         assert response.status_code == 500
-        assert_internal_error(response.json()["detail"], "calibration")
+        detail = response.json()["detail"]
+        assert detail["code"] == "calibration_output_preparation_failed"
+        assert "expected str, bytes or os.PathLike object" in detail["message"]
         events = {getattr(record, "event", None) for record in caplog.records}
         assert "calibration_output_preparation_failed" in events
         assert "api_unhandled_exception" not in events
@@ -595,9 +597,10 @@ class TestErrorHandling:
                 },
             )
             assert response.status_code == 500
-            assert_internal_error(response.json()["detail"], "calibration")
-            assert "disk full" not in response.text
-            assert private_path not in response.text
+            detail = response.json()["detail"]
+            assert detail["code"] == "calibration_core_operation_failed"
+            assert "disk full" in detail["message"]
+            assert private_path in detail["message"]
 
     def test_single_stage_kit_preserves_downloads_when_preview_registration_fails(
         self,
@@ -761,7 +764,7 @@ class TestErrorHandling:
         events = {getattr(record, "event", None) for record in caplog.records}
         assert "api_unhandled_exception" not in events
 
-    def test_calibration_core_processing_error_returns_sanitized_500(self) -> None:
+    def test_calibration_core_processing_error_returns_original_500(self) -> None:
         from core.errors import CoreProcessingError
 
         private_path = "/Users/min/private/single_stage.3mf"
@@ -788,4 +791,4 @@ class TestErrorHandling:
             )
 
         assert response.status_code == 500
-        assert private_path not in response.text
+        assert private_path in response.text

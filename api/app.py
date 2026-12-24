@@ -13,7 +13,6 @@ background tasks lifecycle.
 import asyncio
 import json
 import os
-import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Sequence
@@ -124,16 +123,6 @@ _CLIENT_LOG_FIELD_LIMIT = 256
 _CLIENT_LOG_DETAILS_DEPTH = 4
 _CLIENT_LOG_DETAILS_ITEMS = 24
 _CLIENT_LOG_DETAILS_STRING_LIMIT = 1200
-_CLIENT_LOG_REDACTED_LOCAL_PATH = "<redacted:local-path>"
-_CLIENT_LOG_WINDOWS_LOCAL_PATH_RE = re.compile(r"\b[A-Za-z]:[\\/][^\s\"'<>),:;]*")
-_CLIENT_LOG_POSIX_LOCAL_PATH_RE = re.compile(
-    r"(^|[^A-Za-z0-9._~%-])"
-    r"(/(?:Users|private|tmp|var|Volumes|home|opt|mnt|workspace|workspaces|app|data|output)"
-    r"(?:/[^\s\"'<>),:;]*)?)"
-    r"(?=$|[\s\"'<>),:;])"
-)
-
-
 def _compact_log_extra(extra: dict) -> dict:
     """Drop null structured-log fields while preserving explicit false/zero values.
     删除结构化日志中的空字段，同时保留 false / 0 等有效值。
@@ -148,20 +137,6 @@ def _truncate_log_message(message: str, limit: int) -> str:
     if len(message) <= limit:
         return message
     return f"{message[:limit]}...<truncated>"
-
-
-def _redact_client_log_local_paths(value: str) -> str:
-    """Redact local filesystem fragments in frontend diagnostic payloads.
-    脱敏前端诊断 payload 中的本地文件系统片段。
-    """
-    redacted = _CLIENT_LOG_WINDOWS_LOCAL_PATH_RE.sub(
-        _CLIENT_LOG_REDACTED_LOCAL_PATH,
-        value,
-    )
-    return _CLIENT_LOG_POSIX_LOCAL_PATH_RE.sub(
-        lambda match: f"{match.group(1)}{_CLIENT_LOG_REDACTED_LOCAL_PATH}",
-        redacted,
-    )
 
 
 def _format_error_detail(detail: Any) -> str:
@@ -225,14 +200,11 @@ def _sanitize_validation_errors(errors: Sequence[Any]) -> list[dict[str, Any]]:
     return sanitized
 
 
-def _sanitize_client_log_value(value: Any, *, depth: int = 0) -> Any:
+def _bound_client_log_value(value: Any, *, depth: int = 0) -> Any:
     if value is None or isinstance(value, bool):
         return value
     if isinstance(value, str):
-        return _truncate_log_message(
-            _redact_client_log_local_paths(value),
-            _CLIENT_LOG_DETAILS_STRING_LIMIT,
-        )
+        return _truncate_log_message(value, _CLIENT_LOG_DETAILS_STRING_LIMIT)
     if isinstance(value, int):
         return value
     if isinstance(value, float):
@@ -241,7 +213,7 @@ def _sanitize_client_log_value(value: Any, *, depth: int = 0) -> Any:
         return "<truncated:depth>"
     if isinstance(value, (list, tuple)):
         items = [
-            _sanitize_client_log_value(item, depth=depth + 1)
+            _bound_client_log_value(item, depth=depth + 1)
             for item in list(value)[:_CLIENT_LOG_DETAILS_ITEMS]
         ]
         remaining = len(value) - _CLIENT_LOG_DETAILS_ITEMS
@@ -252,11 +224,8 @@ def _sanitize_client_log_value(value: Any, *, depth: int = 0) -> Any:
         sanitized = {}
         items = list(value.items())
         for raw_key, raw_value in items[:_CLIENT_LOG_DETAILS_ITEMS]:
-            key = _truncate_log_message(
-                _redact_client_log_local_paths(str(raw_key)),
-                120,
-            )
-            sanitized[key] = _sanitize_client_log_value(raw_value, depth=depth + 1)
+            key = _truncate_log_message(str(raw_key), 120)
+            sanitized[key] = _bound_client_log_value(raw_value, depth=depth + 1)
         remaining = len(items) - _CLIENT_LOG_DETAILS_ITEMS
         if remaining > 0:
             sanitized["__truncated_keys"] = remaining
@@ -736,13 +705,20 @@ def create_app() -> FastAPI:
             if isinstance(cause, (CoreError, WorkshopBackendError, DynamicMaterialCandidateError, DynamicMaterialSolverError)):
                 exc = to_http_exception(cause, stage)
             elif not isinstance(exc.detail, dict):
-                exc = internal_processing_error(stage)
+                exc = internal_processing_error(stage, str(exc.detail).strip() or None)
             elif exc.detail.get("code") == "internal_processing_error":
                 # The mesh worker can identify a surface failure inside a generic export request.
                 if exc.detail.get("stage") not in {stage, "model_surface"}:
                     exc = HTTPException(500, detail={**exc.detail, "stage": stage})
-            elif exc.detail.get("code") != "export_write_failed":
-                exc = internal_processing_error(stage)
+            elif exc.detail.get("code") not in {
+                "export_write_failed",
+                "calibration_core_operation_failed",
+                "calibration_output_preparation_failed",
+            }:
+                exc = internal_processing_error(
+                    stage,
+                    str(exc.detail.get("message", "")).strip() or None,
+                )
         error_message = _truncate_log_message(
             _format_error_detail(original_detail),
             _VALIDATION_LOG_MESSAGE_LIMIT,
@@ -897,7 +873,7 @@ def create_app() -> FastAPI:
         )
 
     @app.post("/api/client-log")
-    async def client_log(payload: dict[str, Any]):
+    async def client_log(payload: dict[str, Any]) -> dict[str, bool]:
         """Receive frontend timing events and write to server log."""
         label = _truncate_log_message(str(payload.get("label", "?")), _CLIENT_LOG_FIELD_LIMIT)
         elapsed = _coerce_client_log_duration(payload.get("elapsed_ms"))
@@ -920,7 +896,7 @@ def create_app() -> FastAPI:
                     else None
                 ),
                 "client_details": (
-                    _sanitize_client_log_value(details)
+                    _bound_client_log_value(details)
                     if details is not None
                     else None
                 ),

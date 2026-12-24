@@ -227,7 +227,7 @@ def test_extract_single_stage_route_cleans_session_when_registration_fails(
 
     assert response.status_code == 500
     assert_internal_error(response.json()["detail"], "extractor")
-    assert "registry backend unavailable" not in response.text
+    assert "registry backend unavailable" in response.text
     assert registry.paths == [str(stage_json_path)]
     assert len(registry.cleanup_session_ids) == 1
     assert store._store == {}
@@ -245,7 +245,7 @@ def test_extract_single_stage_route_cleans_session_when_registration_fails(
     assert record.error_message == "registry backend unavailable"
 
 
-def test_extract_single_stage_route_sanitizes_internal_file_error(
+def test_extract_single_stage_route_preserves_internal_file_error(
     monkeypatch,
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
@@ -274,8 +274,8 @@ def test_extract_single_stage_route_sanitizes_internal_file_error(
 
     assert response.status_code == 500
     assert_internal_error(response.json()["detail"], "extractor")
-    assert str(leaked_path) not in response.text
-    assert "manifest missing" not in response.text
+    assert str(leaked_path) in response.text
+    assert "manifest missing" in response.text
     assert store._store == {}
     records = [
         record
@@ -289,7 +289,7 @@ def test_extract_single_stage_route_sanitizes_internal_file_error(
 
 
 @pytest.mark.parametrize("exception_type", [RuntimeError, ValueError, TypeError, OSError])
-def test_extract_single_stage_route_redacts_internal_processing_errors(
+def test_extract_single_stage_route_preserves_internal_processing_errors(
     monkeypatch,
     caplog: pytest.LogCaptureFixture,
     exception_type: type[Exception],
@@ -321,9 +321,9 @@ def test_extract_single_stage_route_redacts_internal_processing_errors(
 
     assert response.status_code == 500
     assert_internal_error(response.json()["detail"], "extractor")
-    assert raw_message not in response.text
-    assert "/Users/min/private" not in response.text
-    assert "Request failed with status code 500" not in response.text
+    assert raw_message in response.text
+    assert "/Users/min/private" in response.text
+    assert "Request failed with status code 500" in response.text
     assert store._store == {}
     records = [
         record
@@ -571,7 +571,7 @@ def test_fit_stage_a_upload_route_cleans_session_when_registration_fails(
 
     assert response.status_code == 500
     assert_internal_error(response.json()["detail"], "extractor")
-    assert "registry backend unavailable" not in response.text
+    assert "registry backend unavailable" in response.text
     assert len(registry.paths) == 1
     assert registry.paths[0] != str(params_path)
     assert Path(registry.paths[0]).name.startswith("stage_a_params_")
@@ -634,7 +634,7 @@ def test_fit_stage_a_upload_route_cleans_session_when_fit_file_missing(
 
     assert response.status_code == 500
     assert_internal_error(response.json()["detail"], "extractor")
-    assert "reference assets missing" not in response.text
+    assert "reference assets missing" in response.text
     assert store._store == {}
     assert not uploaded_stage_json.exists()
     records = [
@@ -649,7 +649,7 @@ def test_fit_stage_a_upload_route_cleans_session_when_fit_file_missing(
 
 
 @pytest.mark.parametrize("exception_type", [RuntimeError, ValueError, TypeError, OSError])
-def test_fit_stage_a_upload_route_redacts_internal_processing_errors(
+def test_fit_stage_a_upload_route_preserves_internal_processing_errors(
     monkeypatch,
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
@@ -697,9 +697,9 @@ def test_fit_stage_a_upload_route_redacts_internal_processing_errors(
 
     assert response.status_code == 500
     assert_internal_error(response.json()["detail"], "extractor")
-    assert raw_message not in response.text
-    assert "/Users/min/private" not in response.text
-    assert "Request failed with status code 500" not in response.text
+    assert raw_message in response.text
+    assert "/Users/min/private" in response.text
+    assert "Request failed with status code 500" in response.text
     assert store._store == {}
     assert not uploaded_stage_json.exists()
     records = [

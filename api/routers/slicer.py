@@ -377,10 +377,11 @@ def _log_slicer_launch_failed(
 
 
 def _to_slicer_info(slicer: DetectedSlicer) -> SlicerInfo:
-    """Build public slicer metadata without exposing local executable paths."""
+    """Build slicer metadata for the local desktop client."""
     return SlicerInfo(
         id=slicer.id,
         display_name=slicer.display_name,
+        exe_path=slicer.exe_path,
         source=slicer.source,
     )
 
@@ -633,7 +634,7 @@ def launch_slicer_endpoint(
                     status_code=500,
                     content=SlicerLaunchResponse(
                         status="error",
-                        message=SLICER_LAUNCH_LIBRARY_SAVE_FAILED_MESSAGE,
+                        message=f"{SLICER_LAUNCH_LIBRARY_SAVE_FAILED_MESSAGE} {exc}",
                     ).model_dump(),
                 )
 
@@ -753,7 +754,7 @@ def launch_slicer_endpoint(
                 status_code=500,
                 content=SlicerLaunchResponse(
                     status="error",
-                    message=SLICER_LAUNCH_COPY_FAILED_MESSAGE,
+                    message=f"{SLICER_LAUNCH_COPY_FAILED_MESSAGE} {exc}",
                     library_delivery=delivery_payload,
                 ).model_dump(),
             )
@@ -780,7 +781,7 @@ def launch_slicer_endpoint(
                 content={
                     **SlicerLaunchResponse(
                         status="error",
-                        message=SLICER_LAUNCH_COPY_FAILED_MESSAGE,
+                        message=f"{SLICER_LAUNCH_COPY_FAILED_MESSAGE} {exc}",
                         library_delivery=delivery_payload,
                     ).model_dump(),
                     "code": "library_object_conflict",
@@ -806,7 +807,7 @@ def launch_slicer_endpoint(
             status_code=500,
             content=SlicerLaunchResponse(
                 status="error",
-                message=SLICER_LAUNCH_FAILED_MESSAGE,
+                message=f"{SLICER_LAUNCH_FAILED_MESSAGE} {exc}",
                 library_delivery=delivery_payload,
             ).model_dump(),
         )
@@ -837,7 +838,7 @@ def launch_slicer_endpoint(
             status_code=500,
             content=SlicerLaunchResponse(
                 status="error",
-                message=SLICER_LAUNCH_FAILED_MESSAGE,
+                message=f"{SLICER_LAUNCH_FAILED_MESSAGE} {message}",
                 library_delivery=delivery_payload,
             ).model_dump(),
         )

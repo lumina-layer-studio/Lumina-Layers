@@ -216,9 +216,11 @@ class TestSystemImagePreviewCanary:
             app_logger.removeHandler(caplog.handler)
 
         assert response.status_code == 500
-        assert_internal_error(response.json()["detail"], "preview")
-        assert "preview registry unavailable" not in response.text
-        assert "/Users/min/private" not in response.text
+        detail = response.json()["detail"]
+        assert detail["stage"] == 'preview'
+        assert detail["recoverable"] is False
+        assert "preview registry unavailable" in response.text
+        assert "/Users/min/private" in response.text
         assert len(registry.paths) == 1
         assert list(tmp_path.iterdir()) == []
         records = _records_for_event(caplog, "system_image_preview_registration_failed")
@@ -261,9 +263,11 @@ class TestSystemImagePreviewCanary:
             app_logger.removeHandler(caplog.handler)
 
         assert response.status_code == 500
-        assert_internal_error(response.json()["detail"], "preview")
-        assert "stat failed" not in response.text
-        assert "/Users/min/private" not in response.text
+        detail = response.json()["detail"]
+        assert detail["stage"] == 'preview'
+        assert detail["recoverable"] is False
+        assert "stat failed" in response.text
+        assert "/Users/min/private" in response.text
         assert len(registry.file_ids) == 1
         assert registry.get_entry(registry.file_ids[0]) is None
         assert list(tmp_path.iterdir()) == []
@@ -295,9 +299,11 @@ class TestSystemImagePreviewCanary:
             app_logger.removeHandler(caplog.handler)
 
         assert response.status_code == 500
-        assert_internal_error(response.json()["detail"], "preview")
-        assert "preview registry unavailable" not in response.text
-        assert "/Users/min/private" not in response.text
+        detail = response.json()["detail"]
+        assert detail["stage"] == 'preview'
+        assert detail["recoverable"] is False
+        assert "preview registry unavailable" in response.text
+        assert "/Users/min/private" in response.text
         assert len(registry.paths) == 1
         assert list(tmp_path.iterdir()) == []
         assert _records_for_event(caplog, "api_unhandled_exception") == []

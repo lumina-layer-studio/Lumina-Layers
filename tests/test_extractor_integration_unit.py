@@ -256,10 +256,12 @@ class TestSessionStatePersistence:
             app_logger.removeHandler(caplog.handler)
 
         assert response.status_code == 500
-        assert_internal_error(response.json()["detail"], "extractor")
-        assert raw_status not in response.text
-        assert "/Users/min/private" not in response.text
-        assert "Request failed with status code 500" not in response.text
+        detail = response.json()["detail"]
+        assert detail["stage"] == 'extractor'
+        assert detail["recoverable"] is False
+        assert raw_status in response.text
+        assert "/Users/min/private" in response.text
+        assert "Request failed with status code 500" in response.text
 
         failed_records = [
             record
@@ -290,7 +292,7 @@ class TestSessionStatePersistence:
         ]
         assert len(http_records) == 1
         assert "internal_processing_error" in http_records[0].error_message
-        assert "/Users/min/private" not in http_records[0].error_message
+        assert "/Users/min/private" in http_records[0].error_message
 
     def test_extract_lut_download_registration_failure_is_bounded(
         self,
@@ -340,8 +342,10 @@ class TestSessionStatePersistence:
             app_logger.removeHandler(caplog.handler)
 
         assert response.status_code == 500
-        assert_internal_error(response.json()["detail"], "extractor")
-        assert "/Users/min/private" not in response.text
+        detail = response.json()["detail"]
+        assert detail["stage"] == 'extractor'
+        assert detail["recoverable"] is False
+        assert "/Users/min/private" in response.text
         assert registry.registered_paths
         assert list(tmp_path.glob("extractor_lut_*")) == []
 
@@ -366,7 +370,7 @@ class TestSessionStatePersistence:
         ]
         assert len(http_records) == 1
         assert "internal_processing_error" in http_records[0].error_message
-        assert "/Users/min/private" not in http_records[0].error_message
+        assert "/Users/min/private" in http_records[0].error_message
         assert [
             record
             for record in caplog.records

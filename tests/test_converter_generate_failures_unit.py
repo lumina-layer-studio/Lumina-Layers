@@ -219,8 +219,10 @@ def test_s06_failure_reaches_api_without_export_or_replacing_previous_download(
             step.assert_not_called()
         register.assert_not_called()
         assert response.status_code == 500, response.text
-        assert_internal_error(response.json()["detail"], "export")
-        assert "internal relief failure" not in response.text
+        detail = response.json()["detail"]
+        assert detail["stage"] == 'export'
+        assert detail["recoverable"] is False
+        assert "internal relief failure" in response.text
         assert "download_url" not in response.json()
         assert _test_store.get(sid)["preview_cache"] is original_cache
         assert previous.read_bytes() == b"previous successful model"
@@ -247,8 +249,10 @@ class TestGenerateWorkerException:
             response = client.post("/api/convert/generate", json=payload)
 
         assert response.status_code == 500
-        assert_internal_error(response.json()["detail"], "export")
-        assert "Worker crashed" not in response.text
+        detail = response.json()["detail"]
+        assert detail["stage"] == 'export'
+        assert detail["recoverable"] is False
+        assert "Worker crashed" in response.text
 
     def test_invalid_loop_material_survives_worker_boundary_as_422(self) -> None:
         from core.errors import LoopMaterialError
@@ -279,7 +283,7 @@ class TestGenerateWorkerException:
 
         assert response.status_code == 503
         assert response.json()["detail"]["code"] == "processing_worker_unavailable"
-        assert "worker was killed" not in response.text
+        assert "worker was killed" in response.text
 
 
 class TestGenerateRegistryFailureCleanup:
@@ -371,8 +375,10 @@ class TestGenerateRegistryFailureCleanup:
             )
 
             assert response.status_code == 500
-            assert_internal_error(response.json()["detail"], "export")
-            assert "registry unavailable" not in response.text
+            detail = response.json()["detail"]
+            assert detail["stage"] == 'export'
+            assert detail["recoverable"] is False
+            assert "registry unavailable" in response.text
             assert not os.path.exists(threemf_path)
             assert not os.path.exists(glb_path)
             assert os.path.exists(image_path)
@@ -435,8 +441,10 @@ class TestGenerateRegistryFailureCleanup:
                 )
 
             assert response.status_code == 500
-            assert_internal_error(response.json()["detail"], "export")
-            assert "registry unavailable" not in response.text
+            detail = response.json()["detail"]
+            assert detail["stage"] == 'export'
+            assert detail["recoverable"] is False
+            assert "registry unavailable" in response.text
             assert not threemf_path.exists()
             assert not glb_path.exists()
             assert lut_path.exists()
@@ -724,7 +732,7 @@ class TestGenerateRegistryFailureCleanup:
 
         assert exc_info.value.status_code == 500
         assert_internal_error(exc_info.value.detail, "large_format")
-        assert "registry unavailable" not in str(exc_info.value.detail)
+        assert "registry unavailable" in str(exc_info.value.detail)
         assert not zip_path.exists()
 
 
@@ -914,7 +922,7 @@ class TestGenerateRegistryFailureCleanup:
 
         assert exc_info.value.status_code == 500
         assert_internal_error(exc_info.value.detail, "large_format")
-        assert "registry unavailable" not in str(exc_info.value.detail)
+        assert "registry unavailable" in str(exc_info.value.detail)
         assert not (tmp_path / "tile.3mf").exists()
 
     @pytest.mark.asyncio

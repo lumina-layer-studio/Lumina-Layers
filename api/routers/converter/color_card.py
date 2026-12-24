@@ -284,8 +284,8 @@ async def generate_color_card(
             lut_path,
             params,
         )
-    except ROUTER_HANDLED_ERRORS:
-        raise internal_processing_error("export")
+    except ROUTER_HANDLED_ERRORS as exc:
+        raise internal_processing_error("export", str(exc).strip() or None) from exc
     worker_elapsed = time.perf_counter() - worker_t0
 
     # 6. Register result files
@@ -294,7 +294,7 @@ async def generate_color_card(
     status_msg: str = result.get("status_msg", "")
 
     if not threemf_path or not os.path.exists(threemf_path):
-        raise internal_processing_error("export")
+        raise internal_processing_error("export", status_msg.strip() or None)
 
     placement_warnings = read_wipe_tower_placement_warnings(threemf_path)
 
@@ -367,6 +367,6 @@ async def generate_color_card(
         message=status_msg or "Color card generated",
         download_url=f"/api/files/{download_id}",
         preview_3d_url=preview_3d_url,
-        threemf_disk_path=None,
+        threemf_disk_path=threemf_path,
         warnings=placement_warnings,
     )

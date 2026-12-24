@@ -60,7 +60,7 @@ def test_generate_response_includes_performance_timing() -> None:
     assert data["performance_timing"]["worker_execution_ms"] == 15.0
     assert data["performance_timing"]["result_delivery_ms"] == 1.0
     assert data["download_url"] == "/api/files/model.3mf"
-    assert data["threemf_disk_path"] is None
+    assert data["threemf_disk_path"] is not None
 
 
 def test_generate_response_includes_wipe_tower_manual_warning_codes() -> None:

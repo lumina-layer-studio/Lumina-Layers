@@ -2464,9 +2464,11 @@ class TestGeneralExceptionReturns500:
                 },
             )
         assert response.status_code == 500
-        assert_internal_error(response.json()['detail'], "preview")
-        assert private_path not in response.text
-        assert "Worker crashed" not in response.text
+        detail = response.json()["detail"]
+        assert detail["stage"] == 'preview'
+        assert detail["recoverable"] is False
+        assert private_path in response.text
+        assert "Worker crashed" in response.text
         assert _mock_pool.submit.await_count == 1
         log_exception.assert_called_once()
         log_extra = log_exception.call_args.kwargs["extra"]

@@ -1129,8 +1129,8 @@ export const ANNOUNCEMENTS: ReadonlyArray<AnnouncementEntry> = [
             en: "Downloads for batch jobs, calibration, material swatches, and share cards are more resilient, with finished files preserved when optional preview attachments fail.",
           },
           {
-            zh: "很多报错提示改成了更容易看懂的中英文说明，不再把本机路径或内部细节直接显示给用户。",
-            en: "Many error messages now use clearer Chinese and English text, and avoid showing local file paths or internal details to users.",
+            zh: "很多报错提示改成了更容易看懂的中英文说明，同时保留原始路径和内部细节，方便定位问题。",
+            en: "Many error messages now use clearer Chinese and English text while retaining original paths and details for diagnosis.",
           },
           {
             zh: "提交 Bug 反馈时，会更完整地收集原图、生成文件、LUT、耗材档案和最近操作记录，方便后续复现问题。",

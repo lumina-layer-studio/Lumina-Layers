@@ -411,8 +411,8 @@ class TestGenerateParameterCompleteness:
         assert body["status"] == "ok"
         assert body["download_url"].startswith("/api/files/")
         assert body["preview_3d_url"] is None
-        assert body["threemf_disk_path"] is None
-        assert "/tmp/out.3mf" not in response.text
+        assert body["threemf_disk_path"] is not None
+        assert "/tmp/out.3mf" in response.text
 
         # Verify pool.submit was called exactly once
         _mock_pool.submit.assert_called_once()
@@ -841,9 +841,11 @@ class TestGenerateParameterCompleteness:
                 )
 
             assert response.status_code == 500
-            assert_internal_error(response.json()["detail"], "export")
-            assert private_path not in response.text
-            assert "invalid vector" not in response.text
+            detail = response.json()["detail"]
+            assert detail["stage"] == 'export'
+            assert detail["recoverable"] is False
+            assert private_path in response.text
+            assert "invalid vector" in response.text
         finally:
             _test_store.close(sid)
 
@@ -890,9 +892,11 @@ class TestGenerateParameterCompleteness:
                 )
 
             assert response.status_code == 500
-            assert_internal_error(response.json()["detail"], "export")
-            assert private_path not in response.text
-            assert "permission denied" not in response.text
+            detail = response.json()["detail"]
+            assert detail["stage"] == 'export'
+            assert detail["recoverable"] is False
+            assert private_path in response.text
+            assert "permission denied" in response.text
         finally:
             _test_store.close(sid)
 

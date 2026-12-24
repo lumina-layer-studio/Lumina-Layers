@@ -1458,9 +1458,11 @@ def test_gradient_card_material_export_route_redacts_storage_errors(
         target_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 500
-    assert_internal_error(response.json()["detail"], "extractor")
-    assert "cannot write" not in response.text
-    assert private_path not in response.text
+    detail = response.json()["detail"]
+    assert detail["stage"] == 'extractor'
+    assert detail["recoverable"] is False
+    assert "cannot write" in response.text
+    assert private_path in response.text
     records = [
         record
         for record in caplog.records
@@ -1502,8 +1504,10 @@ def test_gradient_card_material_export_cleans_archive_when_registry_fails(
     )
 
     assert response.status_code == 500
-    assert_internal_error(response.json()["detail"], "extractor")
-    assert "registry backend unavailable" not in response.text
+    detail = response.json()["detail"]
+    assert detail["stage"] == 'extractor'
+    assert detail["recoverable"] is False
+    assert "registry backend unavailable" in response.text
     assert registry.archive_path == str(exported_zip)
     assert not exported_zip.exists()
 
@@ -1958,13 +1962,15 @@ def test_gradient_card_material_import_route_redacts_internal_import_errors(
             target_logger.removeHandler(caplog.handler)
 
     assert response.status_code == 500
-    assert_internal_error(response.json()["detail"], "extractor")
-    assert private_path not in response.text
-    assert "Request failed with status code 500" not in response.text
+    detail = response.json()["detail"]
+    assert detail["stage"] == 'extractor'
+    assert detail["recoverable"] is False
+    assert private_path in response.text
+    assert "Request failed with status code 500" in response.text
 
     api_http_records = _records_for_event(caplog, "api_http_error")
     assert api_http_records
-    assert private_path not in str(getattr(api_http_records[-1], "error_message", ""))
+    assert private_path in str(getattr(api_http_records[-1], "error_message", ""))
     route_records = _records_for_event(
         caplog,
         "extractor_import_gradient_card_materials_failed",

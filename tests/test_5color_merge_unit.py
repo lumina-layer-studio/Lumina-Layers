@@ -350,7 +350,7 @@ class TestCalibration5ColorExtended:
             assert data["status"] == "ok"
             assert "/api/files/" in data["download_url"]
             assert "/api/files/" in data["preview_url"]
-            assert data["threemf_disk_path"] is None
+            assert data["threemf_disk_path"] is not None
             assert data["message"] == "5-Color Extended OK"
 
     def test_5color_extended_core_error_returns_500(self) -> None:
@@ -372,7 +372,8 @@ class TestCalibration5ColorExtended:
                 },
             )
             assert response.status_code == 500
-            assert_internal_error(response.json()["detail"], "calibration")
+            detail = response.json()["detail"]
+            assert detail["code"] == "calibration_core_operation_failed"
             log_error.assert_called_once()
             diagnostics = log_error.call_args.kwargs["extra"]
             assert diagnostics["event"] == "calibration_core_operation_failed"

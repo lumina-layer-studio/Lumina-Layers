@@ -388,8 +388,8 @@ def _model_generation_failure_exception(
     source_path: object = None,
     surface_overlay: bool = False,
 ) -> HTTPException:
-    """Map known public validation failures without exposing internal errors.
-    映射已知且可公开的校验错误，同时避免泄露内部错误信息。
+    """Map known validation failures while preserving the original failure text.
+    映射已知校验错误，同时保留原始失败文本。
     """
     public_detail = _public_pipeline_validation_detail(
         status_msg,
@@ -403,7 +403,7 @@ def _model_generation_failure_exception(
             status_code=422,
             detail=public_detail,
         )
-    return internal_processing_error("export")
+    return internal_processing_error("export", str(status_msg).strip() or None)
 
 
 class _GenerateBody(BaseModel):
@@ -2857,7 +2857,7 @@ async def convert_generate(
         message=status_msg or "Model generated",
         download_url=f"/api/files/{download_id}",
         preview_3d_url=preview_3d_url,
-        threemf_disk_path=None,
+        threemf_disk_path=threemf_path,
         warnings=export_warnings,
         performance_timing=performance_timing,
         editor_content_revision=committed_content_revision,
@@ -3094,7 +3094,7 @@ async def _generate_large_format_svg_native(
     total_height_mm: float,
     tile_width_mm: float,
     tile_height_mm: float,
-    request,
+    request: _LargeFormatBody,
     session_data: dict,
     project_revision: bytes | None = None,
     sid: str,
@@ -3190,7 +3190,7 @@ async def _generate_large_format_svg_native(
             error_type=type(e).__name__,
             error_message=str(e),
         )
-        raise internal_processing_error("large_format")
+        raise internal_processing_error("large_format", str(e).strip() or None) from e
     zip_path = result["zip_path"]
     zip_registered = False
     try:
@@ -3951,6 +3951,7 @@ async def _generate_large_format_raster(
                 errors.append(f"{label}: {e}")
 
         if not successful_paths:
+            raw_error = errors[-1] if errors else ""
             if log_tile_failures:
                 for raw_error in errors[:5]:
                     _log_large_format_failure(
@@ -3959,7 +3960,7 @@ async def _generate_large_format_raster(
                         error_type="LargeFormatTileFailure",
                         error_message=raw_error,
                     )
-            raise internal_processing_error("large_format")
+            raise internal_processing_error("large_format", raw_error.strip() or None)
 
         fd, zip_path = tempfile.mkstemp(suffix=".zip", dir=TEMP_DIR)
         os.close(fd)
@@ -4327,7 +4328,9 @@ async def convert_generate_large_format(
                             "Re-preview the SVG or simplify unsupported geometry."
                         ),
                     ) from exc
-                native_fallback_error = internal_processing_error("large_format")
+                native_fallback_error = internal_processing_error(
+                    "large_format", str(exc).strip() or None
+                )
                 native_fallback_cause = exc
 
             if native_fallback_error is not None:
@@ -4599,7 +4602,7 @@ def _log_batch_item_failure(
     error_type: str,
     error_message: str,
 ) -> None:
-    """Log raw per-item batch diagnostics without exposing them in responses."""
+    """Log raw per-item batch diagnostics while the response carries the same detail."""
     _safe_log(
         "warning",
         "converter_batch_item_failed",
@@ -5199,7 +5202,9 @@ async def convert_batch(
                             ),
                         )
                         results.append(BatchItemResult(
-                            filename=filename, status="failed", error=BATCH_ITEM_FAILED_DETAIL,
+                            filename=filename,
+                            status="failed",
+                            error=status_msg.strip() or BATCH_ITEM_FAILED_DETAIL,
                         ))
                 except (
                     BrokenProcessPool, DynamicMaterialCandidateError,
@@ -5225,7 +5230,9 @@ async def convert_batch(
                         error_message=str(exc),
                     )
                     results.append(BatchItemResult(
-                        filename=filename, status="failed", error=BATCH_ITEM_FAILED_DETAIL,
+                        filename=filename,
+                        status="failed",
+                        error=str(exc).strip() or BATCH_ITEM_FAILED_DETAIL,
                     ))
         workers_completed = True
     except BrokenProcessPool as exc:
@@ -5538,7 +5545,7 @@ async def convert_batch(
         status="ok",
         message=f"Batch complete: {success_count}/{len(results)} succeeded",
         download_url=download_url,
-        threemf_disk_path=None,
+        threemf_disk_path=str(merged_3mf_path),
         preview_3d_url=preview_3d_url,
         preview_items=preview_items,
         warnings=warnings,

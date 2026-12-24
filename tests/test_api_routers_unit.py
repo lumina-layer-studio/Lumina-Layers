@@ -410,8 +410,10 @@ class TestExtractorEndpoints:
             resp = client.post("/api/extractor/manual-fix", json=payload)
 
         assert resp.status_code == 500
-        assert_internal_error(resp.json()["detail"], "extractor")
-        assert "unexpected manual fix failure" not in resp.text
+        detail = resp.json()["detail"]
+        assert detail["stage"] == 'extractor'
+        assert detail["recoverable"] is False
+        assert "unexpected manual fix failure" in resp.text
 
     def test_post_manual_fix_accepts_session_lut_path(self, tmp_path: Path) -> None:
         """The frontend session-based manual-fix contract still succeeds."""

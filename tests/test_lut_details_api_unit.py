@@ -171,7 +171,7 @@ def test_lut_details_endpoint_canonicalizes_raw_metadata_color_mode(tmp_path: Pa
         lut_router_module.get_lut_details_service = original_factory
 
 
-def test_lut_details_raw_metadata_hides_local_path_strings(tmp_path: Path) -> None:
+def test_lut_details_raw_metadata_preserves_local_path_strings(tmp_path: Path) -> None:
     alias_path = tmp_path / "assets" / "lut_details_aliases.json"
     preset_dir = tmp_path / "lut-preset"
     alias_path.parent.mkdir(parents=True, exist_ok=True)
@@ -229,26 +229,26 @@ def test_lut_details_raw_metadata_hides_local_path_strings(tmp_path: Path) -> No
     try:
         detail_response = client.get("/api/lut/Bambulab - PLA - path_meta/details")
         assert detail_response.status_code == 200
-        for leaked in (
+        for preserved in (
             "/Users/min/private",
-            r"C:\Users\min\private",
-            r"\\nas\private",
+            r"C:\\Users\\min\\private",
+            r"\\\\nas\\private",
             "file:/Users/min/private",
             "file:///Users/min/private",
             "~/private",
             "secret-source.png",
             "stage.json",
         ):
-            assert leaked not in detail_response.text
+            assert preserved in detail_response.text
 
         detail = detail_response.json()
         raw_metadata = detail["raw_metadata"]
-        assert raw_metadata["source_image_path"] == "<local path>"
-        assert raw_metadata["nested"]["stage_model_path"] == "<local path>"
-        assert raw_metadata["nested"]["share_path"] == "<local path>"
-        assert raw_metadata["nested"]["file_url"] == "<local path>"
-        assert raw_metadata["paths"] == ["<local path>", "<local path>", "plain note"]
-        assert raw_metadata["home_path"] == "<local path>"
+        assert raw_metadata["source_image_path"] == "/Users/min/private/secret-source.png"
+        assert raw_metadata["nested"]["stage_model_path"] == r"C:\Users\min\private\stage.json"
+        assert raw_metadata["nested"]["share_path"] == r"\\nas\private\share.json"
+        assert raw_metadata["nested"]["file_url"] == "file:///Users/min/private/model.json"
+        assert raw_metadata["paths"] == ["/Users/min/private/a.png", "file:/Users/min/private/list.json", "plain note"]
+        assert raw_metadata["home_path"] == "~/private/source.json"
         assert raw_metadata["batch_code"] == "B-12"
         assert raw_metadata["notes"] == "plain user note"
         assert raw_metadata["relative_id"] == "Bambulab/PLA"
@@ -290,7 +290,7 @@ def test_lut_details_catalog_endpoint_returns_500_when_all_catalog_entries_fail_
         response = client.get("/api/lut/details/catalog")
         assert response.status_code == 500
         assert_internal_error(response.json()["detail"], "lut")
-        assert "All discovered LUT detail files failed to parse" not in response.text
+        assert "All discovered LUT detail files failed to parse" in response.text
     finally:
         lut_router_module._lut_details_service = original_service
         lut_router_module.get_lut_details_service = original_factory
@@ -316,7 +316,7 @@ def test_lut_details_detail_endpoint_returns_500_when_named_file_exists_but_cann
         response = client.get("/api/lut/Bambulab - PLA - broken_detail/details")
         assert response.status_code == 500
         assert_internal_error(response.json()["detail"], "lut")
-        assert "failed to parse" not in response.text
+        assert "failed to parse" in response.text
     finally:
         lut_router_module._lut_details_service = original_service
 

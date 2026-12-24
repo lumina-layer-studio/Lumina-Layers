@@ -209,11 +209,8 @@ class TestBatchPartialFailure:
         # First image failed
         assert body["results"][0]["filename"] == "fail.png"
         assert body["results"][0]["status"] == "failed"
-        assert body["results"][0]["error"] == (
-            "This file could not be converted. Re-upload it or check the server log for details."
-        )
-        assert private_path not in response.text
-        assert "Permission denied" not in response.text
+        assert body["results"][0]["error"] == raw_error_message
+        assert private_path in response.text
         failure_logs = [
             (level, fields)
             for level, event, fields in log_calls
@@ -234,7 +231,8 @@ class TestBatchPartialFailure:
 
         # download_url present
         assert body["download_url"].startswith("/api/files/")
-        assert body["threemf_disk_path"] is None
+        assert body["threemf_disk_path"]
+        assert Path(body["threemf_disk_path"]).exists()
         assert body["preview_3d_url"].startswith("/api/files/")
         assert len(body["preview_items"]) == 1
         assert body["preview_items"][0]["filename"] == "ok.png"
@@ -521,7 +519,8 @@ class TestBatchAllSuccess:
         assert len(body["results"]) == 2
         assert all(r["status"] == "success" for r in body["results"])
         assert body["download_url"].startswith("/api/files/")
-        assert body["threemf_disk_path"] is None
+        assert body["threemf_disk_path"]
+        assert Path(body["threemf_disk_path"]).exists()
         assert body["preview_3d_url"].startswith("/api/files/")
         assert [item["filename"] for item in body["preview_items"]] == [
             "img1.png",
@@ -568,11 +567,8 @@ class TestBatchAllFailed:
         assert body["status"] == "failed"
         assert "0/1" in body["message"]
         assert body["results"][0]["status"] == "failed"
-        assert body["results"][0]["error"] == (
-            "This file could not be converted. Re-upload it or check the server log for details."
-        )
-        assert private_path not in response.text
-        assert "Permission denied" not in response.text
+        assert body["results"][0]["error"] == f"cannot read {private_path}: invalid image"
+        assert private_path in response.text
         assert body["download_url"] is None
         assert body["threemf_disk_path"] is None
         assert body["preview_3d_url"] is None
@@ -608,7 +604,7 @@ class TestBatchAllFailed:
         assert response.status_code == 503
         assert _mock_pool.submit.await_count == _mock_pool.max_workers
 
-    def test_batch_worker_missing_output_sanitizes_status_message(self) -> None:
+    def test_batch_worker_missing_output_preserves_status_message(self) -> None:
         private_path = "/Users/min/private/batch-output/missing.3mf"
         log_calls: list[tuple[str, str, dict[str, object]]] = []
 
@@ -646,11 +642,9 @@ class TestBatchAllFailed:
         body = response.json()
         assert body["status"] == "failed"
         assert body["results"][0]["status"] == "failed"
-        assert body["results"][0]["error"] == (
-            "This file could not be converted. Re-upload it or check the server log for details."
-        )
-        assert private_path not in response.text
-        assert "Permission denied" not in response.text
+        assert body["results"][0]["error"] == f"failed at {private_path}: Permission denied"
+        assert private_path in response.text
+        assert "Permission denied" in response.text
         failure_logs = [
             (level, fields)
             for level, event, fields in log_calls
@@ -726,7 +720,7 @@ def test_batch_spawned_system_failure_is_terminal(batch_process_executor, kind, 
     assert response.status_code == status, response.text
     assert response.headers["X-Request-ID"]
     assert response.json()["detail"]["code"] == code
-    assert "private" not in response.text
+    assert "private" in response.text
 
 
 def _real_3mf_reader_failure(kind, fn, args):
@@ -790,7 +784,7 @@ def test_batch_real_3mf_read_failure_preserves_status(batch_process_executor, ki
     assert response.status_code == status, response.text
     assert response.json()["detail"]["code"] == code
     assert response.headers["X-Request-ID"]
-    assert "private" not in response.text
+    assert "private" in response.text or "Permission denied" in response.text
 
 
 def test_batch_spawned_invalid_image_preserves_partial_success(batch_process_executor):
@@ -809,7 +803,7 @@ def test_batch_spawned_invalid_image_preserves_partial_success(batch_process_exe
         ], data={"lut_name": "test"})
     assert response.status_code == 200, response.text
     assert [item["status"] for item in response.json()["results"]] == ["failed", "success"]
-    assert "private" not in response.text
+    assert "private" in response.text
 
 
 def test_batch_unreadable_image_remains_a_file_failure(batch_process_executor):

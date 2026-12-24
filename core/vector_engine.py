@@ -71,8 +71,10 @@ from shapely.strtree import STRtree
 from shapely.validation import make_valid
 from shapely import (
     difference as grid_difference,
+    get_coordinates,
     get_precision,
     intersection as grid_intersection,
+    orient_polygons,
     set_precision,
     union_all,
 )
@@ -262,6 +264,217 @@ def _estimate_relief_backing_run_count(
         distinct_level_count = max(1, len(total_layer_levels))
 
     return distinct_level_count * (distinct_level_count + 1) // 2
+
+
+_NATIVE_MAX_GRID_COORD = 1 << 28
+
+
+class _NativeMeshFallback(Exception):
+    """Signal fallback from native C++ layer meshing to the Python path."""
+
+
+def _coalesce_unmerged_slabs(slabs_by_slot: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Union slabs sharing (z_offset, height) per slot before Python fallback."""
+    out: dict[str, dict[str, Any]] = {}
+    for name, data in slabs_by_slot.items():
+        slabs = data.get("slabs")
+        if not isinstance(slabs, (list, tuple)) or len(slabs) <= 1:
+            out[name] = data
+            continue
+        grouped: dict[tuple[float, float], list[dict[str, Any]]] = {}
+        for slab in slabs:
+            grouped.setdefault((float(slab["z_offset"]), float(slab["height"])), []).append(slab)
+        if all(len(group) == 1 for group in grouped.values()):
+            out[name] = data
+            continue
+        merged_slabs = []
+        for (z_offset, height), group in grouped.items():
+            if len(group) == 1:
+                merged_slabs.append(group[0])
+                continue
+            merged_geom = _union_run_group_geometries([s["geometry"] for s in group])
+            if merged_geom is None or merged_geom.is_empty:
+                continue
+            entry = {"geometry": merged_geom, "z_offset": z_offset, "height": height}
+            if PRINT_GRID_KEY in group[0]:
+                entry[PRINT_GRID_KEY] = group[0][PRINT_GRID_KEY]
+            merged_slabs.append(entry)
+        out[name] = {**data, "slabs": merged_slabs}
+    return out
+
+
+def _materialize_native_layer_meshes(
+    slabs_by_slot: dict[str, dict[str, Any]],
+    *,
+    geometry_policy: VectorLayerGeometryPolicy | None = None,
+    timings: dict | None = None,
+) -> dict[str, dict[str, Any]] | None:
+    """Build all print-grid material volumes in one C++ build_layer_meshes call."""
+    try:
+        import lumina_svg_core
+    except ImportError:
+        return None
+    build_layer_meshes = getattr(lumina_svg_core, "build_layer_meshes", None)
+    if not callable(build_layer_meshes):
+        return None
+
+    items = [(name, data) for name, data in slabs_by_slot.items() if data.get("slabs")]
+    if not items:
+        return {}
+
+    expected_grid = float(geometry_policy.grid_mm) if geometry_policy is not None else None
+    grid_mm: float | None = None
+    xy_parts: list[np.ndarray] = []
+    ring_offsets = [0]
+    polygon_offsets = [0]
+    region_offsets = [0]
+    region_by_geom_id: dict[int, int] = {}
+    pending_runs: list[tuple[int, int, float, float]] = []
+    z_values: set[float] = set()
+
+    try:
+        for slot_idx, (_name, data) in enumerate(items):
+            slabs = data["slabs"]
+            if not isinstance(slabs, (list, tuple)):
+                return None
+            for slab in slabs:
+                if PRINT_GRID_KEY not in slab:
+                    return None
+                slab_grid = float(slab[PRINT_GRID_KEY])
+                if not math.isfinite(slab_grid) or slab_grid <= 0.0:
+                    return None
+                if expected_grid is not None and slab_grid != expected_grid:
+                    return None
+                if grid_mm is None:
+                    grid_mm = slab_grid
+                elif slab_grid != grid_mm:
+                    return None
+
+                geom = slab.get("geometry")
+                if geom is None or geom.is_empty:
+                    continue
+                z0 = float(slab["z_offset"])
+                height = float(slab["height"])
+                z1 = z0 + height
+                if not (math.isfinite(z0) and math.isfinite(height) and height > 0.0 and z1 > z0):
+                    continue
+                if np.float32(z0) == np.float32(z1):
+                    return None
+
+                geom_key = id(geom)
+                reg_idx = region_by_geom_id.get(geom_key)
+                if reg_idx is None:
+                    area = VectorProcessor._extract_polygonal_geometry(geom)
+                    if area is None or area.is_empty:
+                        continue
+                    oriented = orient_polygons(area)
+                    parts = (oriented,) if isinstance(oriented, Polygon) else oriented.geoms
+                    poly_start = len(polygon_offsets) - 1
+                    for part in parts:
+                        if not isinstance(part, Polygon) or part.is_empty:
+                            continue
+                        ring_start = len(ring_offsets) - 1
+                        for ring_idx, ring in enumerate((part.exterior, *part.interiors)):
+                            coords = get_coordinates(ring)
+                            if (
+                                coords.size == 0
+                                or not np.all(np.isfinite(coords))
+                                or not np.array_equal(coords, np.rint(coords))
+                                or np.any(np.abs(coords) > _NATIVE_MAX_GRID_COORD)
+                            ):
+                                raise _NativeMeshFallback()
+                            pts = np.rint(coords).astype(np.int64)
+                            if len(pts) > 1 and pts[0, 0] == pts[-1, 0] and pts[0, 1] == pts[-1, 1]:
+                                pts = pts[:-1]
+                            if len(pts) < 3:
+                                if ring_idx == 0:
+                                    break
+                                continue
+                            xy_parts.append(pts)
+                            ring_offsets.append(ring_offsets[-1] + len(pts))
+                        if len(ring_offsets) - 1 > ring_start:
+                            polygon_offsets.append(len(ring_offsets) - 1)
+                    if len(polygon_offsets) - 1 == poly_start:
+                        continue
+                    reg_idx = len(region_offsets) - 1
+                    region_offsets.append(len(polygon_offsets) - 1)
+                    region_by_geom_id[geom_key] = reg_idx
+
+                z_values.add(z0)
+                z_values.add(z1)
+                pending_runs.append((reg_idx, slot_idx, z0, z1))
+    except _NativeMeshFallback:
+        return None
+
+    if not pending_runs or grid_mm is None:
+        return {}
+
+    z_planes_list: list[float] = []
+    z_index: dict[float, int] = {}
+    for z in sorted(z_values):
+        if z_planes_list and z - z_planes_list[-1] <= 1e-9:
+            z_index[z] = len(z_planes_list) - 1
+        else:
+            z_index[z] = len(z_planes_list)
+            z_planes_list.append(z)
+    z_planes = np.asarray(z_planes_list, dtype=np.float64)
+    runs = np.asarray(
+        [
+            (reg, slot, z_index[z0], z_index[z1])
+            for reg, slot, z0, z1 in pending_runs
+            if z_index[z1] > z_index[z0]
+        ],
+        dtype=np.int64,
+    )
+    if runs.size == 0:
+        return {}
+    xy = np.vstack(xy_parts).astype(np.int64, copy=False)
+
+    try:
+        result = build_layer_meshes(
+            xy,
+            np.asarray(ring_offsets, dtype=np.int64),
+            np.asarray(polygon_offsets, dtype=np.int64),
+            np.asarray(region_offsets, dtype=np.int64),
+            runs,
+            z_planes,
+            float(grid_mm),
+            workers=0,
+            allow_overlap=False,
+        )
+    except Exception as exc:
+        _log.debug("Native build_layer_meshes fallback: %s", exc)
+        return None
+
+    slot_by_idx = {int(s.slot_index): s for s in result.slots}
+    out: dict[str, dict[str, Any]] = {}
+    for slot_idx, (name, data) in enumerate(items):
+        slot_mesh = slot_by_idx.get(slot_idx)
+        if slot_mesh is None or slot_mesh.face_count == 0:
+            continue
+        mesh = trimesh.Trimesh(
+            vertices=np.array(slot_mesh.vertices, dtype=np.float32, copy=True),
+            faces=np.array(slot_mesh.faces, dtype=np.uint32, copy=True),
+            process=False,
+        )
+        mesh.metadata["vector_layer_geometry"] = {
+            "grid_mm": float(grid_mm),
+            "component_count": int(slot_mesh.component_count),
+            "mesh_vertex_count": int(slot_mesh.vertex_count),
+            "mesh_face_count": int(slot_mesh.face_count),
+        }
+        entry = {k: v for k, v in data.items() if k != "slabs"}
+        entry["meshes"] = [mesh]
+        out[name] = entry
+
+    if timings is not None:
+        timings.update({
+            "native_layer_meshes_workers": int(result.worker_count),
+            "native_layer_meshes_fast_groups": int(result.fast_merge_groups),
+            "native_layer_meshes_clipper_groups": int(result.clipper_merge_groups),
+            "native_layer_meshes_coalesced_slabs": int(result.coalesced_slab_count),
+        })
+    return out
 
 
 def _union_run_group_geometries(
@@ -7673,17 +7886,17 @@ class VectorProcessor:
 
     @staticmethod
     def _run_length_extrude(
-        matched_shapes,
-        num_layers,
-        layer_h,
-        num_channels,
-        slot_names,
-        scale_factor,
-        face_up=False,
-        optical_z_base=0.0,
-        defer_materialization=False,
+        matched_shapes: Iterable[dict[str, Any]],
+        num_layers: int,
+        layer_h: float,
+        num_channels: int,
+        slot_names: Sequence[str],
+        scale_factor: float,
+        face_up: bool = False,
+        optical_z_base: float = 0.0,
+        defer_materialization: bool = False,
         geometry_policy: VectorLayerGeometryPolicy | None = None,
-    ):
+    ) -> dict[str, dict[str, Any]]:
         """Collect each material's runs and build one stepped solid.
 
         Shapes sharing the same material and Z run are unioned in 2D.  All of
@@ -7807,8 +8020,7 @@ class VectorProcessor:
             source_geoms = tuple(
                 geom for geom in geoms if geom is not None and not geom.is_empty
             )
-            run_geometry = _union_run_group_geometries(source_geoms)
-            if run_geometry is None or run_geometry.is_empty:
+            if not source_geoms:
                 continue
 
             if face_up:
@@ -7822,15 +8034,27 @@ class VectorProcessor:
 
             slabs = slabs_by_slot[slot_name]["slabs"]
             assert isinstance(slabs, list)
-            slabs.append(
-                {
-                    "geometry": run_geometry,
-                    "z_offset": float(z_bot),
-                    "height": float(height),
-                    **({PRINT_GRID_KEY: float(print_grid_mm)}
-                       if print_grid_mm is not None else {}),
-                }
-            )
+            if print_grid_mm is not None:
+                for geom in source_geoms:
+                    slabs.append(
+                        {
+                            "geometry": geom,
+                            "z_offset": float(z_bot),
+                            "height": float(height),
+                            PRINT_GRID_KEY: float(print_grid_mm),
+                        }
+                    )
+            else:
+                run_geometry = _union_run_group_geometries(source_geoms)
+                if run_geometry is None or run_geometry.is_empty:
+                    continue
+                slabs.append(
+                    {
+                        "geometry": run_geometry,
+                        "z_offset": float(z_bot),
+                        "height": float(height),
+                    }
+                )
             for layer_idx in range(int(run_start), int(run_end) + 1):
                 layer_hist = stage_d_hist.setdefault(int(layer_idx), {})
                 layer_hist[int(ch)] = layer_hist.get(int(ch), 0) + 1
@@ -7866,15 +8090,23 @@ class VectorProcessor:
 
     @staticmethod
     def _materialize_vector_slabs(
-        slabs_by_slot,
+        slabs_by_slot: dict[str, dict[str, Any]],
         *,
-        scale_factor,
+        scale_factor: float,
         geometry_policy: VectorLayerGeometryPolicy | None = None,
         timings: dict | None = None,
-    ):
+    ) -> dict[str, dict[str, Any]]:
         """Build independent material volumes with bounded parallelism."""
+        native_result = _materialize_native_layer_meshes(
+            slabs_by_slot,
+            geometry_policy=geometry_policy,
+            timings=timings,
+        )
+        if native_result is not None:
+            return native_result
         return materialize_material_meshes(
-            slabs_by_slot, scale_factor=scale_factor,
+            _coalesce_unmerged_slabs(slabs_by_slot),
+            scale_factor=scale_factor,
             geometry_policy=geometry_policy,
             serial_builder=build_vector_layered_volume, timings=timings,
         )

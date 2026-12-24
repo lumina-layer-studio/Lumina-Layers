@@ -1,3 +1,4 @@
+import type { WorkshopInstallSource } from "../runtime/health";
 import type { SerialLeaseHandle } from "../serial/types";
 import { createV3HostApi, type ManagedV3HostApi, type MeasurementJobOffer, type V3PluginHostApi } from "./hostApi";
 import type { V3ContributionSlot } from "./registry";
@@ -13,7 +14,7 @@ export interface V3PluginManifest {
   nativeApi: { min: string; maxExclusive: string };
   requiredCapabilities?: readonly string[];
   optionalCapabilities?: readonly string[];
-  source: "registry" | "local-dev" | "builtin";
+  source: WorkshopInstallSource | "local-dev" | "builtin";
   localDevId?: string;
 }
 

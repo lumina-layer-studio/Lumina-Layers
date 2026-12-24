@@ -1482,7 +1482,7 @@ export function WorkshopPanel({
         entry,
         nativeApi,
         requiredCapabilities,
-        source: module.source === "registry" ? "registry" : "local-dev",
+        source: module.source,
       });
       activeV3InstanceKeyRef.current = instanceKey;
       setActiveV3PluginId(module.module_id);

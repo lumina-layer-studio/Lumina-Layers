@@ -48,6 +48,7 @@ import { WorkshopPanel } from "../workshop/WorkshopPanel";
 import type { ManagedWorkshopProjectStorage } from "../workshop/projectStorage";
 import type { WorkshopFrameProps } from "../workshop/runtime/WorkshopFrame";
 import { useWorkshopStore } from "../workshop/store";
+import { workshopV3Runtime } from "../workshop/v3/loader";
 
 function version(
   value: string,
@@ -1148,5 +1149,93 @@ describe("Workshop installable module manager", () => {
     expect(persisted).not.toContain("privateMatrix");
     expect(persisted).not.toContain("private-mode");
     expect(persisted).not.toContain("private-error");
+  });
+
+  it("opens local and github installed v3 packages using their actual source instead of local-dev", async () => {
+    const activatedManifests: Array<{ id: string; source: string }> = [];
+    const realActivate = workshopV3Runtime.activate.bind(workshopV3Runtime);
+    const activateSpy = vi
+      .spyOn(workshopV3Runtime, "activate")
+      .mockImplementation((manifest) => {
+        activatedManifests.push({ id: manifest.id, source: manifest.source });
+        return realActivate(manifest, {
+          moduleLoader: async (url) => {
+            expect(url).toBe(
+              `/api/workshop/v1/v3/modules/${encodeURIComponent(manifest.id)}/${encodeURIComponent(manifest.version)}/assets/${manifest.entry}`,
+            );
+            return {
+              activate() {},
+              mount(_slot, container) {
+                const node = document.createElement("div");
+                node.textContent = `mounted:${manifest.id}`;
+                container.append(node);
+                return () => node.remove();
+              },
+            };
+          },
+        });
+      });
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () =>
+        new Response(
+          JSON.stringify({
+            installed: {
+              "fixture.v3.local": { entry: "index.js", required_capabilities: ["ui"] },
+              "fixture.v3.github": { entry: "dist/main.js", required_capabilities: ["ui"] },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    try {
+      const localV3 = installed({
+        module_id: "fixture.v3.local",
+        source: "local",
+        active_version: "2.1.0",
+        versions: ["2.1.0"],
+        version_details: [
+          {
+            ...version("2.1.0", []),
+            manifest_version: 3,
+          },
+        ],
+      });
+      const githubV3 = installed({
+        module_id: "fixture.v3.github",
+        source: "github",
+        active_version: "1.4.0",
+        versions: ["1.4.0"],
+        version_details: [
+          {
+            ...version("1.4.0", []),
+            manifest_version: 3,
+          },
+        ],
+      });
+      const api = fakeApi([localV3, githubV3]);
+      renderManager(api);
+
+      const openButtons = await screen.findAllByRole("button", { name: "打开" });
+      expect(openButtons).toHaveLength(2);
+
+      fireEvent.click(openButtons[0]);
+      expect(await screen.findByText("mounted:fixture.v3.local")).toBeInTheDocument();
+
+      fireEvent.click(openButtons[1]);
+      expect(await screen.findByText("mounted:fixture.v3.github")).toBeInTheDocument();
+
+      expect(activatedManifests).toEqual([
+        { id: "fixture.v3.local", source: "local" },
+        { id: "fixture.v3.github", source: "github" },
+      ]);
+      expect(screen.queryByText(/模块操作失败/)).not.toBeInTheDocument();
+    } finally {
+      fetchSpy.mockRestore();
+      activateSpy.mockRestore();
+      await workshopV3Runtime.disposeAll();
+    }
   });
 });

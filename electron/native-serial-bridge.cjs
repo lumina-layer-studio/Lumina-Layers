@@ -934,6 +934,29 @@ function createNativeSerialBridge({
  * main process), the host mints a random webContents-bound `ownerInstanceId`
  * rather than trusting a renderer-supplied ID.
  */
+function evaluateInstalledSerialPluginOwner(catalog, { moduleId, version } = {}) {
+  if (!catalog || typeof catalog !== "object") {
+    return { ok: false, error: "catalog_unavailable" };
+  }
+  const inst = catalog.installed?.[moduleId];
+  if (!inst || !inst.enabled || inst.version !== version) {
+    return { ok: false, error: "serial_owner_not_active" };
+  }
+  const declaredCaps = [];
+  for (const field of [inst.required_capabilities, inst.optional_capabilities]) {
+    if (!Array.isArray(field)) continue;
+    for (const cap of field) {
+      if (typeof cap === "string" && !declaredCaps.includes(cap)) {
+        declaredCaps.push(cap);
+      }
+    }
+  }
+  if (!declaredCaps.includes("serial")) {
+    return { ok: false, error: "serial_capability_not_declared" };
+  }
+  return { ok: true, grantedCapabilities: declaredCaps };
+}
+
 function createHostSerialOwnerAuthorizer({
   probeOwnerId = "host.hardware-probe",
   verifyPluginOwner = null,
@@ -1171,6 +1194,7 @@ module.exports = {
   buildEndpointFingerprint,
   formatSafePortLabel,
   createNativeSerialBridge,
+  evaluateInstalledSerialPluginOwner,
   createHostSerialOwnerAuthorizer,
   createNativeSerialPortPicker,
 };

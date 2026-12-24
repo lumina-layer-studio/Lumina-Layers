@@ -80,6 +80,7 @@ const {
 } = require("./workshop-file-picker.cjs");
 const {
   createNativeSerialBridge,
+  evaluateInstalledSerialPluginOwner,
   createHostSerialOwnerAuthorizer,
   createNativeSerialPortPicker,
 } = require("./native-serial-bridge.cjs");
@@ -1221,49 +1222,7 @@ async function verifyBackendSerialPluginOwner({ moduleId, version }) {
       resolve(null);
     });
   });
-  if (!catalog || typeof catalog !== "object") {
-    return { ok: false, error: "catalog_unavailable" };
-  }
-  const inst = catalog.installed?.[moduleId];
-  if (!inst || !inst.enabled || !inst.intact || inst.version !== version) {
-    return { ok: false, error: "serial_owner_not_active" };
-  }
-  const revKey = `${moduleId}@${version}`;
-  if (catalog.effective_revocations && catalog.effective_revocations[revKey]) {
-    return { ok: false, error: "serial_owner_revoked" };
-  }
-  const installedCaps = Array.isArray(inst.required_capabilities)
-    ? inst.required_capabilities.filter((c) => typeof c === "string")
-    : null;
-  if (inst.source === "registry") {
-    if (!catalog.verified || !catalog.index || !Array.isArray(catalog.index.modules)) {
-      return { ok: false, error: "catalog_unverified" };
-    }
-    const mod = catalog.index.modules.find((m) => m.moduleId === moduleId);
-    const ver = mod?.versions?.find((v) => v.version === version);
-    if (!ver || ver.state === "blocked") {
-      return { ok: false, error: "serial_owner_blocked" };
-    }
-    if (ver.sha256 !== inst.package_sha256 || ver.manifestSha256 !== inst.manifest_sha256) {
-      return { ok: false, error: "serial_owner_digest_mismatch" };
-    }
-    const catalogCaps = Array.isArray(ver.requiredCapabilities)
-      ? ver.requiredCapabilities.filter((c) => typeof c === "string")
-      : [];
-    if (!catalogCaps.includes("serial")) {
-      return { ok: false, error: "serial_capability_not_declared" };
-    }
-    if (installedCaps !== null && !installedCaps.includes("serial")) {
-      return { ok: false, error: "serial_capability_not_declared" };
-    }
-    return { ok: true, grantedCapabilities: catalogCaps };
-  } else if (process.env.LUMINA_WORKSHOP_LOCAL_DEV !== "1") {
-    return { ok: false, error: "serial_owner_unsigned_blocked" };
-  }
-  if (!installedCaps || !installedCaps.includes("serial")) {
-    return { ok: false, error: "serial_capability_not_declared" };
-  }
-  return { ok: true, grantedCapabilities: installedCaps };
+  return evaluateInstalledSerialPluginOwner(catalog, { moduleId, version });
 }
 
 const serialOwnerAuthorizer = createHostSerialOwnerAuthorizer({

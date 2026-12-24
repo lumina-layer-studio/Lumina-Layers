@@ -211,8 +211,15 @@ test('catalog read returns a complete A or B version when catalog.json is replac
   await fs.writeFile(catalogFile, JSON.stringify(versionA));
   const originalOpen = fs.open;
   fs.open = async (...args) => {
+    const isCatalog = String(args[0]).endsWith('catalog.json');
+    if (isCatalog && process.platform === 'win32') {
+      const replacement = `${catalogFile}.next`;
+      await fs.writeFile(replacement, JSON.stringify(versionB));
+      await fs.rename(replacement, catalogFile);
+      return originalOpen(...args);
+    }
     const handle = await originalOpen(...args);
-    if (String(args[0]).endsWith('catalog.json')) {
+    if (isCatalog) {
       const replacement = `${catalogFile}.next`;
       await fs.writeFile(replacement, JSON.stringify(versionB));
       await fs.rename(replacement, catalogFile);

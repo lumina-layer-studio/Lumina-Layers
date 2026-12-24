@@ -62,7 +62,7 @@ def test_published_runtime_analyzes_clipped_curved_stroke_natively(tmp_path) -> 
     )
 
     assert isinstance(outcome, NativeSvgGeometry), outcome
-    assert outcome.native_version == "0.3.5"
+    assert outcome.native_version == "0.3.6"
     assert len(outcome.clipped_shapes) == 1
     assert outcome.clipped_shapes[0]["geometry"].area > 0.0
 
@@ -95,7 +95,7 @@ def test_published_runtime_keeps_description_subtrees_and_rotations_native(
     outcome = analyze_native_svg(str(source), float(width), 0.02)
 
     assert isinstance(outcome, NativeSvgGeometry), outcome
-    assert outcome.native_version == "0.3.5"
+    assert outcome.native_version == "0.3.6"
     assert source.read_bytes() == source_bytes
     assert len(outcome.shape_data) == len(outcome.clipped_shapes) == 2
     background = shapely.box(0, 0, 20, 10).difference(shapely.box(2, 2, 6, 6))

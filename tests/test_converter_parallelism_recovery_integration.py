@@ -30,7 +30,7 @@ from core.task_parallelism_runtime import (
 
 
 def _generate_after_temp_cleanup(image_path: str, lut_path: str, params: dict) -> dict:
-    from core import vector_material_meshing
+    from core import vector_engine, vector_material_meshing
     from core.pipeline import s09_export_3mf, s11_glb_preview
 
     lease_path = current_worker_lease_path()
@@ -42,6 +42,7 @@ def _generate_after_temp_cleanup(image_path: str, lut_path: str, params: dict) -
     output_dir = str(Path(lut_path).parent)
     plan = partial(vector_material_meshing.resolve_task_parallelism_plan, effective_cpu_capacity=2)
     with (
+        patch.object(vector_engine, "_materialize_native_layer_meshes", return_value=None),
         patch.object(vector_material_meshing, "resolve_task_parallelism_plan", plan),
         patch.object(s09_export_3mf, "MODELS_DIR", output_dir),
         patch.object(s11_glb_preview, "OUTPUT_DIR", output_dir),

@@ -16,7 +16,7 @@
 - PostgreSQL backends and migrations remain opt-in. Provision a database
   independently and follow the [server backend guide](server-mode-scaffold.md).
 - Layered meshing, exact dynamic material search, GLB previews and 3MF plate projection use the independent AGPL-3.0-only `lumina-kernels` 0.1.1 PyPI release.
-- Native SVG uses the independent AGPL-3.0-only `lumina-svg-core` 0.3.5 PyPI release.
+- Native SVG uses the independent AGPL-3.0-only `lumina-svg-core` 0.3.6 PyPI release.
   Studio CI installs and verifies the published wheels on Windows, both Mac
   architectures and Linux. Linux x86-64 wheels use manylinux_2_28 / glibc 2.28+;
   Python 3.12/3.13 Mac wheels require macOS 12+, and Python 3.14 requires 14+.
@@ -56,7 +56,7 @@ Linux 资源限额检测、可选 PostgreSQL 后端及本地 GEOS 构建均继�
 桌面窗口启动本机 Python 和 Vite。原生 3MF 元数据来自 FatCat，
 依赖准备方式见桌面源码指南。
 分层网格、动态层数精确求色、GLB 预览和 3MF 盘面投影使用独立项目发布到 PyPI 的 AGPL-3.0-only 运行时
-`lumina-kernels` 0.1.1。SVG 使用独立项目发布到 PyPI 的 AGPLv3 运行时 `lumina-svg-core` 0.3.5，CI 安装并核验
+`lumina-kernels` 0.1.1。SVG 使用独立项目发布到 PyPI 的 AGPLv3 运行时 `lumina-svg-core` 0.3.6，CI 安装并核验
 发布包。Linux x86-64 要求 glibc 2.28+；Mac 的 Python 3.12/3.13 包要求 macOS 12+，
 3.14 要求 macOS 14+。在 Mac 上，完整应用的位图矢量化依赖要求 Apple Silicon 和 macOS 15+。
 Studio 普通安装要求兼容 wheel，不支持的平台会停止安装。

@@ -1366,8 +1366,12 @@ class Slicer3MFWriter:
                 override_build_plate=self.build_plate_id is not None or self._template_build_plate is not None,
             )
 
-        from core.machine_process_overlay import build_lumina_process_settings
+        from core.machine_process_overlay import (
+            build_lumina_process_settings,
+            strip_native_post_compose_settings,
+        )
 
+        compose_settings, _ = strip_native_post_compose_settings(self.settings)
         materials = [
             {
                 "name": name,
@@ -1379,7 +1383,7 @@ class Slicer3MFWriter:
         ]
         request = build_builtin_project_settings_request(
             build_lumina_process_settings(
-                self.settings, nozzle_size=self.nozzle_size, slicer_id=self.slicer,
+                compose_settings, nozzle_size=self.nozzle_size, slicer_id=self.slicer,
                 aliases=process_setting_aliases(self.slicer),
             ),
             materials,
@@ -1609,12 +1613,16 @@ class Slicer3MFWriter:
             ) from exc
         from core.machine_process_overlay import (
             align_native_initial_layer_infill_width,
+            apply_native_post_compose_settings,
             disable_bambu_mixed_color_sublayer,
+            strip_native_post_compose_settings,
         )
 
         if base_project is None:
-            # FatCat preserves this native preset field outside its override contract.
+            # FatCat preserves these native preset fields outside its override contract.
             align_native_initial_layer_infill_width(final_project, self.nozzle_size, self.slicer)
+            _, native_post = strip_native_post_compose_settings(self.settings)
+            apply_native_post_compose_settings(final_project, native_post, self.slicer)
         disable_bambu_mixed_color_sublayer(final_project, self.slicer)
 
         # Layout consumes the exact project produced by the one C++ compose

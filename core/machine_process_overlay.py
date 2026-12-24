@@ -40,6 +40,63 @@ _PROTECTED_LINE_WIDTH_KEYS = (
     "support_line_width",
 )
 
+NATIVE_POST_COMPOSE_PROCESS_FIELDS: frozenset[str] = frozenset({
+    "infill_direction",
+    "internal_solid_infill_pattern",
+    "bottom_shell_thickness",
+    "top_shell_thickness",
+})
+
+_SOLID_INFILL_DIRECTION_SLICERS: frozenset[str] = frozenset({
+    "OrcaSlicer",
+    "AnycubicSlicerNext",
+    "ElegooSlicer",
+    "SnapmakerOrca",
+    "FlashStudio",
+})
+
+
+def strip_native_post_compose_settings(
+    settings: Mapping[str, Any] | None,
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """Separate process fields that FatCat preserves outside its override API."""
+    compose_settings: dict[str, Any] = {}
+    native_settings: dict[str, str] = {}
+    for key, value in (settings or {}).items():
+        if key in NATIVE_POST_COMPOSE_PROCESS_FIELDS and value is not None:
+            native_settings[key] = str(value)
+        else:
+            compose_settings[key] = value
+    return compose_settings, native_settings
+
+
+def apply_native_post_compose_settings(
+    project: dict[str, Any],
+    settings: Mapping[str, str],
+    slicer_id: str,
+) -> None:
+    """Apply native planar infill and shell-floor overrides after FatCat composition."""
+    if not settings:
+        return
+    if slicer_id == "PrusaSlicer":
+        containers = project.get("config_containers")
+        if isinstance(containers, list) and containers and isinstance(containers[0], dict):
+            print_settings = containers[0].get("configuration", {}).get("print_settings")
+            if isinstance(print_settings, dict):
+                if "infill_direction" in settings:
+                    print_settings["fill_angle"] = int(float(settings["infill_direction"]))
+                if "bottom_shell_thickness" in settings:
+                    print_settings["bottom_solid_min_thickness"] = float(settings["bottom_shell_thickness"])
+                if "top_shell_thickness" in settings:
+                    print_settings["top_solid_min_thickness"] = float(settings["top_shell_thickness"])
+        return
+    from utils.fatcat_metadata import set_process_setting
+
+    for key, value in settings.items():
+        set_process_setting(project, key, value, slicer_id)
+    if "infill_direction" in settings and slicer_id in _SOLID_INFILL_DIRECTION_SLICERS:
+        set_process_setting(project, "solid_infill_direction", settings["infill_direction"], slicer_id)
+
 
 def _format_mm(value: float) -> str:
     return f"{value:.2f}".rstrip("0").rstrip(".")

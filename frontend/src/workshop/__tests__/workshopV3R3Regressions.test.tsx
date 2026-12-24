@@ -12,7 +12,7 @@ import { workshopSerialCoordinator, WorkshopSerialCoordinator } from "../serial/
 import { ConverterWorkshopFormSection } from "../v3/ConverterWorkshopFormSection";
 import { useConverterStore } from "../../stores/converter";
 import { ensureWorkshopV3Bootstrapped } from "../v3/bootstrap";
-import { BUILTIN_FRAME_FORM_ID, BUILTIN_FRAME_PROVIDER_ID } from "../v3/builtin/frameReferencePlugin";
+import { activateTestForm, testForm } from "./testFormPlugin";
 import type { DesktopSerialIpcBridge } from "../serial/types";
 
 describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () => {
@@ -28,9 +28,7 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
     delete (navigator as unknown as { serial?: unknown }).serial;
     for (const inst of workshopV3Runtime.listActiveInstances()) {
-      if (inst.manifest.id !== "builtin.picture-frame") {
-        await workshopV3Runtime.dispose(inst.manifest.id);
-      }
+      await workshopV3Runtime.dispose(inst.manifest.id);
     }
     vi.restoreAllMocks();
   });
@@ -559,21 +557,15 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
     expect(useConverterStore.getState().workshopForm?.formId).toBe("missing.plugin/fancy-stand");
     expect(screen.getByRole("button", { name: /打开新建的基础平面副本|Open Flat Copy/i })).toBeTruthy();
 
-    // Batch mode with active builtin picture-frame MUST be blocked (0 batch API calls)
+    expect(screen.getByRole("alert").textContent).not.toContain("missing.plugin");
+    await activateTestForm();
     const fakeFile = new File([new Uint8Array([1, 2, 3])], "a.png", { type: "image/png" });
     useConverterStore.setState({
       batchFiles: [fakeFile],
       batchLoading: false,
       error: null,
       lut_name: "test-lut",
-      workshopForm: {
-        formId: BUILTIN_FRAME_FORM_ID,
-        providerId: BUILTIN_FRAME_PROVIDER_ID,
-        providerVersion: "1.0.0",
-        schemaVersion: 1,
-        params: { borderWidthMm: 8, backplateThicknessMm: 1.6, hangingHoleDiameterMm: 4, frameSlotIndex: 1 },
-        managedAssetRefs: [],
-      },
+      workshopForm: testForm,
     });
     const fetchSpy = vi.fn();
     globalThis.fetch = fetchSpy as unknown as typeof fetch;

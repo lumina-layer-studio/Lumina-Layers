@@ -473,7 +473,7 @@ describe("Workshop installable module manager", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "发现" }));
     expect(
-      await screen.findByText("目录签名验证失败，未显示任何模块。"),
+      await screen.findByText("暂时无法验证创意工坊目录，未显示任何模块。"),
     ).toBeInTheDocument();
     expect(screen.queryByText("测试模块")).not.toBeInTheDocument();
 
@@ -499,6 +499,7 @@ describe("Workshop installable module manager", () => {
       language: "zh" as const,
       status: 502,
       updateLabel: "更新",
+      backLabel: "返回创意工坊",
       message: "插件包暂时无法下载，请检查网络后重试。",
       activeVersion: "当前版本 1.0.0",
       retainedProject: "保留了本地工程",
@@ -508,6 +509,7 @@ describe("Workshop installable module manager", () => {
       language: "en" as const,
       status: 504,
       updateLabel: "Update",
+      backLabel: "Back to Creative Workshop",
       message: "The connection timed out. Check your network and try again.",
       activeVersion: "Current version 1.0.0",
       retainedProject: "Local projects retained",
@@ -573,6 +575,8 @@ describe("Workshop installable module manager", () => {
       connectionFailed = false;
       fireEvent.click(screen.getByRole("button", { name: labels.updateLabel }));
 
+      expect(await screen.findByText("fixture.hello@1.1.0")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: labels.backLabel }));
       expect(await screen.findByText(labels.stagedVersion)).toBeInTheDocument();
       expect(screen.queryByText(labels.message)).not.toBeInTheDocument();
       expect(screen.getByText(labels.activeVersion)).toBeInTheDocument();
@@ -1048,7 +1052,7 @@ describe("Workshop installable module manager", () => {
     );
   });
 
-  it("blocks community and unreviewed module opening in browser mode", async () => {
+  it("allows community and local modules to open in browser mode without a legacy sandbox banner", async () => {
     const api = fakeApi([
       installed(),
       installed({
@@ -1065,12 +1069,13 @@ describe("Workshop installable module manager", () => {
     renderManager(api);
 
     const openButtons = await screen.findAllByRole("button", {
-      name: "仅桌面版可打开",
+      name: "打开",
     });
     expect(openButtons).toHaveLength(3);
-    expect(openButtons.every((button) => button.hasAttribute("disabled"))).toBe(
+    expect(openButtons.every((button) => !button.hasAttribute("disabled"))).toBe(
       true,
     );
+    expect(screen.queryByText(/浏览器限制模式|桌面安全模式/)).not.toBeInTheDocument();
   });
 
   it("opens an official Registry module in browser mode", async () => {

@@ -353,9 +353,10 @@ describe("WorkshopFrame", () => {
   it.each([
     ["official Registry", "registry", true, "browser", true],
     ["official seed", "seed", true, "browser", true],
-    ["community Registry", "registry", false, "browser", false],
-    ["official GitHub", "github", true, "browser", false],
-    ["official local", "local", true, "browser", false],
+    ["community Registry", "registry", false, "browser", true],
+    ["official GitHub", "github", true, "browser", true],
+    ["community GitHub", "github", false, "browser", true],
+    ["local package", "local", false, "browser", true],
     ["desktop community", "registry", false, "desktop-secure", true],
     ["fixture", "fixture", false, "browser", true],
     [
@@ -365,7 +366,7 @@ describe("WorkshopFrame", () => {
       "browser-unsafe-development",
       true,
     ],
-  ] as const)("enforces the browser trust matrix for %s", (
+  ] as const)("allows installed modules to run in browser and desktop modes for %s", (
     _label,
     source,
     official,
@@ -1149,12 +1150,12 @@ describe("WorkshopFrame", () => {
     ["community Registry", "registry", false],
     ["official GitHub", "github", true],
     ["official local", "local", true],
-  ] as const)("requires the secure desktop runtime for %s packages", (
+  ] as const)("loads %s packages in browser mode", async (
     _label,
     source,
     official,
   ) => {
-    const loadBrowserRuntime = vi.fn();
+    const loadBrowserRuntime = vi.fn(async () => "<!doctype html><head></head><script></script>");
     render(
       <WorkshopFrame
         module={installedFixture({
@@ -1166,12 +1167,12 @@ describe("WorkshopFrame", () => {
       />,
     );
 
-    expect(
-      screen.getByText("此模块需要 Lumina 桌面版才能运行"),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("status")).toHaveClass("m-3", "mt-16");
-    expect(loadBrowserRuntime).not.toHaveBeenCalled();
-    expect(screen.queryByTitle("Fixture Hello")).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(loadBrowserRuntime).toHaveBeenCalledWith(
+        "/api/workshop/v1/modules/fixture.hello/1.0.0/runtime",
+      ),
+    );
+    expect(await screen.findByTitle("Fixture Hello")).toBeInTheDocument();
   });
 
   it("keeps official seed modules runnable in browser mode", () => {

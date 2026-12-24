@@ -189,3 +189,94 @@ def test_select_install_candidate_picks_latest_compatible_active_version() -> No
     )
     assert exact is not None
     assert exact.version == "1.0.0"
+
+
+def test_parse_unified_registry_json_with_v1_v2_v3_and_icon_url(tmp_path: Path) -> None:
+    unified = {
+        "generatedAt": "2026-12-24T00:00:00Z",
+        "modules": [
+            {
+                "moduleId": "example.usb-meter",
+                "repository": "https://github.com/example/usb-meter",
+                "official": False,
+                "publisher": "example",
+                "name": {"zh-CN": "Demo USB", "en-US": "Demo USB"},
+                "description": {"zh-CN": "Demo USB", "en-US": "Demo USB"},
+                "versions": [
+                    {
+                        "version": "0.1.0",
+                        "manifestVersion": 3,
+                        "downloadUrl": "https://github.com/example/usb-meter/releases/download/v0.1.0/example.usb-meter-0.1.0.lumina-workshop",
+                        "assetBytes": 498,
+                        "sha256": "a" * 64,
+                        "nativeApi": {"min": "1.0.0", "maxExclusive": "2.0.0"},
+                        "requiredCapabilities": ["serial", "materials", "ui"],
+                        "hardwareMatch": {"device_models": ["demo.meter"]},
+                    }
+                ],
+            },
+            {
+                "moduleId": "kolvum.probe",
+                "repository": "https://github.com/MESFET5198/kolvum-probe-workshop",
+                "official": False,
+                "publisher": "Kolvum",
+                "name": {"zh-CN": "Kolvum 探头", "en-US": "Kolvum Probe"},
+                "description": {"zh-CN": "探头", "en-US": "Probe"},
+                "iconUrl": "https://lumina-layer-studio.github.io/Lumina-Workshop-Registry/icons/kolvum.probe/1.0.1.png",
+                "versions": [
+                    {
+                        "version": "1.0.1",
+                        "manifestVersion": 2,
+                        "downloadUrl": "https://github.com/MESFET5198/kolvum-probe-workshop/releases/download/v1.0.1/kolvum.probe-1.0.1.lumina-workshop",
+                        "assetBytes": 134115,
+                        "sha256": "b" * 64,
+                        "workshopApi": {"min": "1.2.0", "maxExclusive": "2.0.0"},
+                        "luminaVersion": {"min": "2.0.0"},
+                        "permissions": [{"name": "material.import", "reason": "Import"}],
+                        "backendCapabilities": [{"name": "network", "reason": "LAN"}],
+                    }
+                ],
+            },
+        ],
+    }
+    index = parse_registry_index(json.dumps(unified).encode("utf-8"))
+    assert len(index.modules) == 2
+    assert index.modules[0].icon_url is None
+    assert index.modules[0].versions[0].manifest_version == 3
+    assert index.modules[0].versions[0].asset_name == "example.usb-meter-0.1.0.lumina-workshop"
+    assert index.modules[1].icon_url == "https://lumina-layer-studio.github.io/Lumina-Workshop-Registry/icons/kolvum.probe/1.0.1.png"
+    assert index.modules[1].versions[0].manifest_version == 2
+
+    picked_v3 = select_install_candidate(
+        index,
+        "example.usb-meter",
+        lumina_version="2.0.1",
+        workshop_api_version="1.2.0",
+        platform="darwin",
+    )
+    assert picked_v3 is not None
+    assert picked_v3.version == "0.1.0"
+
+
+def test_registry_client_falls_back_from_404_registry_json_to_v1(tmp_path: Path) -> None:
+    snapshot = tmp_path / "snapshot.json"
+    snapshot.write_bytes(_sample_registry_payload(version="1.0.0"))
+    v1_remote = _sample_registry_payload(version="1.2.0")
+    requested_urls: list[str] = []
+
+    def fetch(url: str, _etag: str | None) -> RegistryFetchResponse:
+        requested_urls.append(url)
+        if url.endswith("/registry.json"):
+            return RegistryFetchResponse(status_code=404, body=b"", etag=None)
+        return RegistryFetchResponse(status_code=200, body=v1_remote, etag='"v1-etag"')
+
+    client = RegistryClient(
+        cache_dir=tmp_path / "cache",
+        snapshot_path=snapshot,
+        fetch_bytes=fetch,
+    )
+    result = client.refresh()
+    assert result.source == "remote"
+    assert result.index.modules[0].versions[0].version == "1.2.0"
+    assert requested_urls[0].endswith("/registry.json")
+    assert requested_urls[1].endswith("/registry-v1.json")

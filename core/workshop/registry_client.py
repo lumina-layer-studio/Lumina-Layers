@@ -28,8 +28,9 @@ from .models import (
 
 DEFAULT_REGISTRY_INDEX_URL = (
     "https://lumina-layer-studio.github.io/"
-    "Lumina-Workshop-Registry/registry-v1.json"
+    "Lumina-Workshop-Registry/registry.json"
 )
+LEGACY_REGISTRY_V1_FILENAME = "registry-v1.json"
 MAX_REGISTRY_BYTES = 5 * 1024 * 1024
 MAX_ETAG_BYTES = 1024
 CONNECT_TIMEOUT_SECONDS = 15.0
@@ -84,8 +85,9 @@ def parse_registry_index(payload: bytes) -> RegistryIndex:
 
 def _validate_registry_url(url: str) -> str:
     parsed = urlsplit(url)
+    is_loopback = parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost"}
     if (
-        parsed.scheme != "https"
+        (parsed.scheme != "https" and not is_loopback)
         or not parsed.hostname
         or parsed.username is not None
         or parsed.password is not None
@@ -221,26 +223,40 @@ class RegistryClient:
 
     @property
     def _index_cache_path(self) -> Path:
-        return self._cache_dir / "registry-v1.json"
+        return self._cache_dir / "registry.json"
 
     @property
     def _etag_cache_path(self) -> Path:
+        return self._cache_dir / "registry.etag"
+
+    @property
+    def _legacy_index_cache_path(self) -> Path:
+        return self._cache_dir / LEGACY_REGISTRY_V1_FILENAME
+
+    @property
+    def _legacy_etag_cache_path(self) -> Path:
         return self._cache_dir / "registry-v1.etag"
 
-    def _load_cache(self) -> _CachedRegistry | None:
+    def _load_cache_from(self, index_path: Path, etag_path: Path) -> _CachedRegistry | None:
         try:
             payload = _read_bounded(
-                self._index_cache_path,
+                index_path,
                 MAX_REGISTRY_BYTES,
                 label="Registry cache",
             )
             index = parse_registry_index(payload)
             etag: str | None = None
-            if self._etag_cache_path.is_file():
-                etag = _clean_etag(self._etag_cache_path.read_text(encoding="utf-8", errors="ignore"))
+            if etag_path.is_file():
+                etag = _clean_etag(etag_path.read_text(encoding="utf-8", errors="ignore"))
             return _CachedRegistry(index=index, etag=etag)
         except (WorkshopRegistryError, OSError):
             return None
+
+    def _load_cache(self) -> _CachedRegistry | None:
+        cached = self._load_cache_from(self._index_cache_path, self._etag_cache_path)
+        if cached is not None:
+            return cached
+        return self._load_cache_from(self._legacy_index_cache_path, self._legacy_etag_cache_path)
 
     def _write_cache(self, *, payload: bytes, etag: str | None) -> None:
         _atomic_write(self._index_cache_path, payload)
@@ -275,22 +291,48 @@ class RegistryClient:
         self._write_cache(payload=response.body, etag=response.etag)
         return RegistryRefreshResult(source="remote", verified=True, index=index)
 
+    def load_cached_or_snapshot(self) -> RegistryRefreshResult:
+        """Return cached or bundled catalog without blocking on the network."""
+
+        cache = self._load_cache()
+        if cache is not None:
+            return RegistryRefreshResult(source="cache", verified=True, index=cache.index)
+        try:
+            snapshot = self._load_snapshot()
+        except WorkshopRegistryError as snapshot_error:
+            raise WorkshopRegistryError(
+                "no Workshop Registry catalog is available"
+            ) from snapshot_error
+        return RegistryRefreshResult(source="snapshot", verified=True, index=snapshot)
+
+    def _legacy_v1_url(self) -> str | None:
+        if self._index_url.endswith("/registry.json"):
+            return f"{self._index_url[:-len('/registry.json')]}/{LEGACY_REGISTRY_V1_FILENAME}"
+        return None
+
     def refresh(self) -> RegistryRefreshResult:
-        """Fetch, cache, and return the Registry catalog with cache/snapshot fallback."""
+        """Fetch, cache, and return the Registry catalog with v1 and cache/snapshot fallback."""
 
         cache = self._load_cache()
         self.last_error = None
         try:
             if self._mirror is not None:
-                try:
-                    return self._refresh_from(
-                        partial(_fetch_mirror_bytes, self._mirror),
-                        "registry-v1.json",
-                        None,
-                    )
-                except WorkshopMirrorUnavailable:
-                    pass
-            return self._refresh_from(self._fetch_bytes, self._index_url, cache)
+                for mirror_asset in ("registry.json", LEGACY_REGISTRY_V1_FILENAME):
+                    try:
+                        return self._refresh_from(
+                            partial(_fetch_mirror_bytes, self._mirror),
+                            mirror_asset,
+                            None,
+                        )
+                    except (WorkshopMirrorUnavailable, WorkshopRegistryError):
+                        continue
+            try:
+                return self._refresh_from(self._fetch_bytes, self._index_url, cache)
+            except Exception as primary_exc:
+                legacy_url = self._legacy_v1_url()
+                if legacy_url is None:
+                    raise primary_exc
+                return self._refresh_from(self._fetch_bytes, legacy_url, cache)
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"[:500]
             if cache is not None:
@@ -309,10 +351,29 @@ def _is_compatible(
     *,
     lumina_version: str,
     workshop_api_version: str,
+    host_native_api: str = "1.0.0",
+    platform: str | None = None,
 ) -> bool:
+    if (
+        version.lumina_version is not None
+        and compare_semver(lumina_version, version.lumina_version.minimum) < 0
+    ):
+        return False
+    if version.manifest_version == 3:
+        if version.native_api is None:
+            return False
+        if not (
+            compare_semver(host_native_api, version.native_api.minimum) >= 0
+            and compare_semver(host_native_api, version.native_api.max_exclusive) < 0
+        ):
+            return False
+        if platform is not None and platform not in version.platforms:
+            return False
+        return True
+    if version.workshop_api is None:
+        return False
     return (
-        compare_semver(lumina_version, version.lumina_version.minimum) >= 0
-        and compare_semver(workshop_api_version, version.workshop_api.minimum) >= 0
+        compare_semver(workshop_api_version, version.workshop_api.minimum) >= 0
         and compare_semver(workshop_api_version, version.workshop_api.max_exclusive) < 0
     )
 
@@ -324,6 +385,8 @@ def select_install_candidate(
     lumina_version: str,
     workshop_api_version: str,
     requested_version: str | None = None,
+    host_native_api: str = "1.0.0",
+    platform: str | None = None,
 ) -> RegistryVersion | None:
     """Select one compatible version from the Registry index."""
 
@@ -347,6 +410,8 @@ def select_install_candidate(
             version,
             lumina_version=lumina_version,
             workshop_api_version=workshop_api_version,
+            host_native_api=host_native_api,
+            platform=platform,
         ):
             return version
     return None

@@ -265,3 +265,55 @@ def test_legacy_imtvec_3_3_0_loads_offline_without_sidecar_integrity(tmp_path: P
     broken = client.get(f"/api/workshop/v1/modules/{module_id}/{version}/runtime", headers=headers)
     assert broken.status_code == 503
     assert "reinstall" in broken.json()["detail"].lower()
+
+
+def test_v3_local_install_manifest_fields_no_warning_and_icon_png(tmp_path: Path, monkeypatch, caplog) -> None:
+    data_dir = tmp_path / "workshop"
+    monkeypatch.setenv("LUMINA_WORKSHOP_DATA_DIR", str(data_dir))
+    manifest = {
+        "manifestVersion": 3,
+        "id": "openlab.icon-meter",
+        "version": "1.0.0",
+        "name": {"zh-CN": "图标测色仪", "en-US": "Icon Meter"},
+        "summary": {"zh-CN": "带图标的测色插件", "en-US": "Meter with icon"},
+        "publisher": "OpenLab",
+        "entry": "index.js",
+        "nativeApi": {"min": "1.0.0", "maxExclusive": "2.0.0"},
+        "luminaVersion": {"min": "2.0.0"},
+        "platforms": ["darwin", "web"],
+        "requiredCapabilities": ["serial", "ui"],
+    }
+    parsed = WorkshopManifestV3.model_validate(manifest)
+    assert parsed.publisher == "OpenLab"
+    assert parsed.platforms == ("darwin", "web")
+    assert parsed.lumina_version is not None and parsed.lumina_version.minimum == "2.0.0"
+
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    archive = tmp_path / "openlab.icon-meter-1.0.0.lumina-workshop"
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("manifest.json", json.dumps(manifest))
+        zf.writestr("index.js", "export function activate() {}\n")
+        zf.writestr("assets/icon.png", png_bytes)
+
+    client = TestClient(create_app())
+    with caplog.at_level("WARNING"):
+        with archive.open("rb") as handle:
+            resp = client.post(
+                "/api/workshop/v1/install/local",
+                files={"archive": (archive.name, handle, "application/octet-stream")},
+            )
+    assert resp.status_code == 200
+    assert not any("workshop_module_manifest_read_failed" in r.getMessage() for r in caplog.records)
+    mod = resp.json()["module"]
+    assert mod["version_details"][0]["manifest_version"] == 3
+    assert mod["version_details"][0]["publisher"] == "OpenLab"
+
+    icon_resp = client.get("/api/workshop/v1/modules/openlab.icon-meter/1.0.0/assets/icon.png")
+    assert icon_resp.status_code == 200
+    assert icon_resp.content == png_bytes
+
+    # Non-PNG bytes named icon.png must be rejected with 404
+    bad_icon_path = data_dir / "modules" / "openlab.icon-meter" / "1.0.0" / "assets" / "icon.png"
+    bad_icon_path.write_bytes(b"not-a-png")
+    bad_resp = client.get("/api/workshop/v1/modules/openlab.icon-meter/1.0.0/assets/icon.png")
+    assert bad_resp.status_code == 404

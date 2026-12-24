@@ -97,13 +97,14 @@ export async function verifyV3ModuleBeforeHandoff(
   return verifyInstalledModule(catalog, moduleId, expectedVersion, activeInstanceVersion);
 }
 
-function versionInRange(hostVersion: string, range: { min: string; maxExclusive?: string | null }): boolean {
+function versionInRange(hostVersion: string, range?: { min: string; maxExclusive?: string | null } | null): boolean {
+  if (!range) return true;
   if (compareSemver(hostVersion, range.min) < 0) return false;
   if (range.maxExclusive && compareSemver(hostVersion, range.maxExclusive) >= 0) return false;
   return true;
 }
 
-function detectClientPlatform(): "darwin" | "win32" | "linux" | "web" {
+export function detectClientPlatform(): "darwin" | "win32" | "linux" | "web" {
   if (typeof window === "undefined") return "web";
   const hasElectron = Boolean((window as unknown as { electronAPI?: unknown }).electronAPI);
   if (!hasElectron) return "web";
@@ -140,9 +141,10 @@ export function matchHardwareCandidatesLocally(
       if (
         regVer
         && regVer.hardwareMatch?.device_models?.includes(deviceModel)
-        && (regVer.platforms ?? []).includes(platform)
+        && (regVer.platforms ?? ["darwin", "win32", "linux", "web"]).includes(platform)
         && versionInRange(hostNativeApi, regVer.nativeApi)
         && versionInRange(hostLuminaVersion, regVer.luminaVersion)
+        && (regVer.requiredCapabilities ?? []).includes("serial")
         && (regVer.requiredCapabilities ?? []).every((c) => SUPPORTED_CAPS.has(c))
       ) {
         matchedInstalled = true;
@@ -169,9 +171,10 @@ export function matchHardwareCandidatesLocally(
 
     const eligible = mod.versions.filter((ver) => {
       if (!ver.hardwareMatch?.device_models?.includes(deviceModel)) return false;
-      if (!(ver.platforms ?? []).includes(platform)) return false;
+      if (!(ver.platforms ?? ["darwin", "win32", "linux", "web"]).includes(platform)) return false;
       if (!versionInRange(hostNativeApi, ver.nativeApi)) return false;
       if (!versionInRange(hostLuminaVersion, ver.luminaVersion)) return false;
+      if (!(ver.requiredCapabilities ?? []).includes("serial")) return false;
       if (!(ver.requiredCapabilities ?? []).every((c) => SUPPORTED_CAPS.has(c))) return false;
       return ver.state === undefined || ver.state === "active";
     });
@@ -470,8 +473,8 @@ export const HardwareConnectBar: React.FC<HardwareConnectBarProps> = ({
       if (!response.ok) {
         setStatusMessage(
           isZh
-            ? `已识别型号 ${outcome.identity.deviceModel}，但暂无法读取本地签名目录。`
-            : `Identified ${outcome.identity.deviceModel}, but the verified catalog is unavailable.`,
+            ? `已识别型号 ${outcome.identity.deviceModel}，但暂无法读取插件目录。`
+            : `Identified ${outcome.identity.deviceModel}, but the Workshop catalog is unavailable.`,
         );
         return;
       }

@@ -385,6 +385,7 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
     };
 
     render(<WorkshopPanel api={mockApi as never} runtimeMode="browser-restricted" />);
+    fireEvent.click(screen.getByRole("button", { name: /连接测色硬件|Connect Colorimeter/i }));
 
     const identifyBtn = await screen.findByRole("button", { name: /连接 \/ 识别测色硬件|Connect \/ Identify Colorimeter/i });
     fireEvent.click(identifyBtn);
@@ -497,6 +498,7 @@ describe("Workshop v3 R3 Regressions (P0-01, P1-04, P1-05, P1-07, P1-10)", () =>
     };
 
     render(<WorkshopPanel api={mockApi as never} runtimeMode="browser-restricted" />);
+    fireEvent.click(screen.getByRole("button", { name: /连接测色硬件|Connect Colorimeter/i }));
 
     const identifyBtn = await screen.findByRole("button", { name: /连接 \/ 识别测色硬件|Connect \/ Identify Colorimeter/i });
     fireEvent.click(identifyBtn);

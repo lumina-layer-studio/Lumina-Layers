@@ -15,7 +15,7 @@ SVG_NAMESPACE = "http://www.w3.org/2000/svg"
 GRID_SIDE = 32
 CELL_USER_UNITS = 500
 POINTS_PER_PATH = 64
-FIXTURE_PATH = REPO_ROOT / "native/lumina-svg-core/benchmarks/supported_scale_fixture.svg"
+FIXTURE_PATH = REPO_ROOT / "tests/fixtures/native_svg/supported_scale_fixture.svg"
 
 
 def _outline(variant: int) -> str:

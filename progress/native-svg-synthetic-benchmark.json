@@ -8,7 +8,7 @@
       ],
       "classification": "alpha_compositing",
       "clip_count": 0,
-      "path": "native/lumina-svg-core/benchmarks/alpha_compositing_fixture.svg",
+      "path": "tests/fixtures/native_svg/alpha_compositing_fixture.svg",
       "path_count": 0,
       "stroke_count": 0,
       "stroke_only_count": 0,
@@ -84,13 +84,13 @@
     ],
     "classification": "owned_synthetic_scale",
     "clip_count": 0,
-    "path": "native/lumina-svg-core/benchmarks/supported_scale_fixture.svg",
+    "path": "tests/fixtures/native_svg/supported_scale_fixture.svg",
     "path_count": 1024,
     "provenance": {
       "classification": "owned_synthetic_scale",
       "fixture": {
         "byte_size": 1359706,
-        "path": "native/lumina-svg-core/benchmarks/supported_scale_fixture.svg",
+        "path": "tests/fixtures/native_svg/supported_scale_fixture.svg",
         "path_count": 1024
       },
       "schema_version": 2,

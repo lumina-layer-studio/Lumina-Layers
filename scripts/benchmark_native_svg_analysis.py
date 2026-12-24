@@ -47,23 +47,23 @@ from core.vector_engine import (  # noqa: E402
 )
 SUPPORTED_SCALE_FIXTURE = (
     REPO_ROOT
-    / "native"
-    / "lumina-svg-core"
-    / "benchmarks"
+    / "tests"
+    / "fixtures"
+    / "native_svg"
     / "supported_scale_fixture.svg"
 )
 SUPPORTED_SCALE_PROVENANCE = (
     REPO_ROOT
-    / "native"
-    / "lumina-svg-core"
-    / "benchmarks"
+    / "tests"
+    / "fixtures"
+    / "native_svg"
     / "supported_scale_fixture_provenance.json"
 )
 ALPHA_COMPOSITING_FIXTURE = (
     REPO_ROOT
-    / "native"
-    / "lumina-svg-core"
-    / "benchmarks"
+    / "tests"
+    / "fixtures"
+    / "native_svg"
     / "alpha_compositing_fixture.svg"
 )
 LARGE_REGRESSION_MINIMUM_BYTES = 50 * 1024 * 1024

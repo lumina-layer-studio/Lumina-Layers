@@ -1,40 +1,46 @@
-"""Native SVG wheels include and execute the compensation extension."""
+"""Installed lumina-svg-core wheel includes and executes the compensation extension."""
 
-import importlib.util
+import importlib.metadata
 import json
 from pathlib import Path
 import subprocess
 import sys
-import zipfile
 
+import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location(
-    "svg_compensation_wheel_verifier",
-    ROOT / "native/lumina-svg-core/tools/verify_wheel.py",
-)
-verifier = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(verifier)
 
 
-@pytest.mark.parametrize("missing", ["_lumina_svg_compensation.so", "THIRD_PARTY_LICENSES/ChromaPrint3D.txt"])
-def test_wheel_cannot_ship_without_compensation_or_its_license(tmp_path, missing):
-    wheel = tmp_path / "incomplete.whl"
-    names = ["_lumina_svg_core.so", "_lumina_svg_compensation.so", "LICENSE", "THIRD_PARTY_NOTICES.md"]
-    names += [f"THIRD_PARTY_LICENSES/{name}.txt" for name in (
-        "Clipper2", "FreeType-Project", "LunaSVG", "PlutoVG", "stb", "pybind11", "ChromaPrint3D",
-    )]
-    with zipfile.ZipFile(wheel, "w") as archive:
-        for name in names:
-            if name != missing:
-                archive.writestr(f"lumina_svg_core/{name}", "test archive entry")
-    with pytest.raises(AssertionError):
-        verifier.verify_wheel(wheel)
+def test_installed_wheel_ships_compensation_extension_and_licenses():
+    files = {str(entry).replace("\\", "/") for entry in (importlib.metadata.files("lumina-svg-core") or ())}
+    assert any(
+        Path(name).name.startswith("_lumina_svg_compensation")
+        and name.endswith((".pyd", ".so"))
+        for name in files
+    )
+    assert "lumina_svg_core/THIRD_PARTY_NOTICES.md" in files
+    for license_name in (
+        "Clipper2.txt",
+        "FreeType-Project.txt",
+        "LunaSVG.txt",
+        "PlutoVG.txt",
+        "stb.txt",
+        "pybind11.txt",
+        "ChromaPrint3D.txt",
+    ):
+        assert f"lumina_svg_core/THIRD_PARTY_LICENSES/{license_name}" in files
 
 
 def test_installed_wheel_exercises_real_compensation():
-    verifier.verify_installed_compensation()
+    from lumina_svg_core._lumina_svg_compensation import find_holes_mm
+
+    shell = np.array([[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]])
+    hole = np.array([[4.8, 4.8], [4.8, 5.2], [5.2, 5.2], [5.2, 4.8]])
+    patches, coverage = find_holes_mm([shell, hole], 0.5, 0.0)
+    assert len(patches) == len(coverage) == 1
+    assert patches[0][0].dtype == np.float64
+    assert not coverage[0][1]
 
 
 def test_cli_exercises_compensation_before_server_start():

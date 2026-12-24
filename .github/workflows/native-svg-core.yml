@@ -6,7 +6,6 @@ on:
   pull_request:
     branches: [dev-refactor, main]
     paths:
-      - "native/lumina-svg-core/**"
       - "core/vector*"
       - "core/svg*"
       - "core/native_svg*"

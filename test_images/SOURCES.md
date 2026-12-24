@@ -9,7 +9,7 @@ Current raster benchmark defaults use the project's synthetic color-block
 input `LUT_Stress_Test_HD.png`. The native SVG scale fixture is generated
 from analytic radial polygons by
 `scripts/build_native_svg_supported_fixture.py`; its provenance is recorded
-under `native/lumina-svg-core/benchmarks/`.
+under `tests/fixtures/native_svg/`.
 
 Previously recorded performance reports keep their original input names and
 measurements as historical evidence. Synthetic-workload results use separate

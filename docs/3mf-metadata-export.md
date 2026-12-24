@@ -89,7 +89,7 @@ It preserves Windows long paths and exact machine queries, and supports explicit
 Lumina resolves only the selected machine's native dependencies during export.
 Maintainer builds use the public
 [`MOVIBALE/fatcat-metadata`](https://github.com/MOVIBALE/fatcat-metadata) root
-project at source revision `151305f31f9437e45e8cbd4f9874a8ea20cc8db5` and pins
+project at source revision `b42fd08855cf825b64efcf12f78f49451d8aa6c2` and pins
 the writer contract in
 `scripts/fatcat_packaging_contract.py`; build and installation steps are in
 [the desktop setup guide](desktop-electron.md).
@@ -110,7 +110,7 @@ Snapmaker U1 还会按各耗材实际选中的预挤出量
 预留空间，并给黏附特性不同的材料分别留出擦料区。
 维护者从公开仓库
 [`MOVIBALE/fatcat-metadata`](https://github.com/MOVIBALE/fatcat-metadata) 的根项目构建，
-源码提交固定为 `151305f31f9437e45e8cbd4f9874a8ea20cc8db5`，并在
+源码提交固定为 `b42fd08855cf825b64efcf12f78f49451d8aa6c2`，并在
 `scripts/fatcat_packaging_contract.py` 维护 writer 合同；构建与安装步骤见
 [桌面环境指南](desktop-electron.md)。
 

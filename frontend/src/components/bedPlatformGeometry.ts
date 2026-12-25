@@ -63,7 +63,7 @@ export function attachBedSilkscreenSheen(
 
   const uniforms: BedSilkscreenSheenUniforms = {
     uLogoBounds: { value: new THREE.Vector4(0.32, 0.44, 0.68, 0.56) },
-    uBedInnerColor: { value: new THREE.Color("#d4d8de") },
+    uBedInnerColor: { value: new THREE.Color() },
     uSheenProgress: { value: -1 },
     uSheenStrength: { value: 0 },
   };

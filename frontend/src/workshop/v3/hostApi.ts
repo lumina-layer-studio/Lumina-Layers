@@ -148,9 +148,27 @@ export interface V3HostOpticalApi {
   ): Promise<readonly { r: number; g: number; b: number }[]>;
 }
 
+export interface WorkshopHostUiContext {
+  readonly theme: "light" | "dark";
+  readonly locale: "zh" | "en";
+  readonly language: "zh" | "en";
+  readonly printerBed: { readonly width: number; readonly height: number; readonly name: string };
+  readonly printerBedMm: { readonly width: number; readonly height: number };
+  readonly artworkSnapshot: {
+    readonly hasImage: boolean;
+    readonly widthMm: number;
+    readonly heightMm: number;
+    readonly aspectRatio: number | null;
+    readonly previewUrl: string | null;
+    readonly fileName: string | null;
+  } | null;
+}
+
 export interface V3HostUiApi {
   register(contribution: V3UiContribution): () => void;
   notify(level: "info" | "success" | "warning" | "error", message: string): void;
+  getContext(): WorkshopHostUiContext;
+  subscribeContext(listener: (context: WorkshopHostUiContext) => void): () => void;
 }
 
 export interface V3HostStorageApi {
@@ -188,6 +206,8 @@ export interface CreateV3HostApiOptions {
   fetchImpl?: typeof fetch;
   getWorkflowSnapshot?: () => WorkflowSnapshot;
   subscribeWorkflowSnapshot?: (listener: (snapshot: WorkflowSnapshot) => void) => () => void;
+  getUiContext?: () => WorkshopHostUiContext;
+  subscribeUiContext?: (listener: (context: WorkshopHostUiContext) => void) => () => void;
   onNotify?: (level: "info" | "success" | "warning" | "error", message: string) => void;
 }
 
@@ -220,6 +240,31 @@ function validateMaterialPayload(payload: Record<string, unknown>): void {
       // Values > 1.0 (fluorescence) are explicitly preserved and NEVER clamped.
     }
   }
+}
+
+const DEFAULT_HOST_UI_CONTEXT: WorkshopHostUiContext = Object.freeze({
+  theme: "light",
+  locale: "zh",
+  language: "zh",
+  printerBed: Object.freeze({ width: 256, height: 256, name: "256×256 mm" }),
+  printerBedMm: Object.freeze({ width: 256, height: 256 }),
+  artworkSnapshot: null,
+});
+
+export function hostUiContextEqual(a: WorkshopHostUiContext, b: WorkshopHostUiContext): boolean {
+  if (a === b) return true;
+  if (
+    a.theme !== b.theme || a.locale !== b.locale || a.language !== b.language
+    || a.printerBed.width !== b.printerBed.width || a.printerBed.height !== b.printerBed.height
+    || a.printerBed.name !== b.printerBed.name
+    || a.printerBedMm.width !== b.printerBedMm.width || a.printerBedMm.height !== b.printerBedMm.height
+  ) return false;
+  const aa = a.artworkSnapshot;
+  const ba = b.artworkSnapshot;
+  if (aa === ba) return true;
+  if (!aa || !ba) return false;
+  return aa.hasImage === ba.hasImage && aa.widthMm === ba.widthMm && aa.heightMm === ba.heightMm
+    && aa.aspectRatio === ba.aspectRatio && aa.previewUrl === ba.previewUrl && aa.fileName === ba.fileName;
 }
 
 export function createV3HostApi(options: CreateV3HostApiOptions): ManagedV3HostApi {
@@ -436,6 +481,30 @@ export function createV3HostApi(options: CreateV3HostApiOptions): ManagedV3HostA
     notify(level, message) {
       assertActive("ui");
       options.onNotify?.(level, String(message).slice(0, 240));
+    },
+    getContext() {
+      assertActive("ui");
+      return options.getUiContext ? options.getUiContext() : DEFAULT_HOST_UI_CONTEXT;
+    },
+    subscribeContext(listener) {
+      assertActive("ui");
+      if (!options.subscribeUiContext) return () => {};
+      let lastContext = options.getUiContext ? options.getUiContext() : DEFAULT_HOST_UI_CONTEXT;
+      let active = true;
+      const unsub = options.subscribeUiContext((nextContext) => {
+        if (!active || revoked) return;
+        if (hostUiContextEqual(lastContext, nextContext)) return;
+        lastContext = nextContext;
+        listener(nextContext);
+      });
+      const cleanup = () => {
+        if (!active) return;
+        active = false;
+        unsub();
+        unsubscribers.delete(cleanup);
+      };
+      unsubscribers.add(cleanup);
+      return cleanup;
     },
   };
 

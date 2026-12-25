@@ -775,6 +775,7 @@ export function WorkshopPanel({
 
       const capabilities = verified.requiredCapabilities ?? [];
       if (!capabilities.includes("serial")) throw new Error("serial_capability_not_declared");
+      await ensureWorkshopV3Bootstrapped();
       const instanceKey = active?.instanceKey ?? await workshopV3Runtime.activate({
         manifestVersion: 3,
         id: candidate.module_id,
@@ -1475,6 +1476,7 @@ export function WorkshopPanel({
           maxExclusive: detail.workshop_api_max_exclusive,
         };
       }
+      await ensureWorkshopV3Bootstrapped();
       const instanceKey = await workshopV3Runtime.activate({
         manifestVersion: 3,
         id: module.module_id,

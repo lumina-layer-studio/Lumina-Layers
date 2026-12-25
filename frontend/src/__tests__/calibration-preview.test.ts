@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { calibrationPreview } from "../utils/calibrationPreview";
+import { calibrationCardTexture } from "../utils/calibrationCardArtwork";
 
 describe("calibration thumbnails", () => {
   it("samples actual, paired black and white substrate readings in their original order", () => {
@@ -14,6 +15,23 @@ describe("calibration thumbnails", () => {
     expect(preview.white).toEqual(layers.map((v) => `#64${v}08`));
     expect(preview.boardThicknessMm).toBe(2.96);
     expect(black[0]).toEqual([0, 4, 110]);
+  });
+
+  it("renders 9 measured patches as a large vertical single-column gradient strip on each substrate", () => {
+    const black = Array.from({ length: 9 }, (_, i) => [i * 10, 20, 30]);
+    const white = Array.from({ length: 9 }, (_, i) => [230, 200, i * 10]);
+    const preview = calibrationPreview({ kind: "materials", display: { preview_swatches: { black, white } } });
+    const svg = decodeURIComponent(calibrationCardTexture(preview).split(",")[1]);
+    const boards = [...new DOMParser().parseFromString(svg, "image/svg+xml").querySelectorAll("g")];
+    expect(boards).toHaveLength(2);
+    for (const [side, board] of boards.entries()) {
+      const cells = [...board.querySelectorAll("path")].slice(1);
+      const expected = side ? white : black;
+      expect(cells).toHaveLength(9);
+      expect(cells.map((cell) => cell.getAttribute("fill"))).toEqual(
+        expected.map((rgb) => "#" + rgb.map((v) => v.toString(16).padStart(2, "0")).join("")),
+      );
+    }
   });
 
   it("falls back to an illustrative color without manufacturing black or white substrate measurements", () => {

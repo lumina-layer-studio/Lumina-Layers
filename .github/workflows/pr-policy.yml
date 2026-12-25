@@ -1,0 +1,54 @@
+name: PR Policy Check
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  check-attribution:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check pull request attribution
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const patterns = [
+              /co-authored-by:\s*[^\n]*\bclaude\b/i,
+              /@anthropic\.com\b/i,
+              /generated\s+with[^\n]*claude\s*code/i,
+              /\bclaude-code\b/i,
+              /\banthropic-ai\b/i,
+            ];
+            const hit = (text) => patterns.some((re) => re.test(text || ""));
+            const findings = [];
+            if (hit(pr.title) || hit(pr.body)) {
+              findings.push("pull request description");
+            }
+            const commits = await github.paginate(github.rest.pulls.listCommits, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: pr.number,
+              per_page: 100,
+            });
+            for (const c of commits) {
+              const fields = [
+                c.commit?.message,
+                c.commit?.author?.name,
+                c.commit?.author?.email,
+                c.commit?.committer?.name,
+                c.commit?.committer?.email,
+              ].join("\n");
+              if (hit(fields)) {
+                findings.push(`commit ${c.sha.slice(0, 7)}`);
+              }
+            }
+            if (findings.length > 0) {
+              core.setFailed(
+                `This repository does not accept pull requests generated or co-authored by Anthropic / Claude tools (matched in: ${findings.join(", ")}).`
+              );
+            }

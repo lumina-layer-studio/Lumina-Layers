@@ -11,18 +11,26 @@ import { disposeMeshResources } from "../utils/threeDisposal";
 import { resolveBedPlatformColors } from "./themeConfig";
 import {
   LUMINA_BED_MARK_URL,
+  computeBedTextureLayout,
   createBedTextureRequest,
   stageBedTextureReplacement,
 } from "./bedPlatformTexture";
 import {
   BED_BODY_MATERIAL_INDEX,
   BED_SURFACE_MATERIAL_INDEX,
+  attachBedSilkscreenSheen,
   computeBedPreviewCameraPose,
   createBedPlatformMesh,
   createFallbackBedGeometry,
   loadNativeBedGeometrySource,
   prepareNativeBedGeometry,
 } from "./bedPlatformGeometry";
+
+const BED_SHEEN_INITIAL_DELAY_MS = 1400;
+const BED_SHEEN_SWEEP_DURATION_MS = 2200;
+const BED_SHEEN_REST_INTERVAL_MS = 5600;
+const BED_SHEEN_STRENGTH_LIGHT = 0.18;
+const BED_SHEEN_STRENGTH_DARK = 0.15;
 
 function useBedImage(source: string | null): { image: HTMLImageElement | null; ready: boolean } {
   const [loaded, setLoaded] = useState<{ source: string; image: HTMLImageElement | null } | null>(null);
@@ -213,10 +221,27 @@ export default function BedPlatform({
     return mesh;
   }, [bedDims, nativeBedGeometry]);
 
+  const isEmptyBed =
+    !modelUrl &&
+    !previewGlbUrl &&
+    batchPreviewItems.length === 0 &&
+    !surfaceModelActive;
+
   useLayoutEffect(() => {
     onReadyChange?.(false);
     let active = true;
     const material = bedMesh.material[BED_SURFACE_MATERIAL_INDEX];
+    const sheenUniforms = attachBedSilkscreenSheen(material);
+    const layout = computeBedTextureLayout(bedDims.w, bedDims.h);
+    const bounds = layout.branding.centerLogoUvBounds;
+    sheenUniforms.uLogoBounds.value.set(
+      bounds.minU,
+      bounds.minV,
+      bounds.maxU,
+      bounds.maxV,
+    );
+    sheenUniforms.uBedInnerColor.value.set(bedColors.bedInner);
+
     bedMesh.material[BED_BODY_MATERIAL_INDEX].color.set(bedColors.bedBase);
     bedMesh.userData.gridVisible = gridVisible;
     const request = createBedTextureRequest({
@@ -224,7 +249,9 @@ export default function BedPlatform({
       heightMm: bedDims.h,
       colors: bedColors,
       gridVisible,
+      isDark: theme === "dark",
       luminaMarkDataUrl: imageElementToDataUrl(luminaMarkImage),
+      luminaMarkImage,
       slicerLogoDataUrl: imageElementToDataUrl(slicerLogoImage),
       slicerLogoAspectRatio: slicerLogoImage
         ? (slicerLogoImage.naturalWidth || 1) /
@@ -252,6 +279,7 @@ export default function BedPlatform({
     bedDims.w,
     bedMesh,
     gridVisible,
+    theme,
     luminaMarkImage,
     slicerLogoImage,
     luminaMarkReady,
@@ -260,6 +288,76 @@ export default function BedPlatform({
     invalidate,
     onReadyChange,
   ]);
+
+  // Whisper-subtle diagonal satin sheen across the centered silkscreen while the bed is empty.
+  // Stays completely idle (zero invalidate calls) during rest periods and whenever a model is loaded.
+  useEffect(() => {
+    const material = bedMesh.material[BED_SURFACE_MATERIAL_INDEX];
+    const sheenUniforms = attachBedSilkscreenSheen(material);
+    if (!isEmptyBed) {
+      if (sheenUniforms.uSheenProgress.value >= 0 || sheenUniforms.uSheenStrength.value > 0) {
+        sheenUniforms.uSheenProgress.value = -1;
+        sheenUniforms.uSheenStrength.value = 0;
+        invalidate();
+      }
+      return;
+    }
+
+    sheenUniforms.uSheenStrength.value =
+      theme === "dark" ? BED_SHEEN_STRENGTH_DARK : BED_SHEEN_STRENGTH_LIGHT;
+
+    let cancelled = false;
+    let timerId: number | null = null;
+    let rafId: number | null = null;
+
+    const clearScheduled = () => {
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    };
+
+    const scheduleNextSweep = (delayMs: number) => {
+      if (cancelled) return;
+      timerId = window.setTimeout(() => {
+        timerId = null;
+        if (cancelled) return;
+        if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+          scheduleNextSweep(BED_SHEEN_REST_INTERVAL_MS);
+          return;
+        }
+        const startedAt = performance.now();
+        const step = (now: number) => {
+          if (cancelled) return;
+          const elapsed = now - startedAt;
+          if (elapsed >= BED_SHEEN_SWEEP_DURATION_MS) {
+            sheenUniforms.uSheenProgress.value = -1;
+            invalidate();
+            scheduleNextSweep(BED_SHEEN_REST_INTERVAL_MS);
+            return;
+          }
+          const t = elapsed / BED_SHEEN_SWEEP_DURATION_MS;
+          const eased = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+          sheenUniforms.uSheenProgress.value = eased;
+          invalidate();
+          rafId = window.requestAnimationFrame(step);
+        };
+        rafId = window.requestAnimationFrame(step);
+      }, delayMs);
+    };
+
+    scheduleNextSweep(BED_SHEEN_INITIAL_DELAY_MS);
+
+    return () => {
+      cancelled = true;
+      clearScheduled();
+      sheenUniforms.uSheenProgress.value = -1;
+    };
+  }, [bedMesh, isEmptyBed, theme, invalidate]);
 
   useEffect(() => {
     return () => {

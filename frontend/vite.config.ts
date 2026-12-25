@@ -145,7 +145,7 @@ export default defineConfig({
     writeBundle({ dir }) {
       // The desktop packager stages public/fonts separately, including licenses.
       if (dir) {
-        for (const asset of ["favicon.ico", "data-license.html", "hdr/studio_small_09_1k.hdr"])
+        for (const asset of ["favicon.ico", "lumina-mark.png", "data-license.html", "hdr/studio_small_09_1k.hdr"])
           cpSync("public/" + asset, dir + "/" + asset)
       }
     },

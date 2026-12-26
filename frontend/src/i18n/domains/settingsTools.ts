@@ -440,21 +440,21 @@ export const settingsToolsTranslations: Record<string, TranslationEntry> = {
     zh: "构建采用稀疏存储，内存只随实际可达配方数增长（与档位无关），极致档也不会爆内存；查找时间会随档位略有增加，但通常仍是毫秒级。改动后旧缓存不会被覆盖，首次点击「构建」时会产生对应分辨率的新缓存文件。",
     en: "Builds use sparse storage, so memory grows with the number of physically reachable recipes (not with the tier) — even the ultra tiers stay lightweight. Per-lookup time grows mildly with tier but typically stays in the millisecond range. Existing caches are not overwritten — the first build at a new resolution produces a separate cache file.",
   },
-  "settings.material_delta_e00_tolerance_heading": {
+  "settings.material_cam16_ucs_tolerance_heading": {
     zh: "动态叠层颜色容差",
     en: "Dynamic-layer color tolerance",
   },
-  "settings.material_delta_e00_tolerance_description": {
+  "settings.material_cam16_ucs_tolerance_description": {
     zh: "控制动态材料模式可用多少综合色差换取更短的有效配方。",
     en: "Controls how much color difference dynamic material mode may trade for a shorter effective recipe.",
   },
-  "settings.material_delta_e00_tolerance_label": {
-    zh: "动态叠层 ΔE00 容差",
-    en: "Dynamic-layer ΔE00 tolerance",
+  "settings.material_cam16_ucs_tolerance_label": {
+    zh: "动态叠层 CAM16-UCS 容差",
+    en: "Dynamic-layer CAM16-UCS tolerance",
   },
-  "settings.material_delta_e00_tolerance_hint": {
-    zh: "程序先求出范围内的精确 CIEDE2000 最佳值，再选择不超过最佳值加此容差的最短配方。允许范围 0.0–5.0，步进 0.1。",
-    en: "The solver first finds the exact CIEDE2000 optimum in range, then chooses the shortest recipe no worse than that optimum plus this tolerance. Allowed range: 0.0–5.0 in 0.1 steps.",
+  "settings.material_cam16_ucs_tolerance_hint": {
+    zh: "程序先求出范围内的精确 CAM16-UCS 最佳值，再选择不超过最佳值加此容差的最短配方。允许范围 0.0–5.0，步进 0.1。",
+    en: "The solver first finds the exact CAM16-UCS optimum in range, then chooses the shortest recipe no worse than that optimum plus this tolerance. Allowed range: 0.0–5.0 in 0.1 steps.",
   },
   "settings.svg_pixels_per_mm_heading": {
     zh: "SVG 清晰度",

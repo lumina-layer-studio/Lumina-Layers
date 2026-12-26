@@ -117,7 +117,7 @@ export type ConvertPreviewRequest = ConvertSourceSelection & {
   material_dynamic_layer_count_enabled?: boolean;
   material_min_layer_count?: number;
   material_max_layer_count?: number;
-  material_delta_e00_tolerance?: number;
+  material_cam16_ucs_tolerance?: number;
   large_format_enabled?: boolean;
   replacement_regions?: ColorReplacementItem[];
   surface_model_file_id?: string;
@@ -445,7 +445,7 @@ export interface DynamicMaterialLayerCapOption {
   matched_srgb: [number, number, number];
   actual_recipe_top_to_bottom: number[];
   print_recipe_top_to_bottom: number[];
-  delta_e00: number;
+  cam16_ucs_distance: number;
 }
 
 /** Exact dynamic material recipe metadata returned for one target color. */
@@ -456,18 +456,18 @@ export interface DynamicMaterialRecipe {
   padding_layer_count: number;
   actual_recipe_top_to_bottom: number[];
   print_recipe_top_to_bottom: number[];
-  selected_delta_e00: number;
-  best_range_delta_e00: number;
-  fixed_max_delta_e00: number;
-  delta_e00_sacrifice: number;
+  selected_cam16_ucs_distance: number;
+  best_range_cam16_ucs_distance: number;
+  fixed_max_cam16_ucs_distance: number;
+  cam16_ucs_distance_sacrifice: number;
   layer_cap_options: DynamicMaterialLayerCapOption[];
 }
 
-/** Pixel-weighted exact Delta-E00 result at one effective-layer cap. */
+/** Pixel-weighted exact CAM16-UCS result at one effective-layer cap. */
 export interface MaterialLayerBenefitPoint {
   max_effective_layer_count: number;
-  weighted_mean_delta_e00: number;
-  marginal_delta_e00_reduction: number;
+  weighted_mean_cam16_ucs_distance: number;
+  marginal_cam16_ucs_distance_reduction: number;
 }
 
 /** Pixel population represented by a dynamic layer benefit curve. */
@@ -2225,7 +2225,7 @@ export interface BatchConvertParams {
   material_dynamic_layer_count_enabled?: boolean;
   material_min_layer_count?: number;
   material_max_layer_count?: number;
-  material_delta_e00_tolerance?: number;
+  material_cam16_ucs_tolerance?: number;
   separate_backing?: boolean;
   target_width_mm: number;
   spacer_thick: number;
@@ -2521,7 +2521,7 @@ export interface SelectionMutationRequest {
   color_hexes?: string[];
   gradient_group_index?: number;
   gradient_region_index?: number;
-  /** CIEDE2000 tolerance for ``color-range-toggle`` (0 = exact colour). */
+  /** CAM16-UCS tolerance for ``color-range-toggle`` (0 = exact colour). */
   color_tolerance?: number;
   brush_radius?: number;
   brush_points?: Array<{ x: number; y: number }>;
@@ -2681,7 +2681,7 @@ export interface UserSettings {
   enable_solver_cache_grid_selection: boolean;
   solver_cache_grid_resolution: 64 | 128 | 256 | 512 | 1024 | 2048;
   svg_pixels_per_mm: number;
-  material_delta_e00_tolerance: number;
+  material_cam16_ucs_tolerance: number;
   auto_replace_gradient_banding: boolean;
   /** Desktop save-dialog default folder; empty = OS default. 桌面版保存对话框默认文件夹。 */
   generated_file_directory?: string;
@@ -2894,7 +2894,7 @@ export interface SimilarRecipesRequest {
 export interface SimilarRecipeItem {
   hex: string;
   rgb: [number, number, number];
-  delta_e00: number;
+  cam16_ucs_distance: number;
   recipe: number[];
   /**
    * ``lut`` (measured LUT entry) and ``image`` (color already in the image)

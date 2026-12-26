@@ -56,7 +56,7 @@ const SHARED_SETTINGS: UserSettings = {
   enable_solver_cache_grid_selection: false,
   solver_cache_grid_resolution: 64,
   svg_pixels_per_mm: 10,
-  material_delta_e00_tolerance: 0.5,
+  material_cam16_ucs_tolerance: 0.5,
   auto_replace_gradient_banding: false,
 };
 

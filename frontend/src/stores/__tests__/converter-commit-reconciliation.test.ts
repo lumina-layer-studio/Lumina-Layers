@@ -502,10 +502,10 @@ describe("editor commit receipt business-state reconciliation", () => {
       padding_layer_count: 0,
       actual_recipe_top_to_bottom: [0, 0, 0, 0, 0],
       print_recipe_top_to_bottom: [0, 0, 0, 0, 0],
-      selected_delta_e00: 0,
-      best_range_delta_e00: 0,
-      fixed_max_delta_e00: 0,
-      delta_e00_sacrifice: 0,
+      selected_cam16_ucs_distance: 0,
+      best_range_cam16_ucs_distance: 0,
+      fixed_max_cam16_ucs_distance: 0,
+      cam16_ucs_distance_sacrifice: 0,
       layer_cap_options: [
         {
           max_effective_layer_count: 5,
@@ -513,7 +513,7 @@ describe("editor commit receipt business-state reconciliation", () => {
           matched_srgb: [1, 2, 3] as [number, number, number],
           actual_recipe_top_to_bottom: [0, 0, 0, 0, 0],
           print_recipe_top_to_bottom: [0, 0, 0, 0, 0],
-          delta_e00: 0,
+          cam16_ucs_distance: 0,
         },
       ],
     };
@@ -545,8 +545,8 @@ describe("editor commit receipt business-state reconciliation", () => {
         material_layer_benefit_curve: [
           {
             max_effective_layer_count: 5,
-            weighted_mean_delta_e00: 0,
-            marginal_delta_e00_reduction: 0,
+            weighted_mean_cam16_ucs_distance: 0,
+            marginal_cam16_ucs_distance_reduction: 0,
           },
         ],
         material_layer_benefit_scope: "automatic_pixels",

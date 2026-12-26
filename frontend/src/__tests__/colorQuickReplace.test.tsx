@@ -65,8 +65,8 @@ const RESPONSE: SimilarRecipesResponse = {
   layer_order: "Top2Bottom",
   predictive_available: true,
   items: [
-    { hex: "#ca0202", rgb: [202, 2, 2], delta_e00: 0.8, recipe: [1, 1, 0], source: "lut", in_image: true },
-    { hex: "#c40606", rgb: [196, 6, 6], delta_e00: 2.4, recipe: [1, 0, 1], source: "predictive", in_image: false },
+    { hex: "#ca0202", rgb: [202, 2, 2], cam16_ucs_distance: 0.8, recipe: [1, 1, 0], source: "lut", in_image: true },
+    { hex: "#c40606", rgb: [196, 6, 6], cam16_ucs_distance: 2.4, recipe: [1, 0, 1], source: "predictive", in_image: false },
   ],
 };
 
@@ -246,8 +246,8 @@ describe("ColorQuickReplacePanel", () => {
       ...RESPONSE,
       predictive_available: false,
       items: [
-        { hex: "#c80000", rgb: [200, 0, 0], delta_e00: 0, recipe: [1, 1], source: "image", in_image: true },
-        { hex: "#cc0402", rgb: [204, 4, 2], delta_e00: 1.9, recipe: [2, 1], source: "image", in_image: true },
+        { hex: "#c80000", rgb: [200, 0, 0], cam16_ucs_distance: 0, recipe: [1, 1], source: "image", in_image: true },
+        { hex: "#cc0402", rgb: [204, 4, 2], cam16_ucs_distance: 1.9, recipe: [2, 1], source: "image", in_image: true },
       ],
     });
     useConverterStore.setState({ source_version: "material" });
@@ -322,5 +322,6 @@ describe("SelectionToolPicker", () => {
       useConverterStore.getState().setSelectionTool("color-range");
     });
     expect(screen.getByTestId("color-range-tolerance-control")).toBeInTheDocument();
+    expect(within(screen.getByTestId("color-range-tolerance-control")).getByText("CAM16-UCS")).toBeInTheDocument();
   });
 });

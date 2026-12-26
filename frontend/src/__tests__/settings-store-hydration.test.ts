@@ -278,28 +278,28 @@ describe("settings store hydration and base-layer modifier wiring", () => {
     );
   });
 
-  it("material Delta-E00 tolerance defaults to 0.5 and normalizes finite setter input", async () => {
+  it("material CAM16-UCS tolerance defaults to 0.5 and normalizes finite setter input", async () => {
     const { settingsStoreModule, artifactModule } = await loadStores();
     const { useSettingsStore } = settingsStoreModule;
 
-    expect(settingsStoreModule.DEFAULT_SETTINGS.materialDeltaE00Tolerance).toBe(
+    expect(settingsStoreModule.DEFAULT_SETTINGS.materialCam16UcsTolerance).toBe(
       0.5,
     );
 
-    useSettingsStore.getState().setMaterialDeltaE00Tolerance(0.56);
-    expect(useSettingsStore.getState().materialDeltaE00Tolerance).toBe(0.6);
+    useSettingsStore.getState().setMaterialCam16UcsTolerance(0.56);
+    expect(useSettingsStore.getState().materialCam16UcsTolerance).toBe(0.6);
 
-    useSettingsStore.getState().setMaterialDeltaE00Tolerance(99);
-    expect(useSettingsStore.getState().materialDeltaE00Tolerance).toBe(5);
+    useSettingsStore.getState().setMaterialCam16UcsTolerance(99);
+    expect(useSettingsStore.getState().materialCam16UcsTolerance).toBe(5);
 
-    useSettingsStore.getState().setMaterialDeltaE00Tolerance(-1);
-    expect(useSettingsStore.getState().materialDeltaE00Tolerance).toBe(0);
+    useSettingsStore.getState().setMaterialCam16UcsTolerance(-1);
+    expect(useSettingsStore.getState().materialCam16UcsTolerance).toBe(0);
 
-    useSettingsStore.getState().setMaterialDeltaE00Tolerance(Number.NaN);
-    expect(useSettingsStore.getState().materialDeltaE00Tolerance).toBe(0.5);
+    useSettingsStore.getState().setMaterialCam16UcsTolerance(Number.NaN);
+    expect(useSettingsStore.getState().materialCam16UcsTolerance).toBe(0.5);
 
-    useSettingsStore.getState().setMaterialDeltaE00Tolerance(Number.POSITIVE_INFINITY);
-    expect(useSettingsStore.getState().materialDeltaE00Tolerance).toBe(0.5);
+    useSettingsStore.getState().setMaterialCam16UcsTolerance(Number.POSITIVE_INFINITY);
+    expect(useSettingsStore.getState().materialCam16UcsTolerance).toBe(0.5);
     expect(artifactModule.invalidatePreviewArtifacts).toHaveBeenCalledTimes(5);
   });
 
@@ -316,7 +316,7 @@ describe("settings store hydration and base-layer modifier wiring", () => {
 
     expect(settingsStoreModule.useSettingsStore.getState()).toMatchObject({
       theme: "dark",
-      materialDeltaE00Tolerance: 0.5,
+      materialCam16UcsTolerance: 0.5,
     });
   });
 
@@ -326,12 +326,12 @@ describe("settings store hydration and base-layer modifier wiring", () => {
     [-1, 0],
     ["not-a-number", 0.5],
   ])(
-    "normalizes persisted material Delta-E00 tolerance %s to %s",
+    "normalizes persisted material CAM16-UCS tolerance %s to %s",
     async (persistedValue, expectedValue) => {
       localStorage.setItem(
         "lumina-settings",
         JSON.stringify({
-          state: { materialDeltaE00Tolerance: persistedValue },
+          state: { materialCam16UcsTolerance: persistedValue },
           version: 1,
         }),
       );
@@ -340,7 +340,7 @@ describe("settings store hydration and base-layer modifier wiring", () => {
 
       expect(
         settingsStoreModule.useSettingsStore.getState()
-          .materialDeltaE00Tolerance,
+          .materialCam16UcsTolerance,
       ).toBe(expectedValue);
     },
   );
@@ -379,7 +379,7 @@ describe("settings store hydration and base-layer modifier wiring", () => {
       enableCompletionNotifications: true,
       solverCacheGridResolution: 512,
       svgPixelsPerMm: 22.5,
-      materialDeltaE00Tolerance: 1.2,
+      materialCam16UcsTolerance: 1.2,
     });
 
     await settingsStoreModule.useSettingsStore.getState().syncToBackend();
@@ -392,7 +392,7 @@ describe("settings store hydration and base-layer modifier wiring", () => {
         enable_completion_notifications: true,
         solver_cache_grid_resolution: 512,
         svg_pixels_per_mm: 22.5,
-        material_delta_e00_tolerance: 1.2,
+        material_cam16_ucs_tolerance: 1.2,
       }),
     );
   });
@@ -414,7 +414,7 @@ describe("settings store hydration and base-layer modifier wiring", () => {
         enable_solver_cache_grid_selection: true,
         solver_cache_grid_resolution: 1024,
         svg_pixels_per_mm: 18.4,
-        material_delta_e00_tolerance: 1.1,
+        material_cam16_ucs_tolerance: 1.1,
         auto_replace_gradient_banding: true,
       });
 
@@ -430,9 +430,73 @@ describe("settings store hydration and base-layer modifier wiring", () => {
       enableSolverCacheGridSelection: true,
       solverCacheGridResolution: 1024,
       svgPixelsPerMm: 18.4,
-      materialDeltaE00Tolerance: 1.1,
+      materialCam16UcsTolerance: 1.1,
       autoReplaceGradientBanding: true,
     });
+  });
+
+  it("migrates legacy localStorage and backend tolerance keys without overwriting explicit zero", async () => {
+    localStorage.setItem(
+      "lumina-settings",
+      JSON.stringify({
+        state: { materialDeltaE00Tolerance: 0 },
+        version: 1,
+      }),
+    );
+
+    const settingsStoreModule = await import("../stores/settingsStore");
+    const systemApi = await import("../api/system");
+    expect(
+      settingsStoreModule.useSettingsStore.getState().materialCam16UcsTolerance,
+    ).toBe(0);
+    // Backend default must not overwrite migrated explicit zero.
+    settingsStoreModule.useSettingsStore
+      .getState()
+      .hydrateDeviceSettingsFromBackend({
+        material_cam16_ucs_tolerance: 1.4,
+      });
+    expect(
+      settingsStoreModule.useSettingsStore.getState().materialCam16UcsTolerance,
+    ).toBe(0);
+
+    await settingsStoreModule.useSettingsStore.getState().syncToBackend();
+    const sentPayload = vi.mocked(systemApi.saveSettings).mock.calls.at(-1)?.[0] as unknown as Record<
+      string,
+      unknown
+    >;
+    expect(sentPayload.material_cam16_ucs_tolerance).toBe(0);
+    expect("material_delta_e00_tolerance" in sentPayload).toBe(false);
+
+    // Fresh store hydrates legacy backend key only when canonical key is absent.
+    localStorage.clear();
+    vi.resetModules();
+    const fresh = await loadStores();
+    fresh.settingsStoreModule.useSettingsStore
+      .getState()
+      .hydrateDeviceSettingsFromBackend({
+        material_delta_e00_tolerance: 0.9,
+      } as never);
+    expect(
+      fresh.settingsStoreModule.useSettingsStore.getState()
+        .materialCam16UcsTolerance,
+    ).toBe(0.9);
+  });
+
+  it("prefers canonical localStorage tolerance over stale legacy key", async () => {
+    localStorage.setItem(
+      "lumina-settings",
+      JSON.stringify({
+        state: {
+          materialDeltaE00Tolerance: 0.2,
+          materialCam16UcsTolerance: 1.3,
+        },
+        version: 1,
+      }),
+    );
+    const settingsStoreModule = await import("../stores/settingsStore");
+    expect(
+      settingsStoreModule.useSettingsStore.getState().materialCam16UcsTolerance,
+    ).toBe(1.3);
   });
 
   it("persists the desktop default save folder through backend sync", async () => {

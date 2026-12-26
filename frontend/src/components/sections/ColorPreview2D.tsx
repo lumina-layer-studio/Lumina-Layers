@@ -1068,10 +1068,10 @@ export default function ColorPreview2D({
         return;
       }
 
-      // Colour-range picks toggle every visible block within the ΔE00
+      // Colour-range picks toggle every visible block within the CAM16-UCS
       // tolerance. The server resolves the clicked colour, so no local
       // flood-fill placeholder is drawn (see DESIGN.md "No approximate flash").
-      // 颜色范围选择：切换与点击色 ΔE00 不超过容差的全部可见色块；由服务端
+      // 颜色范围选择：切换与点击色 CAM16-UCS 不超过容差的全部可见色块；由服务端
       // 解析点击色，不绘制近似的本地占位轮廓。
       if (selectionTool === 'color-range') {
         void applySelectionMutation({

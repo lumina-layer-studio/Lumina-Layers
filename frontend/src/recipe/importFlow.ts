@@ -19,6 +19,7 @@ import {
   RECIPE_IMPORT_WARNING_SPATIAL_EDITS_NOT_SERIALIZED,
   restoreConverterRecipe,
 } from "./importRecipe";
+import { readMaterialTolerance } from "./dynamicMaterialMetadata";
 import { hasLuminaRecipe } from "./pngMetadata";
 import type { LuminaRecipe } from "./types";
 import type { RestoreResult } from "./importRecipe";
@@ -272,7 +273,7 @@ export function applyImport(
       externalSpoolPaletteKey({ ...DEFAULT_STATE, ...restoreResult.state }), conv.device.external_spool_material,
     ),
     svgPixelsPerMm: conv.base.svg_pixels_per_mm ?? defaults.svgPixelsPerMm,
-    materialDeltaE00Tolerance: conv.source?.material_delta_e00_tolerance ?? defaults.materialDeltaE00Tolerance,
+    materialCam16UcsTolerance: readMaterialTolerance(conv.source) ?? defaults.materialCam16UcsTolerance,
     enableBaseLayerHeightModifier: conv.device.enable_base_layer_height_modifier ?? defaults.enableBaseLayerHeightModifier,
     enableWipeTowerAutoPlacement: conv.device.enable_wipe_tower_auto_placement ?? defaults.enableWipeTowerAutoPlacement,
   }, printerOptions) : defaults;

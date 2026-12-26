@@ -24,7 +24,7 @@ import { evaluateWorkshopFormExportGuard } from "../../workshop/v3/workflowBridg
 import { buildPreviewParamsWithWorkshopForm } from "../../stores/converter/requests";
 import { buildConversionSourceParams } from "../../stores/converter/sources";
 import type { ConverterState } from "../../stores/converter/types";
-import { DEFAULT_SETTINGS, useSettingsStore, withExternalSpoolSelection } from "../../stores/settingsStore";
+import { DEFAULT_SETTINGS, migrateLegacyMaterialToleranceSetting, useSettingsStore, withExternalSpoolSelection } from "../../stores/settingsStore";
 import { rememberDerivedImageSource, resolveSourceFile } from "../../utils/sourceFileOrigins";
 import { getSvgImageRotation, restoreSvgImageRotation, SVG_ROTATION_MODEL_VERSION, type ImageRotationDegrees } from "../../utils/imageRotation";
 import { fileAsset, projectFile } from "../assets";
@@ -198,7 +198,7 @@ function portableNativeBrand(state: ConverterState): NativeBrandGroup | null {
 
 function payloadOf(document: WorkflowDocument): ConverterPayload {
   if (document.kind !== KIND || ![1, SCHEMA].includes(document.schemaVersion)) throw new Error("Unsupported converter project version");
-  const value = document.schemaVersion === 1 ? legacyConverterPayload(document) : document.payload as unknown as ConverterPayload;
+  let value = document.schemaVersion === 1 ? legacyConverterPayload(document) : document.payload as unknown as ConverterPayload;
   if (!value.recipe || !value.files || !value.model || !value.editor || !value.settings || !Array.isArray(value.files.batch)) {
     throw new Error("Converter project is incomplete");
   }
@@ -214,6 +214,7 @@ function payloadOf(document: WorkflowDocument): ConverterPayload {
         || ![90, 180, 270].includes(rotation.degrees)) throw new Error("Invalid SVG rotation source");
     }
   }
+  value = { ...value, settings: migrateLegacyMaterialToleranceSetting(value.settings) as ProjectConverterSettings };
   for (const key of PROJECT_SETTING_KEYS) {
     const actual = value.settings[key];
     const expected = DEFAULT_SETTINGS[key];

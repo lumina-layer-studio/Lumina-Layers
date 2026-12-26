@@ -1,6 +1,6 @@
 import type { MaterialGamutAccuracy } from "../../api/types";
 import { useI18n } from "../../i18n/context";
-import { deltaEQualityKey } from "../colorQuickReplace/recipeSuggestionUtils";
+import { matchQualityKey } from "../colorQuickReplace/recipeSuggestionUtils";
 import { groupHeaderClass, wellPadClass } from "../ui/panelPrimitives";
 import LightnessRangeStrip from "./LightnessRangeStrip";
 import { formatDeltaE } from "./format";
@@ -40,7 +40,7 @@ export default function MatchAccuracyList({ accuracy }: { accuracy: MaterialGamu
                     {t("material_gamut_delta_e_unit")}
                   </span>
                 </span>
-                <span className="text-xs text-slate-500 dark:text-slate-400">{t(deltaEQualityKey(entry.mean_delta_e))}</span>
+                <span className="text-xs text-slate-500 dark:text-slate-400">{t(matchQualityKey(entry.mean_delta_e))}</span>
               </dd>
             )}
           </div>

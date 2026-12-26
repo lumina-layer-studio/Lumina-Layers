@@ -248,14 +248,14 @@ describe("SettingsPanel base-layer-height modifier", () => {
     useI18nSpy.mockRestore();
   });
 
-  it("renders the persisted dynamic material Delta-E00 tolerance slider contract", async () => {
+  it("renders the persisted dynamic material CAM16-UCS tolerance slider contract", async () => {
     renderPanel();
     fireEvent.click(
       screen.getByRole("button", { name: /转换与精度/ }),
     );
 
     const slider = await screen.findByRole("slider", {
-      name: "动态叠层 ΔE00 容差",
+      name: "动态叠层 CAM16-UCS 容差",
     });
     expect(slider).toHaveAttribute("min", "0");
     expect(slider).toHaveAttribute("max", "5");
@@ -263,10 +263,10 @@ describe("SettingsPanel base-layer-height modifier", () => {
 
     fireEvent.change(slider, { target: { value: "1.26" } });
 
-    expect(useSettingsStore.getState().materialDeltaE00Tolerance).toBe(1.3);
+    expect(useSettingsStore.getState().materialCam16UcsTolerance).toBe(1.3);
     expect(
       screen.getByRole("textbox", {
-        name: "动态叠层 ΔE00 容差 value",
+        name: "动态叠层 CAM16-UCS 容差 value",
       }),
     ).toHaveValue("1.3");
   });

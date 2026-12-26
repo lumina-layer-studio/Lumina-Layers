@@ -76,7 +76,8 @@ export interface BugReportContextPayload {
   material_dynamic_layer_count_enabled?: boolean | null;
   material_min_layer_count?: number | null;
   material_max_layer_count?: number | null;
-  material_delta_e00_tolerance?: number | null;
+  material_dynamic?: import("../recipe/types").ConverterRecipeMaterialDynamic | null;
+  material_cam16_ucs_tolerance?: number | null;
   material_layer_height_mm: number | null;
   material_backing_material_dir_name: string | null;
   /** Client-local preference used to name ordinary single-item 3MF downloads. */

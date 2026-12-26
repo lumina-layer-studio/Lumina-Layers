@@ -15,7 +15,8 @@ vi.mock("../components/ui/CustomRecipeDialog", () => ({
   default: () => null,
 }));
 
-import type { PaletteEntry } from "../api/types";
+import { editorCommitResultStateFromResponse } from "../stores/converter/editorState";
+import type { EditorCommitResult, PaletteEntry } from "../api/types";
 import PalettePanel from "../components/sections/PalettePanel";
 import { DEFAULT_STATE, useConverterStore } from "../stores/converter";
 
@@ -42,10 +43,10 @@ const PERMUTED_RECIPES = [
     padding_layer_count: 1,
     actual_recipe_top_to_bottom: [1, 0, 1, 0, 1, 0, 1, 0],
     print_recipe_top_to_bottom: [1, 0, 1, 0, 1, 0, 1, 0, 0],
-    selected_delta_e00: 2.22,
-    best_range_delta_e00: 2.11,
-    fixed_max_delta_e00: 2.05,
-    delta_e00_sacrifice: 0.11,
+    selected_cam16_ucs_distance: 2.22,
+    best_range_cam16_ucs_distance: 2.11,
+    fixed_max_cam16_ucs_distance: 2.05,
+    cam16_ucs_distance_sacrifice: 0.11,
     layer_cap_options: [],
   },
   {
@@ -55,10 +56,10 @@ const PERMUTED_RECIPES = [
     padding_layer_count: 4,
     actual_recipe_top_to_bottom: [1, 2, 1, 2, 1],
     print_recipe_top_to_bottom: [1, 2, 1, 2, 1, 0, 0, 0, 0],
-    selected_delta_e00: 1.23,
-    best_range_delta_e00: 0.9,
-    fixed_max_delta_e00: 0.98,
-    delta_e00_sacrifice: 0.33,
+    selected_cam16_ucs_distance: 1.23,
+    best_range_cam16_ucs_distance: 0.9,
+    fixed_max_cam16_ucs_distance: 0.98,
+    cam16_ucs_distance_sacrifice: 0.33,
     layer_cap_options: [],
   },
 ];
@@ -76,19 +77,52 @@ function resetStore(): void {
 describe("dynamic material palette presentation", () => {
   beforeEach(resetStore);
 
+  it("renders the curve and palette after reconciling a legacy receipt", () => {
+    useConverterStore.setState({ sessionId: "legacy" });
+    const receipt = {
+      material_dynamic_recipes: [{
+        target_srgb: [17, 34, 51],
+        matched_srgb: [68, 85, 102],
+        actual_layer_count: 5,
+        padding_layer_count: 4,
+        actual_recipe_top_to_bottom: [1, 2, 1, 2, 1],
+        print_recipe_top_to_bottom: [1, 2, 1, 2, 1, 0, 0, 0, 0],
+        selected_delta_e00: 1.23,
+        best_range_delta_e00: 0.9,
+        fixed_max_delta_e00: 0.98,
+        delta_e00_sacrifice: 0.33,
+        layer_cap_options: [],
+      }],
+      material_layer_benefit_curve: [{
+        max_effective_layer_count: 5,
+        weighted_mean_delta_e00: 0.23,
+        marginal_delta_e00_reduction: 0,
+      }],
+    } as unknown as EditorCommitResult;
+    useConverterStore.setState(editorCommitResultStateFromResponse(
+      useConverterStore.getState(), "legacy", "replace", receipt,
+    ));
+
+    render(<PalettePanel />);
+    expect(screen.getByRole("button", { name: /颜色 abcdef/ }))
+      .toHaveAccessibleName(/当前 CAM16-UCS 1\.23/);
+    expect(screen.getByRole("region", { name: "全图层数收益" }))
+      .toHaveTextContent(/CAM16-UCS.*0\.23/);
+  });
+
   it("joins deliberately permuted recipes by target RGB and shows every exact metric", () => {
     useConverterStore.setState({
       materialDynamicRecipes: PERMUTED_RECIPES,
       materialLayerBenefitCurve: [
         {
           max_effective_layer_count: 5,
-          weighted_mean_delta_e00: 3.4,
-          marginal_delta_e00_reduction: 0,
+          weighted_mean_cam16_ucs_distance: 3.4,
+          marginal_cam16_ucs_distance_reduction: 0,
         },
         {
           max_effective_layer_count: 6,
-          weighted_mean_delta_e00: 3.1,
-          marginal_delta_e00_reduction: 0.3,
+          weighted_mean_cam16_ucs_distance: 3.1,
+          marginal_cam16_ucs_distance_reduction: 0.3,
         },
       ],
     } as never);
@@ -100,9 +134,9 @@ describe("dynamic material palette presentation", () => {
     });
     expect(firstTargetCard).toHaveAccessibleName(/实际层数 5/);
     expect(firstTargetCard).toHaveAccessibleName(/节省层数 4/);
-    expect(firstTargetCard).toHaveAccessibleName(/当前 ΔE00 1\.23/);
-    expect(firstTargetCard).toHaveAccessibleName(/固定最大层数 ΔE00 0\.98/);
-    expect(firstTargetCard).toHaveAccessibleName(/范围最佳 ΔE00 0\.90/);
+    expect(firstTargetCard).toHaveAccessibleName(/当前 CAM16-UCS 1\.23/);
+    expect(firstTargetCard).toHaveAccessibleName(/固定最大层数 CAM16-UCS 0\.98/);
+    expect(firstTargetCard).toHaveAccessibleName(/范围最佳 CAM16-UCS 0\.90/);
     expect(firstTargetCard).toHaveAccessibleName(/容差损失 0\.33/);
     expect(within(firstTargetCard).getByText("实际层数")).toBeInTheDocument();
     expect(within(firstTargetCard).getByText("5")).toBeInTheDocument();
@@ -111,7 +145,7 @@ describe("dynamic material palette presentation", () => {
       name: /颜色 112233/,
     });
     expect(secondTargetCard).toHaveAccessibleName(/实际层数 8/);
-    expect(secondTargetCard).toHaveAccessibleName(/当前 ΔE00 2\.22/);
+    expect(secondTargetCard).toHaveAccessibleName(/当前 CAM16-UCS 2\.22/);
 
     expect(
       screen.getByRole("region", { name: "全图层数收益" }),
@@ -132,8 +166,8 @@ describe("dynamic material palette presentation", () => {
       materialLayerBenefitCurve: [
         {
           max_effective_layer_count: 5,
-          weighted_mean_delta_e00: 3.4,
-          marginal_delta_e00_reduction: 0,
+          weighted_mean_cam16_ucs_distance: 3.4,
+          marginal_cam16_ucs_distance_reduction: 0,
         },
       ],
     } as never);
@@ -142,7 +176,7 @@ describe("dynamic material palette presentation", () => {
 
     const region = screen.getByRole("region", { name: "全图层数收益" });
     expect(within(region).getByText("5 层")).toBeInTheDocument();
-    expect(within(region).getByText("平均 ΔE00 3.40")).toBeInTheDocument();
+    expect(within(region).getByText("平均 CAM16-UCS 3.40")).toBeInTheDocument();
     expect(within(region).getByText("起始层数")).toBeInTheDocument();
   });
 
@@ -151,8 +185,8 @@ describe("dynamic material palette presentation", () => {
       materialLayerBenefitCurve: [
         {
           max_effective_layer_count: 5,
-          weighted_mean_delta_e00: 3.4,
-          marginal_delta_e00_reduction: 0,
+          weighted_mean_cam16_ucs_distance: 3.4,
+          marginal_cam16_ucs_distance_reduction: 0,
         },
       ],
       materialLayerBenefitScope: "automatic_pixels",
@@ -171,18 +205,18 @@ describe("dynamic material palette presentation", () => {
       materialLayerBenefitCurve: [
         {
           max_effective_layer_count: 5,
-          weighted_mean_delta_e00: 3.4,
-          marginal_delta_e00_reduction: 0,
+          weighted_mean_cam16_ucs_distance: 3.4,
+          marginal_cam16_ucs_distance_reduction: 0,
         },
         {
           max_effective_layer_count: 6,
-          weighted_mean_delta_e00: 3.4,
-          marginal_delta_e00_reduction: 0,
+          weighted_mean_cam16_ucs_distance: 3.4,
+          marginal_cam16_ucs_distance_reduction: 0,
         },
         {
           max_effective_layer_count: 7,
-          weighted_mean_delta_e00: 3.15,
-          marginal_delta_e00_reduction: 0.25,
+          weighted_mean_cam16_ucs_distance: 3.15,
+          marginal_cam16_ucs_distance_reduction: 0.25,
         },
       ],
     } as never);
@@ -199,18 +233,18 @@ describe("dynamic material palette presentation", () => {
       materialLayerBenefitCurve: [
         {
           max_effective_layer_count: 5,
-          weighted_mean_delta_e00: 3.4,
-          marginal_delta_e00_reduction: 0,
+          weighted_mean_cam16_ucs_distance: 3.4,
+          marginal_cam16_ucs_distance_reduction: 0,
         },
         {
           max_effective_layer_count: 6,
-          weighted_mean_delta_e00: 3.1,
-          marginal_delta_e00_reduction: 0.3,
+          weighted_mean_cam16_ucs_distance: 3.1,
+          marginal_cam16_ucs_distance_reduction: 0.3,
         },
         {
           max_effective_layer_count: 7,
-          weighted_mean_delta_e00: 2.9,
-          marginal_delta_e00_reduction: 0.2,
+          weighted_mean_cam16_ucs_distance: 2.9,
+          marginal_cam16_ucs_distance_reduction: 0.2,
         },
       ],
     } as never);

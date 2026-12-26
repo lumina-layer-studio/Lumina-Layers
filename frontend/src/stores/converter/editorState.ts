@@ -1,4 +1,5 @@
 import type { ColorReplacementItem, EditorCommitResult, RecipeOverrideItem } from "../../api/types";
+import { normalizeLegacyDynamicMaterialAliases } from "../../recipe/dynamicMaterialMetadata";
 import { colorRemapToReplacementRegions } from "../../utils/colorUtils";
 import { normalizeResourceUrl } from "../../utils/resourceUrl";
 import type {
@@ -271,8 +272,14 @@ export function editorCommitResultStateFromResponse(
   if (result.can_redo !== undefined && result.can_redo !== null) {
     updates.historyCanRedo = result.can_redo;
   }
-  const dynamicRecipes = result.material_dynamic_recipes;
-  const benefitCurve = result.material_layer_benefit_curve;
+  const dynamicRecipes = normalizeLegacyDynamicMaterialAliases(
+    result.material_dynamic_recipes,
+    "receipt",
+  );
+  const benefitCurve = normalizeLegacyDynamicMaterialAliases(
+    result.material_layer_benefit_curve,
+    "receipt",
+  );
   const hasDynamicRecipes = dynamicRecipes !== undefined && dynamicRecipes !== null;
   const hasBenefitCurve = benefitCurve !== undefined && benefitCurve !== null;
   if (hasDynamicRecipes) {

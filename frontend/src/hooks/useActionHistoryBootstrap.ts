@@ -93,7 +93,7 @@ function readSnapshot(): WorkflowSnapshot {
       externalSpoolMaterial: isConverterActive ? externalSpoolMaterial(converter, settings) : undefined,
       maxBytes: Number.POSITIVE_INFINITY,
       svgPixelsPerMm: settings.svgPixelsPerMm,
-      materialDeltaE00Tolerance: settings.materialDeltaE00Tolerance,
+      materialCam16UcsTolerance: converter.projectSettings?.materialCam16UcsTolerance ?? settings.materialCam16UcsTolerance,
       enableWipeTowerAutoPlacement: settings.enableWipeTowerAutoPlacement,
     }),
   };

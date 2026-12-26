@@ -8,7 +8,7 @@ import { useI18n } from "../../i18n/context";
 import Button from "../ui/Button";
 import { cx, wellClass } from "../ui/panelPrimitives";
 import {
-  deltaEQualityKey,
+  matchQualityKey,
   describeRecipeLayers,
   type RecipeChannel,
 } from "./recipeSuggestionUtils";
@@ -28,9 +28,9 @@ const SOURCE_PILL: Partial<Record<SimilarRecipeItem["source"], { labelKey: strin
 };
 
 const QUALITY_TEXT_CLASS: Record<string, string> = {
-  quick_replace_delta_e_close: "text-emerald-700 dark:text-emerald-300",
-  quick_replace_delta_e_near: "text-amber-700 dark:text-amber-300",
-  quick_replace_delta_e_far: "text-slate-500 dark:text-slate-400",
+  color_match_close: "text-emerald-700 dark:text-emerald-300",
+  color_match_near: "text-amber-700 dark:text-amber-300",
+  color_match_far: "text-slate-500 dark:text-slate-400",
 };
 
 /** Marks a suggested color that already appears in the current image. */
@@ -98,7 +98,7 @@ export default function SimilarRecipeList({
   return (
     <ul className="flex flex-col gap-1.5" data-testid="quick-replace-recipe-list">
       {items.map((item) => {
-        const qualityKey = deltaEQualityKey(item.delta_e00);
+        const qualityKey = matchQualityKey(item.cam16_ucs_distance);
         const pill = SOURCE_PILL[item.source];
         const layers = describeRecipeLayers(item.recipe, channels);
         return (
@@ -116,7 +116,7 @@ export default function SimilarRecipeList({
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
                 <span className="font-mono text-slate-700 dark:text-slate-200">{item.hex}</span>
                 <span className="tabular-nums text-slate-500 dark:text-slate-400">
-                  {t("quick_replace_delta_e_value").replace("{value}", item.delta_e00.toFixed(1))}
+                  {t("quick_replace_cam16_ucs_value").replace("{value}", item.cam16_ucs_distance.toFixed(1))}
                 </span>
                 <span className={cx("font-semibold", QUALITY_TEXT_CLASS[qualityKey])}>
                   {t(qualityKey)}

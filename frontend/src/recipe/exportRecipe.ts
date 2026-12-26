@@ -199,8 +199,8 @@ export function exportConverterRecipe(
               state.materialDynamicLayerCountEnabled,
             material_min_layer_count: state.materialMinLayerCount,
             material_max_layer_count: state.materialMaxLayerCount,
-            material_delta_e00_tolerance:
-              settings.materialDeltaE00Tolerance,
+            material_cam16_ucs_tolerance:
+              settings.materialCam16UcsTolerance,
           }
         : {}),
     },

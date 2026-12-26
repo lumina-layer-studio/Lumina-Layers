@@ -9,15 +9,15 @@ export interface RecipeChannel {
   hex: string | null;
 }
 
-/** ΔE00 thresholds that map to user-facing match-quality labels. */
-const DELTA_E_CLOSE = 2;
-const DELTA_E_NEAR = 5;
+/** Distance thresholds that map to user-facing match-quality labels. */
+const MATCH_CLOSE = 2;
+const MATCH_NEAR = 5;
 
-/** Return the i18n key describing how close a ΔE00 match is. */
-export function deltaEQualityKey(deltaE: number): string {
-  if (deltaE <= DELTA_E_CLOSE) return "quick_replace_delta_e_close";
-  if (deltaE <= DELTA_E_NEAR) return "quick_replace_delta_e_near";
-  return "quick_replace_delta_e_far";
+/** Return the i18n key describing how close a color match is. */
+export function matchQualityKey(distance: number): string {
+  if (distance <= MATCH_CLOSE) return "color_match_close";
+  if (distance <= MATCH_NEAR) return "color_match_near";
+  return "color_match_far";
 }
 
 /** Human-readable layer list, viewing face first (e.g. ``Red / White``). */

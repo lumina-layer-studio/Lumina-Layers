@@ -3117,8 +3117,8 @@ export const translations: Record<string, TranslationEntry> = {
     en: "Tolerance",
   },
   selection_color_range_hint: {
-    zh: "点击图中的颜色，会选中所有色差（ΔE00）不超过容差的色块；容差为 0 时只选完全相同的颜色。再点一次同一颜色可取消。",
-    en: "Click a color on the image to select every block whose color difference (ΔE00) is within the tolerance; 0 selects only the exact color. Click the same color again to deselect.",
+    zh: "点击图中的颜色，会选中所有色差（CAM16-UCS）不超过容差的色块；容差为 0 时只选完全相同的颜色。再点一次同一颜色可取消。",
+    en: "Click a color on the image to select every block whose color difference (CAM16-UCS) is within the tolerance; 0 selects only the exact color. Click the same color again to deselect.",
   },
   quick_replace_title: {
     zh: "快速换色与相似配方",
@@ -3244,19 +3244,19 @@ export const translations: Record<string, TranslationEntry> = {
     zh: "当前图像里已经用到了这个颜色",
     en: "This color is already used in the current image",
   },
-  quick_replace_delta_e_value: {
-    zh: "色差 ΔE {value}",
-    en: "ΔE {value}",
+  quick_replace_cam16_ucs_value: {
+    zh: "色差 CAM16-UCS {value}",
+    en: "CAM16-UCS {value}",
   },
-  quick_replace_delta_e_close: {
+  color_match_close: {
     zh: "几乎一致",
     en: "Near match",
   },
-  quick_replace_delta_e_near: {
+  color_match_near: {
     zh: "接近",
     en: "Close",
   },
-  quick_replace_delta_e_far: {
+  color_match_far: {
     zh: "差异明显",
     en: "Visible difference",
   },
@@ -4839,8 +4839,8 @@ export const translations: Record<string, TranslationEntry> = {
     en: "Hue protection is automatically handled when high-precision matching is enabled; no need to enable manually.",
   },
   adv_hue_protection_dynamic_hint: {
-    zh: "动态有效叠层模式由精确 CIEDE2000 统一评分，色相保护和暗色彩度修正不会参与计算。",
-    en: "Dynamic effective-layer mode is scored entirely by exact CIEDE2000; hue protection and dark-chroma adjustments are not applied.",
+    zh: "动态有效叠层模式由精确 CAM16-UCS 统一评分，色相保护和暗色彩度修正不会参与计算。",
+    en: "Dynamic effective-layer mode is scored entirely by exact CAM16-UCS; hue protection and dark-chroma adjustments are not applied.",
   },
   adv_hue_protection_dynamic_status: {
     zh: "动态叠层模式下，色相保护和暗色彩度修正不可用。",
@@ -5301,17 +5301,17 @@ export const translations: Record<string, TranslationEntry> = {
     zh: "节省层数",
     en: "Layers saved",
   },
-  palette_dynamic_selected_delta_e00: {
-    zh: "当前 ΔE00",
-    en: "Selected ΔE00",
+  palette_dynamic_selected_cam16_ucs_distance: {
+    zh: "当前 CAM16-UCS",
+    en: "Selected CAM16-UCS",
   },
-  palette_dynamic_fixed_delta_e00: {
-    zh: "固定最大层数 ΔE00",
-    en: "Fixed-max ΔE00",
+  palette_dynamic_fixed_cam16_ucs_distance: {
+    zh: "固定最大层数 CAM16-UCS",
+    en: "Fixed-max CAM16-UCS",
   },
-  palette_dynamic_best_delta_e00: {
-    zh: "范围最佳 ΔE00",
-    en: "Range-best ΔE00",
+  palette_dynamic_best_cam16_ucs_distance: {
+    zh: "范围最佳 CAM16-UCS",
+    en: "Range-best CAM16-UCS",
   },
   palette_dynamic_sacrifice: {
     zh: "容差损失",
@@ -5330,8 +5330,8 @@ export const translations: Record<string, TranslationEntry> = {
     en: "{count} layers",
   },
   palette_dynamic_benefit_mean: {
-    zh: "平均 ΔE00 {value}",
-    en: "Mean ΔE00 {value}",
+    zh: "平均 CAM16-UCS {value}",
+    en: "Mean CAM16-UCS {value}",
   },
   palette_dynamic_benefit_baseline: {
     zh: "起始层数",

@@ -168,8 +168,8 @@ describe("MaterialGamutPanel", () => {
     );
 
     const unit = zh("material_gamut_delta_e_unit");
-    const far = zh("quick_replace_delta_e_far");
-    const near = zh("quick_replace_delta_e_near");
+    const far = zh("color_match_far");
+    const near = zh("color_match_near");
     const groups = screen.getAllByTestId("material-gamut-accuracy-group");
     expect(groups.map((row) => row.textContent)).toEqual([
       `${zh("material_gamut_group_all")}10.0${unit}${far}`,

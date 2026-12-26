@@ -177,7 +177,7 @@ describe("buildAdvancedParams — groups populated when toggles enabled", () => 
         materialBackingMaterialDirName: "brand/white",
       }),
       "converter",
-      { maxBytes: 8192, materialDeltaE00Tolerance: 0.4 },
+      { maxBytes: 8192, materialCam16UcsTolerance: 0.4 },
     ) as AdvancedParamsFull;
     const generation = result.generation as unknown as Record<string, unknown>;
 
@@ -185,7 +185,7 @@ describe("buildAdvancedParams — groups populated when toggles enabled", () => 
     expect(generation.material_min_layer_count).toBe(5);
     expect(generation.material_max_layer_count).toBe(9);
     expect(generation.material_backing_material_dir_name).toBe("brand/white");
-    expect(generation.material_delta_e00_tolerance).toBe(0.4);
+    expect(generation.material_cam16_ucs_tolerance).toBe(0.4);
   });
 
   it("populates all 12 groups with detail data when every toggle is on", () => {

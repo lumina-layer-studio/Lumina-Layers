@@ -1,4 +1,7 @@
 import { describe, it, expect } from "vitest";
+import { createElement } from "react";
+import { render } from "@testing-library/react";
+import MaterialLayerBenefitCurve from "../components/sections/MaterialLayerBenefitCurve";
 
 import {
   detectRecipeFileType,
@@ -39,25 +42,25 @@ const DYNAMIC_RECIPE: DynamicMaterialRecipe = {
   padding_layer_count: 2,
   actual_recipe_top_to_bottom: [0, 1, 0, 1, 0],
   print_recipe_top_to_bottom: [0, 1, 0, 1, 0, 1, 1],
-  selected_delta_e00: 0.7,
-  best_range_delta_e00: 0.4,
-  fixed_max_delta_e00: 0.5,
-  delta_e00_sacrifice: 0.3,
+  selected_cam16_ucs_distance: 0.7,
+  best_range_cam16_ucs_distance: 0.4,
+  fixed_max_cam16_ucs_distance: 0.5,
+  cam16_ucs_distance_sacrifice: 0.3,
   layer_cap_options: ([5, 6, 7] as const).map((cap) => ({
       max_effective_layer_count: cap,
       actual_layer_count: 5,
       matched_srgb: [238, 218, 198],
       actual_recipe_top_to_bottom: [0, 1, 0, 1, 0],
       print_recipe_top_to_bottom: [0, 1, 0, 1, 0, 1, 1],
-      delta_e00: 0.7,
+      cam16_ucs_distance: 0.7,
     })),
 };
 
 const BENEFIT_CURVE: MaterialLayerBenefitPoint[] = ([5, 6, 7] as const).map(
   (cap) => ({
     max_effective_layer_count: cap,
-    weighted_mean_delta_e00: 0.7,
-    marginal_delta_e00_reduction: 0.2,
+    weighted_mean_cam16_ucs_distance: 0.7,
+    marginal_cam16_ucs_distance_reduction: 0.2,
   }),
 );
 
@@ -79,7 +82,7 @@ function enableDynamicMaterial(recipe: LuminaRecipe): void {
     material_dynamic_layer_count_enabled: true,
     material_min_layer_count: 5,
     material_max_layer_count: 7,
-    material_delta_e00_tolerance: 0.7,
+    material_cam16_ucs_tolerance: 0.7,
   };
 }
 
@@ -501,7 +504,7 @@ describe("recipe/importRecipe", () => {
       } as ConverterState;
       const firstExport = exportConverterRecipe(
         state,
-        { ...DEFAULT_SETTINGS, materialDeltaE00Tolerance: 0.7 },
+        { ...DEFAULT_SETTINGS, materialCam16UcsTolerance: 0.7 },
         "fp123",
       );
       const recipe = createTestRecipe();
@@ -512,7 +515,7 @@ describe("recipe/importRecipe", () => {
       );
       const secondExport = exportConverterRecipe(
         { ...state, ...restored.state } as ConverterState,
-        { ...DEFAULT_SETTINGS, materialDeltaE00Tolerance: 0.7 },
+        { ...DEFAULT_SETTINGS, materialCam16UcsTolerance: 0.7 },
         "fp123",
       );
 
@@ -912,6 +915,89 @@ describe("recipe/migration", () => {
   it("rejects non-object input", () => {
     expect(() => migrateRecipe(null)).toThrow("not an object");
     expect(() => migrateRecipe("string")).toThrow("not an object");
+  });
+
+  it("keeps V5 tolerance zero but drops unverified distances before display and re-export", () => {
+    const legacy = createTestRecipe({ schema_version: 5 });
+    enableDynamicMaterial(legacy);
+    const source = legacy.recipe.converter!.source as unknown as Record<string, unknown>;
+    delete source.material_cam16_ucs_tolerance;
+    source.material_delta_e00_tolerance = 0;
+    legacy.recipe.converter!.material_dynamic = {
+      recipes: [
+        {
+          target_srgb: [240, 220, 200],
+          matched_srgb: [238, 218, 198],
+          actual_layer_count: 5,
+          padding_layer_count: 2,
+          actual_recipe_top_to_bottom: [0, 1, 0, 1, 0],
+          print_recipe_top_to_bottom: [0, 1, 0, 1, 0, 1, 1],
+          selected_delta_e00: 0.7,
+          best_range_delta_e00: 0.4,
+          fixed_max_delta_e00: 0.5,
+          delta_e00_sacrifice: 0.3,
+          layer_cap_options: ([5, 6, 7] as const).map((cap) => ({
+            max_effective_layer_count: cap,
+            actual_layer_count: 5,
+            matched_srgb: [238, 218, 198],
+            actual_recipe_top_to_bottom: [0, 1, 0, 1, 0],
+            print_recipe_top_to_bottom: [0, 1, 0, 1, 0, 1, 1],
+            delta_e00: 0.7,
+          })),
+        },
+      ],
+      benefit_curve: ([5, 6, 7] as const).map((cap) => ({
+        max_effective_layer_count: cap,
+        weighted_mean_delta_e00: 0.7,
+        marginal_delta_e00_reduction: 0.2,
+      })),
+    } as unknown as LuminaRecipe["recipe"]["converter"] extends infer C
+      ? C extends { material_dynamic?: infer M } ? M : never
+      : never;
+
+    const migrated = migrateRecipe(legacy);
+    expect(migrated.recipe.converter!.source!.material_cam16_ucs_tolerance).toBe(0);
+    expect(
+      "material_delta_e00_tolerance" in migrated.recipe.converter!.source!,
+    ).toBe(false);
+    expect(migrated.recipe.converter).not.toHaveProperty("material_dynamic");
+    const restored = restoreConverterRecipe(migrated, LOCAL_LUTS);
+    expect(restored.state.materialDynamicLayerCountEnabled).toBe(true);
+    expect(restored.state.materialDynamicRecipes).toEqual([]);
+    expect(restored.state.materialLayerBenefitCurve).toEqual([]);
+    const curve = render(createElement(MaterialLayerBenefitCurve, {
+      points: restored.state.materialLayerBenefitCurve!,
+      scope: restored.state.materialLayerBenefitScope!,
+      pixelCount: restored.state.materialLayerBenefitPixelCount!,
+    }));
+    expect(curve.container).toBeEmptyDOMElement();
+    const exported = exportConverterRecipe(
+      { ...DEFAULT_STATE, ...restored.state } as ConverterState,
+      { ...DEFAULT_SETTINGS, materialCam16UcsTolerance: 0 },
+      "fp123",
+    );
+    expect(exported.source?.material_cam16_ucs_tolerance).toBe(0);
+    expect(exported).not.toHaveProperty("material_dynamic");
+
+    // Conflicting legacy and canonical tolerance keys throw on migration.
+    const conflictTol = createTestRecipe({ schema_version: 5 });
+    enableDynamicMaterial(conflictTol);
+    (conflictTol.recipe.converter!.source as unknown as Record<string, unknown>).material_delta_e00_tolerance = 0.2;
+    expect(() => migrateRecipe(conflictTol)).toThrow(/conflicting/i);
+
+    // Conflicting nested dynamic distance keys throw on migration.
+    const conflictDyn = createTestRecipe({ schema_version: 5 });
+    enableDynamicMaterial(conflictDyn);
+    conflictDyn.recipe.converter!.material_dynamic = {
+      recipes: [
+        {
+          ...DYNAMIC_RECIPE,
+          selected_delta_e00: 1.9,
+        } as unknown as DynamicMaterialRecipe,
+      ],
+      benefit_curve: BENEFIT_CURVE,
+    };
+    expect(() => migrateRecipe(conflictDyn)).toThrow(/conflicting/i);
   });
 });
 

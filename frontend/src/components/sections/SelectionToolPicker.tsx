@@ -67,7 +67,7 @@ export default function SelectionToolPicker() {
             step={0.5}
             value={colorRangeTolerance}
             onChange={setColorRangeTolerance}
-            unit="ΔE00"
+            unit="CAM16-UCS"
             tooltip={t("selection_color_range_hint")}
           />
         </div>

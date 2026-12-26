@@ -12,9 +12,9 @@ import { useI18n } from "../i18n/context";
 import { apiErrorToVisibleMessage } from "../api/client";
 import { clearCache, getPrinters, getSlicers } from "../api/system";
 import {
-  MATERIAL_DELTA_E00_TOLERANCE_MAX,
-  MATERIAL_DELTA_E00_TOLERANCE_MIN,
-  MATERIAL_DELTA_E00_TOLERANCE_STEP,
+  MATERIAL_CAM16_UCS_TOLERANCE_MAX,
+  MATERIAL_CAM16_UCS_TOLERANCE_MIN,
+  MATERIAL_CAM16_UCS_TOLERANCE_STEP,
   SVG_PIXELS_PER_MM_DEFAULT,
   SVG_PIXELS_PER_MM_MAX,
   SVG_PIXELS_PER_MM_MIN,
@@ -215,11 +215,11 @@ export default function SettingsPanel() {
   const resetSvgPixelsPerMm = useSettingsStore(
     (s) => s.resetSvgPixelsPerMm,
   );
-  const materialDeltaE00Tolerance = useSettingsStore(
-    (s) => s.materialDeltaE00Tolerance,
+  const materialCam16UcsTolerance = useSettingsStore(
+    (s) => s.materialCam16UcsTolerance,
   );
-  const setMaterialDeltaE00Tolerance = useSettingsStore(
-    (s) => s.setMaterialDeltaE00Tolerance,
+  const setMaterialCam16UcsTolerance = useSettingsStore(
+    (s) => s.setMaterialCam16UcsTolerance,
   );
   const autoReplaceGradientBanding = useSettingsStore(
     (s) => s.autoReplaceGradientBanding,
@@ -1095,24 +1095,24 @@ export default function SettingsPanel() {
               </div>
 
               <div
-                data-testid="settings-material-delta-e00-tolerance-section"
+                data-testid="settings-material-cam16-ucs-tolerance-section"
                 className="flex flex-col gap-4 border-t panel-divider pt-5"
               >
                 <div>
                   <h3 className="text-sm font-medium text-slate-700 dark:text-slate-200">
-                    {t("settings.material_delta_e00_tolerance_heading")}
+                    {t("settings.material_cam16_ucs_tolerance_heading")}
                   </h3>
                 </div>
                 <Slider
-                  label={t("settings.material_delta_e00_tolerance_label")}
-                  tooltip={`${t("settings.material_delta_e00_tolerance_description")}\n\n${t("settings.material_delta_e00_tolerance_hint")}`}
-                  value={materialDeltaE00Tolerance}
-                  min={MATERIAL_DELTA_E00_TOLERANCE_MIN}
-                  max={MATERIAL_DELTA_E00_TOLERANCE_MAX}
-                  step={MATERIAL_DELTA_E00_TOLERANCE_STEP}
+                  label={t("settings.material_cam16_ucs_tolerance_label")}
+                  tooltip={`${t("settings.material_cam16_ucs_tolerance_description")}\n\n${t("settings.material_cam16_ucs_tolerance_hint")}`}
+                  value={materialCam16UcsTolerance}
+                  min={MATERIAL_CAM16_UCS_TOLERANCE_MIN}
+                  max={MATERIAL_CAM16_UCS_TOLERANCE_MAX}
+                  step={MATERIAL_CAM16_UCS_TOLERANCE_STEP}
                   displayDecimals={1}
                   minInputWidthCh={4}
-                  onChange={setMaterialDeltaE00Tolerance}
+                  onChange={setMaterialCam16UcsTolerance}
                 />
               </div>
 

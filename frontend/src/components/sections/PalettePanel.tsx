@@ -71,10 +71,10 @@ function PaletteItem({
     ? [
         `${t("palette_dynamic_actual_layers")} ${dynamicRecipe.actual_layer_count}`,
         `${t("palette_dynamic_saved_layers")} ${dynamicRecipe.padding_layer_count}`,
-        `${t("palette_dynamic_selected_delta_e00")} ${dynamicRecipe.selected_delta_e00.toFixed(2)}`,
-        `${t("palette_dynamic_fixed_delta_e00")} ${dynamicRecipe.fixed_max_delta_e00.toFixed(2)}`,
-        `${t("palette_dynamic_best_delta_e00")} ${dynamicRecipe.best_range_delta_e00.toFixed(2)}`,
-        `${t("palette_dynamic_sacrifice")} ${dynamicRecipe.delta_e00_sacrifice.toFixed(2)}`,
+        `${t("palette_dynamic_selected_cam16_ucs_distance")} ${dynamicRecipe.selected_cam16_ucs_distance.toFixed(2)}`,
+        `${t("palette_dynamic_fixed_cam16_ucs_distance")} ${dynamicRecipe.fixed_max_cam16_ucs_distance.toFixed(2)}`,
+        `${t("palette_dynamic_best_cam16_ucs_distance")} ${dynamicRecipe.best_range_cam16_ucs_distance.toFixed(2)}`,
+        `${t("palette_dynamic_sacrifice")} ${dynamicRecipe.cam16_ucs_distance_sacrifice.toFixed(2)}`,
       ]
         .join("，")
     : "";
@@ -188,10 +188,10 @@ function DynamicMaterialRecipeMetrics({
   const metrics = [
     [t("palette_dynamic_actual_layers"), String(recipe.actual_layer_count)],
     [t("palette_dynamic_saved_layers"), String(recipe.padding_layer_count)],
-    [t("palette_dynamic_selected_delta_e00"), recipe.selected_delta_e00.toFixed(2)],
-    [t("palette_dynamic_fixed_delta_e00"), recipe.fixed_max_delta_e00.toFixed(2)],
-    [t("palette_dynamic_best_delta_e00"), recipe.best_range_delta_e00.toFixed(2)],
-    [t("palette_dynamic_sacrifice"), recipe.delta_e00_sacrifice.toFixed(2)],
+    [t("palette_dynamic_selected_cam16_ucs_distance"), recipe.selected_cam16_ucs_distance.toFixed(2)],
+    [t("palette_dynamic_fixed_cam16_ucs_distance"), recipe.fixed_max_cam16_ucs_distance.toFixed(2)],
+    [t("palette_dynamic_best_cam16_ucs_distance"), recipe.best_range_cam16_ucs_distance.toFixed(2)],
+    [t("palette_dynamic_sacrifice"), recipe.cam16_ucs_distance_sacrifice.toFixed(2)],
   ] as const;
 
   return (

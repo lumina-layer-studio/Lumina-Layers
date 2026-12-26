@@ -529,7 +529,7 @@ export interface ConverterRuntimeState {
   selectionDocument: SelectionDocument | null;
   /** Unconfirmed gesture intents for immediate visual feedback only. */
   pendingSelectionMutations: PendingSelectionMutation[];
-  /** CIEDE2000 tolerance used by the colour-range selection tool. */
+  /** CAM16-UCS tolerance used by the colour-range selection tool. */
   selectedColors: Set<string>;
   regionData: RegionData | null;
   selectedRegions: RegionData[];

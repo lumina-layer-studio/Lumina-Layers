@@ -358,7 +358,7 @@ def _extruded_strip_solid(
 
 def test_p0_1_hollow_box_cavity_winding_volume_and_wall_thickness(tmp_path, client: TestClient):
     """P0-1: Winding repair preserves inner cavity orientation, volume (488 mm^3), and 1 mm wall."""
-    from core.model_surface.assembly import _available_surface_depth_mm
+    from core.model_surface.solid_clip import profile_surface_thickness
 
     # Case A: Entire hollow box inverted.
     inverted_hollow = _hollow_box_mesh(10.0, 8.0)
@@ -377,7 +377,7 @@ def test_p0_1_hollow_box_cavity_winding_volume_and_wall_thickness(tmp_path, clie
         )
     )
     top_fp = build_surface_footprint(cleaned_inv, top_faces)
-    assert _available_surface_depth_mm(prepared_inv, top_fp) == pytest.approx(1.0, abs=1e-4)
+    assert profile_surface_thickness(prepared_inv, top_fp).depth_min_mm == pytest.approx(1.0, abs=1e-4)
 
     # Case B: Single triangle on outer shell flipped, uploaded via STL.
     flipped_single = _hollow_box_mesh(10.0, 8.0)
@@ -407,7 +407,7 @@ def test_p0_1_hollow_box_cavity_winding_volume_and_wall_thickness(tmp_path, clie
         )
     )
     top_fp_b = build_surface_footprint(loaded.mesh, top_faces_b)
-    assert _available_surface_depth_mm(prepared, top_fp_b) == pytest.approx(1.0, abs=1e-4)
+    assert profile_surface_thickness(prepared, top_fp_b).depth_min_mm == pytest.approx(1.0, abs=1e-4)
 
     # Case C: Two independent solid boxes (both inverted) both orient positive.
     box_a = trimesh.creation.box(extents=(10.0, 10.0, 10.0))
@@ -609,10 +609,10 @@ def test_p1_6_multi_island_request_rejected_consistently(tmp_path, client: TestC
     assert res_cand.json()["detail"]["error"] == MODEL_SURFACE_MULTI_ISLAND_UNSUPPORTED
 
 
-def test_p1_7_tiny_through_hole_preserved_and_strict_ray_majority(monkeypatch: pytest.MonkeyPatch):
-    """P1-7: 0.05 mm through-hole is preserved from mesh topology; 9/18 ray hits fails closed."""
+def test_p1_7_tiny_through_hole_preserved():
+    """P1-7: 0.05 mm through-hole is preserved from mesh topology and thickness profile succeeds."""
     import manifold3d as m3d
-    from core.model_surface import assembly as assembly_mod
+    from core.model_surface.solid_clip import profile_surface_thickness
 
     plate = m3d.Manifold.cube([10.0, 10.0, 2.0], center=True)
     tiny_hole = m3d.Manifold.cylinder(4.0, 0.05, 0.05, 24).translate([0.0, 0.0, -2.0])
@@ -627,37 +627,8 @@ def test_p1_7_tiny_through_hole_preserved_and_strict_ray_majority(monkeypatch: p
     fp = build_surface_footprint(perforated, top_faces)
     assert fp.hole_count == 1
     assert fp.area_mm2 == pytest.approx(99.992235, abs=1e-3)
-    assert assembly_mod._available_surface_depth_mm(perforated, fp) == pytest.approx(2.0, abs=1e-4)
-
-    # Off-center 0.05 mm through-hole (shifted +0.8 mm along X -> 18 deduplicated rays):
-    # inject classification outcomes directly into _trace_surface_ray_depth.
-    eccentric_hole = m3d.Manifold.cylinder(4.0, 0.05, 0.05, 24).translate([0.8, 0.0, -2.0])
-    ecc_data = (plate - eccentric_hole).to_mesh64()
-    ecc_mesh = trimesh.Trimesh(
-        vertices=np.asarray(ecc_data.vert_properties)[:, :3],
-        faces=np.asarray(ecc_data.tri_verts),
-        process=False,
-    )
-    ecc_top = tuple(int(i) for i in np.flatnonzero(ecc_mesh.face_normals[:, 2] > 0.99))
-    ecc_fp = build_surface_footprint(ecc_mesh, ecc_top)
-
-    for hit_count in (9, 10, 17):
-        outcomes = iter([(2.0, "hit")] * hit_count + [(None, "no_entry")] * (18 - hit_count))
-        monkeypatch.setattr(
-            assembly_mod,
-            "_trace_surface_ray_depth",
-            lambda *_args, _it=outcomes, **_kwargs: next(_it, (None, "no_entry")),
-        )
-        with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_THICKNESS_UNKNOWN):
-            assembly_mod._available_surface_depth_mm(ecc_mesh, ecc_fp)
-
-    all_hits = iter([(2.0, "hit")] * 18)
-    monkeypatch.setattr(
-        assembly_mod,
-        "_trace_surface_ray_depth",
-        lambda *_args, _it=all_hits, **_kwargs: next(_it, (None, "no_entry")),
-    )
-    assert assembly_mod._available_surface_depth_mm(ecc_mesh, ecc_fp) == pytest.approx(2.0, abs=1e-4)
+    profile = profile_surface_thickness(perforated, fp)
+    assert profile.bulk_thickness_mm == pytest.approx(2.0, abs=1e-4)
 
 
 def test_p1_9_p1_10_p1_12_precision_cache_purpose_and_error_codes(tmp_path, client: TestClient):
@@ -765,7 +736,7 @@ def test_p1_9_p1_10_p1_12_precision_cache_purpose_and_error_codes(tmp_path, clie
 
 def test_r2_p0_1_multi_shell_winding_intersections_and_parity(tmp_path, client: TestClient):
     """P0-1 R2: Never short-circuit multi-shell parity on positive total volume; reject intersecting broken shells."""
-    from core.model_surface.assembly import _available_surface_depth_mm
+    from core.model_surface.solid_clip import profile_surface_thickness
 
     # Case 1: Concentric 10/8 mm hollow box with ONLY inner shell inverted (+1000, +512).
     outer = trimesh.creation.box(extents=(10.0, 10.0, 10.0))
@@ -787,7 +758,7 @@ def test_r2_p0_1_multi_shell_winding_intersections_and_parity(tmp_path, client: 
         )
     )
     fp_hollow = build_surface_footprint(cleaned_hollow, top_faces)
-    assert _available_surface_depth_mm(cleaned_hollow, fp_hollow) == pytest.approx(1.0, abs=1e-4)
+    assert profile_surface_thickness(cleaned_hollow, fp_hollow).depth_min_mm == pytest.approx(1.0, abs=1e-4)
 
     # Case 2: Two disjoint 10/8 mm solid boxes 30 mm apart, ONLY smaller inverted (+1000, -512).
     box_a = trimesh.creation.box(extents=(10.0, 10.0, 10.0))
@@ -1077,7 +1048,7 @@ def test_r3_p0_1_distant_crossing_isolates_hollow_box_and_stacked_plates(
     client: TestClient,
 ):
     """R3 P0-1 + New P1: Distant crossing solids never corrupt independent hollow boxes or stacked plates."""
-    from core.model_surface.assembly import _available_surface_depth_mm
+    from core.model_surface.solid_clip import profile_surface_thickness
 
     # 1a. Origin 10/8 concentric BOTH-positive hollow box + distant crossing bars at (30,0,0).
     outer = trimesh.creation.box(extents=(10.0, 10.0, 10.0))
@@ -1108,7 +1079,7 @@ def test_r3_p0_1_distant_crossing_isolates_hollow_box_and_stacked_plates(
         )
     )
     fp_pos = build_surface_footprint(loaded_pos.mesh, top_faces_pos)
-    assert _available_surface_depth_mm(loaded_pos.mesh, fp_pos) == pytest.approx(1.0, abs=1e-4)
+    assert profile_surface_thickness(loaded_pos.mesh, fp_pos).depth_min_mm == pytest.approx(1.0, abs=1e-4)
 
     # 1b. Origin 10/8 concentric CORRECT-negative hollow box + same distant crossing bars.
     hollow_valid = _hollow_box_mesh(10.0, 8.0)
@@ -1134,7 +1105,7 @@ def test_r3_p0_1_distant_crossing_isolates_hollow_box_and_stacked_plates(
         )
     )
     fp_valid = build_surface_footprint(loaded_valid.mesh, top_faces_valid)
-    assert _available_surface_depth_mm(loaded_valid.mesh, fp_valid) == pytest.approx(1.0, abs=1e-4)
+    assert profile_surface_thickness(loaded_valid.mesh, fp_valid).depth_min_mm == pytest.approx(1.0, abs=1e-4)
 
     # 1c. Same-group ambiguity: hollow box + bar intersecting the same outer box -> rejected 422.
     piercing_bar = trimesh.creation.box(extents=(14.0, 1.0, 1.0))
@@ -1185,8 +1156,8 @@ def test_r3_p0_1_distant_crossing_isolates_hollow_box_and_stacked_plates(
     )
     fp_upper = build_surface_footprint(loaded_stacked.mesh, upper_top)
     fp_lower = build_surface_footprint(loaded_stacked.mesh, lower_top)
-    assert _available_surface_depth_mm(loaded_stacked.mesh, fp_upper) == pytest.approx(2.0, abs=1e-4)
-    assert _available_surface_depth_mm(loaded_stacked.mesh, fp_lower) == pytest.approx(2.0, abs=1e-4)
+    assert profile_surface_thickness(loaded_stacked.mesh, fp_upper).bulk_thickness_mm == pytest.approx(2.0, abs=1e-4)
+    assert profile_surface_thickness(loaded_stacked.mesh, fp_lower).bulk_thickness_mm == pytest.approx(2.0, abs=1e-4)
 
     # Also verify no-mask fallback ignores the overhead upper plate behind the ray origin.
     fp_lower_legacy = SurfaceFootprint(
@@ -1201,7 +1172,7 @@ def test_r3_p0_1_distant_crossing_isolates_hollow_box_and_stacked_plates(
         hole_count=fp_lower.hole_count,
         face_indices=(),
     )
-    assert _available_surface_depth_mm(loaded_stacked.mesh, fp_lower_legacy) == pytest.approx(
+    assert profile_surface_thickness(loaded_stacked.mesh, fp_lower_legacy).bulk_thickness_mm == pytest.approx(
         2.0, abs=1e-4
     )
 

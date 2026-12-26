@@ -1151,34 +1151,47 @@ def test_worker_embeds_vector_coating_flush_with_model_surface(tmp_path):
         output_path.unlink(missing_ok=True)
 
 
-def test_worker_rejects_thin_model_surface_when_coating_exceeds_wall(tmp_path):
+def test_worker_adapts_thin_model_surface_and_rejects_sub_layer_sheet(tmp_path):
     from core.model_surface.validation import MODEL_SURFACE_INSUFFICIENT_THICKNESS
 
     image_path = tmp_path / "surface-art.png"
     Image.new("RGB", (20, 10), (255, 0, 0)).save(image_path)
+    base_params = {
+        "target_width_mm": 20.0,
+        "spacer_thick": 1.2,
+        "structure_mode": "Single-sided",
+        "color_mode": "4-Color (RYBW)",
+        "modeling_mode": CoreModelingMode.HIGH_FIDELITY,
+        "material_source": "lut",
+        "color_layers": 7,
+        "layer_height_mm": 0.08,
+        "backing_color_id": 0,
+        "separate_backing": False,
+        "add_loop": False,
+        "enable_relief": False,
+        "enable_cloisonne": False,
+        "enable_coating": True,
+        "coating_height_mm": 0.08,
+        "enable_outline": False,
+        "center_on_bed": False,
+    }
+    output_path = _generate_coated_surface_3mf(
+        tmp_path,
+        image_path=image_path,
+        lut_name="快造&4色PLA&RYBW.npy",
+        plate_thickness_mm=0.45,
+        converter_params=base_params,
+    )
+    try:
+        _assert_flush_coating_embed(output_path, plate_thickness_mm=0.45)
+    finally:
+        output_path.unlink(missing_ok=True)
+
     with pytest.raises(Exception, match=MODEL_SURFACE_INSUFFICIENT_THICKNESS):
         _generate_coated_surface_3mf(
             tmp_path,
             image_path=image_path,
             lut_name="快造&4色PLA&RYBW.npy",
-            plate_thickness_mm=0.45,
-            converter_params={
-                "target_width_mm": 20.0,
-                "spacer_thick": 1.2,
-                "structure_mode": "Single-sided",
-                "color_mode": "4-Color (RYBW)",
-                "modeling_mode": CoreModelingMode.HIGH_FIDELITY,
-                "material_source": "lut",
-                "color_layers": 7,
-                "layer_height_mm": 0.08,
-                "backing_color_id": 0,
-                "separate_backing": False,
-                "add_loop": False,
-                "enable_relief": False,
-                "enable_cloisonne": False,
-                "enable_coating": True,
-                "coating_height_mm": 0.08,
-                "enable_outline": False,
-                "center_on_bed": False,
-            },
+            plate_thickness_mm=0.03,
+            converter_params=base_params,
         )

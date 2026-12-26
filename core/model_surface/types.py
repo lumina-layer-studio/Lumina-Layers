@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -206,3 +206,57 @@ class SurfaceFootprint:
     # Mesh provenance anchors thickness rays to the selected surface, even
     # when its fitted plane crosses a shallow cavity.
     face_indices: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
+class SurfaceThicknessProfile:
+    """Fast pre-converter thickness profile sampled across the selected footprint.
+
+    在调用颜色转换器前采样的选中表面厚度分布。
+    """
+
+    depth_min_mm: float
+    depth_p10_mm: float
+    depth_median_mm: float
+    bulk_thickness_mm: float
+    thin_area_ratio: float
+    valid_sample_count: int = 0
+
+
+@dataclass(frozen=True)
+class EmbeddingReport:
+    """Structured diagnostic summary of 3D solid-bounded embedding and adaptations.
+
+    三维实体边界嵌入及自动适配的结构化诊断报告。
+    """
+
+    requested_layers: int
+    effective_layers_min: int
+    effective_layers_max: int
+    trimmed_area_ratio: float
+    coating_adjusted: bool
+    back_skin_mm: float
+    auto_flipped_up: bool
+    depth_min_mm: float
+    depth_p10_mm: float
+    depth_median_mm: float
+    adaptations: list[str] = field(default_factory=list)
+
+    def to_public_dict(self) -> dict[str, Any]:
+        """Return a JSON-safe representation."""
+
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class SurfaceDecalSpec:
+    """One surface artwork stack bound to a selected footprint.
+
+    绑定到指定表面轮廓的单个覆面图案规格。
+    """
+
+    pattern_scene: Any
+    footprint: SurfaceFootprint
+    pocket_depth_mm: float
+    back_skin_mm: float | None = None
+    layer_height_mm: float | None = None

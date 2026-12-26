@@ -7,7 +7,7 @@ import os
 import tempfile
 import xml.etree.ElementTree as ET
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 from shapely import affinity
 from shapely.geometry import MultiPolygon, Polygon
 from shapely.geometry.base import BaseGeometry
@@ -124,7 +124,12 @@ def render_surface_artwork(
         placement=placement,
     )
 
-    mask = _footprint_mask(footprint, width_px, height_px)
+    mask = _footprint_mask(
+        footprint,
+        width_px,
+        height_px,
+        edge_reach=(placement.mode == EdgeMode.EDGE_TO_EDGE),
+    )
     alpha = Image.composite(canvas.getchannel("A"), Image.new("L", canvas.size, 0), mask)
     if alpha.getextrema()[1] < MIN_PRINTABLE_ALPHA:
         raise ModelSurfaceError(MODEL_SURFACE_ARTWORK_NO_OVERLAP)
@@ -433,7 +438,13 @@ def _alpha_composite_clipped(
     canvas.alpha_composite(cropped, (dst_left, dst_top))
 
 
-def _footprint_mask(footprint: SurfaceFootprint, width_px: int, height_px: int) -> Image.Image:
+def _footprint_mask(
+    footprint: SurfaceFootprint,
+    width_px: int,
+    height_px: int,
+    *,
+    edge_reach: bool = False,
+) -> Image.Image:
     min_x, min_y = footprint.bounds_min
     max_x, max_y = footprint.bounds_max
     scale_x = width_px / max(max_x - min_x, 1e-9)
@@ -448,7 +459,13 @@ def _footprint_mask(footprint: SurfaceFootprint, width_px: int, height_px: int) 
 
     mask = Image.new("L", (width_px, height_px), 0)
     draw = ImageDraw.Draw(mask)
-    draw.polygon([to_px(point) for point in footprint.outer], fill=255)
+    draw.polygon(
+        [to_px(point) for point in footprint.outer],
+        fill=255,
+        outline=255 if edge_reach else None,
+    )
     for hole in footprint.holes:
         draw.polygon([to_px(point) for point in hole], fill=0)
+    if edge_reach and min(width_px, height_px) >= 6:
+        mask = mask.filter(ImageFilter.MaxFilter(3))
     return mask

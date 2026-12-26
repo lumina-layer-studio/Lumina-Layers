@@ -24,7 +24,7 @@ type Lab = readonly [number, number, number];
 
 export interface MeasurementJobOffer {
   job_id: string;
-  kind: "backing_pair_create" | "backing_remeasure" | "material_capture" | "recipe_validation";
+  kind: "backing_calibration" | "backing_pair_create" | "backing_remeasure" | "material_capture" | "recipe_validation";
   side?: Side;
   backing_ref?: BackingRef;
   material?: {
@@ -48,17 +48,31 @@ export interface Measurement {
   captured_at: string;
   device: { model: string; transport: string; [key: string]: unknown };
   optics: {
-    unit: "reflectance_ratio";
+    unit: "reflectance_ratio" | "transmittance_ratio";
     channel_kind: string;
     geometry: string;
     centres_nm?: readonly number[];
     illuminant?: string;
     observer?: string;
+    response_curve_ref?: string;
+    response_profile_id?: string;
+    normalization?: string;
+    measurement_mode?: string;
+    illumination_mode?: string;
     [key: string]: unknown;
   };
   calibration_ref?: string;
-  observations?: readonly { reflectance_ratio: readonly number[]; specimen?: Specimen; [key: string]: unknown }[];
-  fitted?: Record<string, unknown>;
+  observations?: readonly {
+    reflectance_ratio?: readonly number[];
+    transmittance_ratio?: readonly number[];
+    specimen?: Specimen;
+    thickness_mm?: number;
+    backing_side?: Side;
+    sample_role?: "bare_white" | "bare_black" | "white_over_black" | "black_over_white"
+      | "material_over_white" | "material_over_black" | "transmittance";
+    [key: string]: unknown;
+  }[];
+  fitted?: { parameter_model?: string; color_space?: string; [key: string]: unknown };
   job_id?: string;
   kind?: MeasurementJobOffer["kind"] | "inbox";
   side?: Side;
@@ -70,7 +84,14 @@ export interface Measurement {
   layers?: Readonly<MeasurementJobOffer["layers"]>;
   substrate?: string | Record<string, unknown>;
   measured_lab?: Lab;
-  prediction?: { model_version: string; predicted_lab: Lab; delta_e_method: string; delta_e: number };
+  prediction?: {
+    model_version: string;
+    predicted_lab?: Lab;
+    delta_e_method?: string;
+    delta_e?: number;
+    predicted_native?: readonly number[];
+    native_residuals?: readonly number[];
+  };
   [key: string]: unknown;
 }
 
@@ -108,6 +129,7 @@ export type MeasurementConflict = MeasurementRecord | {
 
 export interface V3HostMaterialsApi {
   list(): Promise<readonly Record<string, unknown>[]>;
+  /** Legacy plugin records only. Publish calibrated hardware data through submitMeasurement. */
   saveWithBackup(materialId: string, payload: Record<string, unknown>): Promise<{ backupKey: string | null }>;
   listBackups(materialId: string): Promise<readonly MaterialBackupRecord[]>;
   submitMeasurement(payload: Measurement): Promise<MeasurementReceipt>;
@@ -348,11 +370,12 @@ export function createV3HostApi(options: CreateV3HostApiOptions): ManagedV3HostA
     },
     async listBackups(materialId) {
       assertActive("materials");
-      if (!/^[a-zA-Z0-9._-]{1,96}$/.test(materialId)) {
+      if (materialId.split("/").some(part => !part || part === "." || part === "..")) {
         throw new Error("Invalid materialId");
       }
+      const encodedId = materialId.split("/").map(encodeURIComponent).join("/");
       const resp = await requireFetch()(
-        `${apiBase}/v3/materials/${encodeURIComponent(materialId)}/backups`,
+        `${apiBase}/v3/materials/${encodedId}/backups`,
         { method: "GET" },
       );
       if (!resp.ok) {

@@ -19,6 +19,7 @@ BASE = "/api/workshop/v1/v3"
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(material_files, "MATERIALS_DIR", str(tmp_path))
+    monkeypatch.setattr("api.routers.workshop_materials.get_workshop_data_dir", lambda: tmp_path / "workshop")
     app = FastAPI()
     app.include_router(router)
     with TestClient(app, base_url="http://testserver" + BASE) as transport:
@@ -63,6 +64,149 @@ def make_pair(client):
     complete = client.post("measurements", json=bare("black")).json()
     assert not complete["draft"]
     return complete["backing_ref"]
+
+
+@pytest.mark.parametrize("prefix", [BASE, "/api/workshop/v3"])
+def test_workshop_routes_and_library_visibility(client, tmp_path, prefix):
+    url = "http://testserver" + prefix
+    receipt = client.post(f"{url}/measurements", json=material()).json()
+    key = receipt["directory_name"]
+    assert client.post("measurements", json=material()).json()["status"] == "duplicate_stored"
+    assert client.get(f"{url}/materials").json()["materials"] == [
+        {"id": key, "name": "Red", "materialType": "PLA", "brand": None, "source": "library"},
+    ]
+    legacy = tmp_path / "workshop/v3-materials"
+    assert not legacy.exists()
+    red = {"name": "Old red", "reflectance": [1.35, .1, .2]}
+    assert client.post(f"{url}/materials/old", json=red).json()["backupKey"] is None
+    backup = client.post(f"{url}/materials/old", json={"name": "New red"}).json()
+    old, = client.get(f"{url}/materials/old/backups").json()["backups"]
+    assert old["backupKey"] == backup["backupKey"] and old["data"]["reflectance"][0] == 1.35
+    shadow = legacy / f"{key}.json"
+    shadow.write_text(json.dumps({"id": key, "name": "Shadow"}))
+    assert client.post(f"{url}/materials/{key}", json=red).status_code == 422
+    assert json.loads(shadow.read_text())["name"] == "Shadow"
+    items = client.get(f"{url}/materials").json()["materials"]
+    assert [(row["name"], row["source"]) for row in items] == [("Red", "library"), ("New red", "workshop_legacy")]
+    update = client.post(f"{url}/measurements", json=material("update")).json()
+    saved, = client.get(f"{url}/materials/{key}/backups").json()["backups"]
+    assert saved["backupKey"] == update["backup_key"] and saved["data"]["archive"]["measurement"] == material()
+    assert client.get(f"{url}/backings").json() == {"backings": []}
+    for endpoint in ("measurements/inbox", "recipe-validations", "measurements/conflicts"):
+        assert client.get(f"{url}/{endpoint}").json() == {"records": []}
+    assert client.post(f"{url}/measurements", json=capture("color")).status_code == 409
+    assert len(client.get(f"{url}/measurements/conflicts").json()["records"]) == 1
+    sample = {"inputs": [{"r": 255, "g": 0, "b": 50}]}
+    prediction = client.post(f"{url}/optical/predict", json=sample).json()
+    assert prediction["modelVersion"] == "kubelka-munk-two-flux-v1" and len(prediction["predictions"]) == 1
+
+
+def test_gradients_remeasure_and_transmission(client, tmp_path):
+    def gradient(role):
+        return [{"sample_role": role, "thickness_mm": .08 * i, "reflectance_ratio": [1.35, .3, .2, .1]}
+                for i in range(1, 8)]
+
+    white = {"sample_role": "bare_white", "thickness_mm": 0, "reflectance_ratio": [.95] * 4}
+    black = {"sample_role": "bare_black", "thickness_mm": 0, "reflectance_ratio": [.05] * 4}
+    rows = gradient("white_over_black") + [white, black] + gradient("black_over_white")
+    dual = capture("dual", job_id="initial", kind="backing_calibration", observations=rows, backing={"thickness_mm": 3})
+    stored = client.post("measurements", json=dual).json()
+    original = stored["backing_ref"]
+    assert client.post("measurements", json=dual).json()["status"] == "duplicate_stored"
+    assert {row["side"]: row["reflectance_ratio"][0] for row in client.get("backings").json()["backings"]} == {
+        "white": .95, "black": .05,
+    }
+    single = dict(dual, op_id="new", kind="backing_remeasure", backing_ref=original, side="white",
+                  observations=gradient("white_over_black") + [white])
+    current = client.post("measurements", json=single).json()["backing_ref"]
+    assert current["black"] == original["black"] and current["white"] != original["white"]
+    records = [json.loads(path.read_text())["payload"] for path in tmp_path.rglob("backings/*.json")]
+    assert dual in records and single in records
+    for op, ref in (("old", original), ("current", current)):
+        samples = gradient("material_over_white") + gradient("material_over_black")
+        samples[0]["transmittance_ratio"] = [.01] * 4
+        data = capture(op, kind="material_capture", material={"name": "Orange"}, job_id="gradient",
+                       observations=samples, backing_ref=ref)
+        assert client.post("measurements", json=data).json()["target"] == "raw_archived"
+        assert data in [item["payload"] for item in client.get("measurements/inbox").json()["records"]]
+    transmission = {"sample_role": "transmittance", "thickness_mm": .2, "transmittance_ratio": [.4] * 4}
+    assert client.post("measurements", json=dict(data, op_id="transmit", observations=[transmission])).status_code == 200
+    assert client.post("measurements", json=dict(dual, op_id="bad", job_id="bad", observations=rows + [white])).status_code == 422
+
+
+@pytest.mark.parametrize("field", ["illuminant", "observer", "response_profile_id", "response_curve_ref",
+                                   "normalization", "measurement_mode", "illumination_mode"])
+def test_backing_descriptor_mismatch(client, field):
+    optics = {**capture()["optics"], field: "first"}
+    different = {**optics, field: "other"}
+    assert client.post("measurements", json=bare("white", optics=optics)).status_code == 200
+    assert client.post("measurements", json=bare("black", optics=different)).status_code == 422
+    ref = client.post("measurements", json=bare("black", optics=optics)).json()["backing_ref"]
+    assert client.post("measurements", json=material(backing_ref=ref, optics=different)).status_code == 422
+
+
+def test_only_explicit_pairings_are_usable(client, tmp_path):
+    first = make_pair(client)
+    for side in ("white", "black"):
+        second = client.post("measurements", json=dict(bare(side), op_id=f"other-{side}", job_id="other")).json()
+    mixed = {"white": first["white"], "black": second["backing_ref"]["black"]}
+    assert client.post("measurements", json=material(backing_ref=mixed)).status_code == 422
+    pair = {entry["side"]: entry for entry in store.list_backings() if entry["id"] == mixed[entry["side"]]["id"]}
+    store.import_backings(tmp_path, {"backing_snapshot": pair, "backing_ref": mixed})
+    assert client.post("measurements", json=material(backing_ref=mixed)).status_code == 200
+
+
+@pytest.mark.parametrize("metadata", [{"color_space": "xyz"}, {"parameter_model": "spectral_n"},
+                                     {"parameter_model": "stage_a_rgb", "color_space": "XYZ"}])
+def test_explicit_non_rgb_fit_is_only_archived(client, tmp_path, metadata):
+    payload = material()
+    payload["fitted"].update(metadata)
+    assert client.post("measurements", json=payload).json()["target"] == "raw_archived"
+    assert not list(tmp_path.rglob("stage_A_parameters.json"))
+    assert client.get("measurements/inbox").json()["records"][0]["payload"] == payload
+
+
+def test_native_recipe_validation(client):
+    native = capture("native", job_id="verify", kind="recipe_validation", substrate="white",
+                     device={"model": "kolvum.box-s1", "transport": "usb"},
+                     optics={"channel_kind": "bands", "geometry": "45/0", "unit": "reflectance_ratio"},
+                     layers=[{"material_id": "red", "revision_id": "a", "thickness_mm": .08}],
+                     observations=[{"reflectance_ratio": [1.35] * 8}])
+    assert client.post("measurements", json=native).json()["target"] == "recipe_validation"
+    prediction = {"model_version": "v1", "predicted_native": [1.36] * 8, "native_residuals": [-.01] * 8}
+    predicted = dict(native, op_id="predicted", prediction=prediction)
+    assert client.post("measurements", json=predicted).status_code == 200
+    assert predicted in [item["payload"] for item in client.get("recipe-validations").json()["records"]]
+    for change in ({"prediction": dict(prediction, predicted_native=[.1])}, {"measured_lab": [30, 10, 20]},
+                   {"prediction": dict(prediction, delta_e=1)}):
+        assert client.post("measurements", json={**native, **change}).status_code == 422
+
+
+@pytest.mark.parametrize("after", ["stage_A_parameters.json", "material.json", "material_capture"])
+def test_first_publication_crash_recovery(client, tmp_path, monkeypatch, after):
+    real_write = store._write
+
+    def crash(path, data):
+        real_write(path, data)
+        if after in path.parts:
+            raise InterruptedErrorDuringTest
+
+    class InterruptedErrorDuringTest(Exception):
+        pass
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_write", crash)
+        with pytest.raises(InterruptedErrorDuringTest):
+            store.submit_measurement(material())
+    marker, = tmp_path.rglob("pending_recovery/*.json")
+    directory = tmp_path / json.loads(marker.read_text())["directory_name"]
+    assert store.submit_measurement(capture("unrelated"))["status"] == "stored"
+    committed = after == "material_capture"
+    assert not marker.exists()
+    for name in ("material.json", "stage_A_parameters.json"):
+        assert (directory / name).exists() == committed
+    assert store.submit_measurement(material())["status"] == ("duplicate_stored" if committed else "stored")
+    assert not (directory / ".history").exists() and not marker.exists()
 
 
 @pytest.mark.parametrize("invalid", [[-1], [float("nan")], [float("inf")], 1, "1.35", [True], [], ["135%"]])

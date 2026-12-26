@@ -19,7 +19,10 @@ from core.layered_coordinate_domain import (
     read_layered_coordinate_domain,
 )
 from core.model_surface.footprint import polygon_components
-from core.print_layers import resolve_coating_height_mm
+from core.print_layers import (
+    resolve_coating_height_mm,
+    resolve_surface_display_layer_height_mm,
+)
 from core.vector_layer_geometry import (
     resolve_vector_writer_grid_mm,
 )
@@ -222,8 +225,33 @@ def _adapt_converter_params_for_thickness(
     """Profile model thickness before conversion and auto-adapt layer/coating counts."""
 
     adapted = dict(converter_params)
-    layer_height_mm = float(adapted.get("layer_height_mm") or PrinterConfig.LAYER_HEIGHT)
-    requested_layers = _peek_requested_color_layers(adapted, lut_path, layer_height_mm)
+    if adapted.get("lut_name") == "__material_archive__":
+        adapted["material_source"] = "material_archive"
+    is_archive = adapted.get("material_source") == "material_archive"
+    lut_max_layers: int | None = None
+    lut_layer_height: float | None = None
+    if not is_archive and (
+        adapted.get("color_layers") is None
+        or (
+            adapted.get("layer_height_mm") is None
+            and adapted.get("display_layer_heights_mm") is None
+        )
+    ):
+        lut_max_layers, lut_layer_height = _peek_lut_stack_metadata(lut_path)
+    if (
+        not is_archive
+        and adapted.get("display_layer_heights_mm") is None
+        and adapted.get("layer_height_mm") is None
+        and lut_layer_height is not None
+    ):
+        adapted["layer_height_mm"] = lut_layer_height
+    layer_height_mm = resolve_surface_display_layer_height_mm(adapted)
+    requested_layers = _peek_requested_color_layers(
+        adapted,
+        lut_path,
+        layer_height_mm,
+        lut_max_layers=lut_max_layers,
+    )
     enable_coating = bool(adapted.get("enable_coating", False))
     coating_h = (
         resolve_coating_height_mm(adapted.get("coating_height_mm"))
@@ -317,10 +345,45 @@ def _adapt_converter_params_for_thickness(
     return adapted, total_requested, chosen_skin, layer_height_mm, coating_adjusted, adaptations
 
 
+def _peek_lut_stack_metadata(lut_path: str) -> tuple[int | None, float | None]:
+    lut_file = Path(str(lut_path or ""))
+    if not (
+        lut_file.is_file()
+        and lut_file.suffix.lower() in {".json", ".msgpack", ".npy", ".npz"}
+    ):
+        return None, None
+    try:
+        from utils.lut_manager import LUTManager
+
+        _, _, meta = LUTManager.load_lut_with_metadata(str(lut_file))
+    except Exception:
+        return None, None
+    max_layers: int | None = None
+    raw_layers = getattr(meta, "max_color_layers", None)
+    if raw_layers is not None:
+        try:
+            if int(raw_layers) > 0:
+                max_layers = int(raw_layers)
+        except (TypeError, ValueError):
+            pass
+    layer_height: float | None = None
+    raw_height = getattr(meta, "layer_height_mm", None)
+    if raw_height is not None:
+        try:
+            height_val = float(raw_height)
+            if math.isfinite(height_val) and height_val > 0.0:
+                layer_height = height_val
+        except (TypeError, ValueError):
+            pass
+    return max_layers, layer_height
+
+
 def _peek_requested_color_layers(
     converter_params: dict,
     lut_path: str,
     layer_height_mm: float,
+    *,
+    lut_max_layers: int | None = None,
 ) -> int | None:
     del layer_height_mm
     raw = converter_params.get("color_layers")
@@ -330,7 +393,10 @@ def _peek_requested_color_layers(
             return val if val > 0 else None
         except (TypeError, ValueError):
             return None
-    if converter_params.get("material_source") == "material_archive":
+    if (
+        converter_params.get("material_source") == "material_archive"
+        or converter_params.get("lut_name") == "__material_archive__"
+    ):
         for key in ("material_max_layer_count", "material_layer_count"):
             if converter_params.get(key) is not None:
                 try:
@@ -339,18 +405,10 @@ def _peek_requested_color_layers(
                 except (TypeError, ValueError):
                     pass
         return None
-    lut_file = Path(str(lut_path or ""))
-    if lut_file.is_file() and lut_file.suffix.lower() in {".json", ".msgpack", ".npy", ".npz"}:
-        try:
-            from utils.lut_manager import LUTManager
-
-            _, _, meta = LUTManager.load_lut_with_metadata(str(lut_file))
-            max_layers = getattr(meta, "max_color_layers", None)
-            if max_layers is not None and int(max_layers) > 0:
-                return int(max_layers)
-        except Exception:
-            pass
-    return None
+    if lut_max_layers is not None:
+        return lut_max_layers
+    max_layers, _ = _peek_lut_stack_metadata(lut_path)
+    return max_layers
 
 
 def _resolve_surface_base_material_type(

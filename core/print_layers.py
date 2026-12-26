@@ -189,8 +189,40 @@ def resolve_vector_line_width_mm(nozzle_size: object) -> str:
         nozzle_mm = float(normalized)
     except (TypeError, ValueError):
         nozzle_mm = 0.4
-    line_width = 0.22 if nozzle_mm <= 0.25 else 0.42
-    return f"{line_width:.2f}"
+    if not math.isfinite(nozzle_mm) or nozzle_mm <= 0:
+        nozzle_mm = 0.4
+    return f"{nozzle_mm + 0.02:.2f}"
+
+
+def planar_calibration_export_settings(
+    *,
+    layer_height_mm: float = PrinterConfig.LAYER_HEIGHT,
+    optical_layers: int = PrinterConfig.COLOR_LAYERS,
+    face: str = "down",
+) -> dict[str, str]:
+    """Return 0-degree monotonic optical shell settings for planar calibration cards."""
+    height = f"{float(layer_height_mm):g}"
+    layers = str(max(1, int(optical_layers)))
+    use_bottom = face in {"down", "double"}
+    use_top = face in {"up", "double"}
+    settings = {
+        "layer_height": height,
+        "initial_layer_height": height,
+        "wall_loops": "1",
+        "top_shell_layers": layers if use_top else "0",
+        "bottom_shell_layers": layers if use_bottom else "1",
+        "bottom_surface_pattern": "monotonicline",
+        "infill_direction": "0",
+        "internal_solid_infill_pattern": "monotonic",
+        "bottom_shell_thickness": "0",
+        "top_shell_thickness": "0",
+        "elefant_foot_compensation": "0",
+        "sparse_infill_density": "100%",
+        "sparse_infill_pattern": "zig-zag",
+    }
+    if use_top:
+        settings["top_surface_pattern"] = "monotonicline"
+    return settings
 
 
 def resolve_surface_display_layer_height_mm(
@@ -332,14 +364,12 @@ class ExportPlan:
         return max(1, round(self.color_height_mm / self.layer_height_mm))
 
     def layer_settings(self, *, vector_line_width: str | None = None) -> dict[str, str]:
-        height = f"{self.layer_height_mm:g}"
-        settings = {"layer_height": height}
-        if not self.surface:
-            settings["initial_layer_height"] = f"{self.initial_layer_height_mm:g}"
-            if vector_line_width is not None:
-                settings.update(line_width=vector_line_width, initial_layer_line_width=vector_line_width)
-        elif self.coating_height_mm > 0.0:
-            settings["initial_layer_height"] = f"{self.initial_layer_height_mm:g}"
+        settings = {
+            "layer_height": f"{self.layer_height_mm:g}",
+            "initial_layer_height": f"{self.initial_layer_height_mm:g}",
+        }
+        if not self.surface and vector_line_width is not None:
+            settings.update(line_width=vector_line_width, initial_layer_line_width=vector_line_width)
         if not self.relief and not self.surface and (
             self.structure.face in {"down", "double"} or self.flat_face_up
         ):
@@ -396,7 +426,9 @@ def resolve_export_plan(params: Mapping[str, Any]) -> ExportPlan:
     split_backing = params.get("backing_output") == "separate_project" and not surface
     layer_modifier = not (surface or relief or split_backing) and bool(params.get("enable_base_layer_height_modifier", True))
     flat_face_up = structure.face == "up" and not (surface or five_color or cloisonne or relief)
-    initial_layer = coating if surface and coating > 0.0 else layer
+    initial_layer = (
+        coating if surface and coating > 0.0 and structure.face == "down" else layer
+    )
     planes: set[float] = set()
     # Cavity floor and roof are measured from the bed-side edge of the backing.
     if params.get("enable_fridge_magnet"):

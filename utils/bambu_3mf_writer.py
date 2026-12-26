@@ -95,6 +95,7 @@ from utils.fatcat_metadata import (
     patch_wipe_tower,
     read_project_layout,
     has_machine_layer_minimum,
+    preserve_flashstudio_machine_overrides,
     register_machine_layer_minimum,
     set_process_setting,
     read_project_material_slots,
@@ -922,7 +923,7 @@ def _allow_authored_layer_height(
         minimum_changed = settings["min_layer_height"] != minima
     elif minima is None and slicer_id in {"BambuStudio", "OrcaSlicer"}:
         settings["min_layer_height"] = [f"{height:g}"] * len(layout["nozzle_diameters"])
-    if minimum_changed or slicer_id != "AnycubicSlicerNext":
+    if minimum_changed or slicer_id not in {"AnycubicSlicerNext", "FlashStudio"}:
         register_machine_layer_minimum(settings, slicer_id=slicer_id)
 
 
@@ -1619,11 +1620,12 @@ class Slicer3MFWriter:
         )
 
         if base_project is None:
-            # FatCat preserves these native preset fields outside its override contract.
+            # FatCat preserves this native preset field outside its override contract.
             align_native_initial_layer_infill_width(final_project, self.nozzle_size, self.slicer)
-            _, native_post = strip_native_post_compose_settings(self.settings)
-            apply_native_post_compose_settings(final_project, native_post, self.slicer)
+        _, native_post = strip_native_post_compose_settings(self.settings)
+        apply_native_post_compose_settings(final_project, native_post, self.slicer)
         disable_bambu_mixed_color_sublayer(final_project, self.slicer)
+        preserve_flashstudio_machine_overrides(final_project, slicer_id=self.slicer)
 
         # Layout consumes the exact project produced by the one C++ compose
         # call.  The placement result is then patched through Fat Cat's

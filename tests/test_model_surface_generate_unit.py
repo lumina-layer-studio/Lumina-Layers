@@ -1195,3 +1195,59 @@ def test_worker_adapts_thin_model_surface_and_rejects_sub_layer_sheet(tmp_path):
             plate_thickness_mm=0.03,
             converter_params=base_params,
         )
+
+
+def test_thickness_adaptation_resolves_archive_and_lut_layer_height_consistently(tmp_path: Path) -> None:
+    import json
+    from core.model_surface.pipeline import _adapt_converter_params_for_thickness
+    from core.model_surface.serialization import surface_footprint_from_payload
+    from core.model_surface.solid_clip import BACK_SKIN_STEPDOWN_SCHEDULE_MM
+
+    assert BACK_SKIN_STEPDOWN_SCHEDULE_MM == (0.16, 0.08, 0.0)
+    plate_path = tmp_path / "thin_plate.stl"
+    _z0_surface_plate(plate_path, extents=(20.0, 20.0, 0.36))
+    plate_mesh = trimesh.load_mesh(plate_path)
+    footprint = surface_footprint_from_payload(
+        _surface_footprint_payload(width_mm=16.0, height_mm=16.0, top_z_mm=0.36),
+    )
+
+    adapted_archive, req_archive, skin_archive, height_archive, _, _ = _adapt_converter_params_for_thickness(
+        base_mesh=plate_mesh,
+        footprint=footprint,
+        lut_path="",
+        converter_params={
+            "lut_name": "__material_archive__",
+            "material_layer_height_mm": 0.04,
+            "material_max_layer_count": 5,
+        },
+        pocket_depth_mm=0.4,
+    )
+    assert adapted_archive["material_source"] == "material_archive"
+    assert height_archive == pytest.approx(0.04)
+    assert req_archive == 5
+    assert skin_archive == pytest.approx(0.16)
+    assert "color_layers" not in adapted_archive
+
+    lut_json = tmp_path / "fine_lut.json"
+    lut_json.write_text(
+        json.dumps({
+            "palette": {"White": {"material": "PLA", "hex_color": "#ffffff", "color_name": "White"}},
+            "max_color_layers": 6,
+            "layer_height_mm": 0.04,
+            "layer_order": "Top2Bottom",
+            "entries": [{"rgb": [255, 255, 255], "recipe": [0] * 6}],
+        }),
+        encoding="utf-8",
+    )
+    adapted_lut, req_lut, skin_lut, height_lut, _, _ = _adapt_converter_params_for_thickness(
+        base_mesh=plate_mesh,
+        footprint=footprint,
+        lut_path=str(lut_json),
+        converter_params={},
+        pocket_depth_mm=0.4,
+    )
+    assert height_lut == pytest.approx(0.04)
+    assert adapted_lut["layer_height_mm"] == pytest.approx(0.04)
+    assert req_lut == 6
+    assert skin_lut == pytest.approx(0.08)
+

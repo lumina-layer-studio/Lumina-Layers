@@ -252,3 +252,74 @@ def test_patch_wipe_tower_uses_the_fixed_three_argument_binding(
     assert result["initial_layer_print_height"] == "0.20"
     assert len(captured) == 1
     assert '"enabled_key":"selected_target_tower_enabled"' in captured[0][2]
+
+
+def test_flashstudio_machine_differences_expand_only_when_needed_and_protect_guider(tmp_path) -> None:
+    import json
+    from zipfile import ZipFile
+    import trimesh
+    from utils.fatcat_metadata import has_machine_layer_minimum
+
+    flash_single = {
+        "filament_colour": ["#FFFFFF", "#FF0000"],
+        "different_settings_to_system": ["layer_height"],
+    }
+    register_machine_layer_minimum(flash_single, slicer_id="FlashStudio")
+    assert flash_single["different_settings_to_system"] == [
+        "layer_height", "", "", "min_layer_height",
+    ]
+    assert has_machine_layer_minimum(flash_single, slicer_id="FlashStudio")
+
+    ad5x_08 = tmp_path / "ad5x_08.3mf"
+    w_08 = bambu_3mf_writer.BambuStudio3MFWriter(
+        str(ad5x_08),
+        printer_id="FlashStudio:flashforge:flashforge-ad5x",
+        slicer="FlashStudio",
+        nozzle_size="0.25",
+        device_profile_id="FlashStudio:flashforge:flashforge-ad5x:0.25",
+        settings={"layer_height": "0.08", "initial_layer_height": "0.08"},
+        enable_wipe_tower_auto_placement=False,
+    )
+    w_08.add_mesh(trimesh.creation.box((12, 12, 0.48)), "White", (255, 255, 255))
+    w_08.export()
+    with ZipFile(ad5x_08) as zf:
+        cfg_08 = json.loads(zf.read("Metadata/project_settings.config"))
+    assert cfg_08["line_width"] == "0.27"
+    assert cfg_08["initial_layer_line_width"] == "0.27"
+    assert len(cfg_08["different_settings_to_system"]) == 1
+
+    ad5x_04 = tmp_path / "ad5x_04.3mf"
+    w_04 = bambu_3mf_writer.BambuStudio3MFWriter(
+        str(ad5x_04),
+        printer_id="FlashStudio:flashforge:flashforge-ad5x",
+        slicer="FlashStudio",
+        nozzle_size="0.25",
+        device_profile_id="FlashStudio:flashforge:flashforge-ad5x:0.25",
+        settings={"layer_height": "0.04", "initial_layer_height": "0.04"},
+        enable_wipe_tower_auto_placement=False,
+    )
+    w_04.add_mesh(trimesh.creation.box((12, 12, 0.48)), "White", (255, 255, 255))
+    w_04.add_mesh(trimesh.creation.box((6, 6, 0.48)), "Red", (220, 20, 60))
+    w_04.export()
+    with ZipFile(ad5x_04) as zf:
+        cfg_04 = json.loads(zf.read("Metadata/project_settings.config"))
+    assert cfg_04["min_layer_height"] == ["0.04"]
+    assert has_machine_layer_minimum(cfg_04, slicer_id="FlashStudio")
+    assert "min_layer_height" in cfg_04["different_settings_to_system"][3].split(";")
+
+    guider = tmp_path / "guider3_ultra.3mf"
+    w_guider = bambu_3mf_writer.BambuStudio3MFWriter(
+        str(guider),
+        printer_id="FlashStudio:flashforge:flashforge-guider-3-ultra",
+        slicer="FlashStudio",
+        nozzle_size="0.4",
+        device_profile_id="FlashStudio:flashforge:flashforge-guider-3-ultra:0.4",
+        enable_wipe_tower_auto_placement=False,
+    )
+    w_guider.add_mesh(trimesh.creation.box((12, 12, 0.48)), "White", (255, 255, 255))
+    w_guider.add_mesh(trimesh.creation.box((6, 6, 0.48)), "Red", (220, 20, 60))
+    w_guider.export()
+    with ZipFile(guider) as zf:
+        cfg_guider = json.loads(zf.read("Metadata/project_settings.config"))
+    assert "single_extruder_multi_material" in cfg_guider["different_settings_to_system"][3].split(";")
+

@@ -17,6 +17,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
+from core.print_layers import planar_calibration_export_settings
 from core.resource_paths import resource_path
 from typing import Iterable
 
@@ -491,17 +492,10 @@ def generate_single_stage_kit(
                 name: tuple(scene.geometry[name].visual.face_colors[0][:4])
                 for name in scene.geometry.keys()
             },
-            settings={
-                "layer_height": f"{spec.layer_height_mm:.2f}",
-                "initial_layer_height": f"{spec.layer_height_mm:.2f}",
-                "wall_loops": "1",
-                "top_shell_layers": "0",
-                "bottom_shell_layers": "1",
-                "bottom_surface_pattern": "monotonicline",
-                "elefant_foot_compensation": "0",
-                "sparse_infill_density": "100%",
-                "sparse_infill_pattern": "zig-zag",
-            },
+            settings=planar_calibration_export_settings(
+                layer_height_mm=spec.layer_height_mm,
+                optical_layers=spec.max_step_layers,
+            ),
             color_mode="BW (Black & White)",
             printer_id=printer_id,
             slicer=slicer,

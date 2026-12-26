@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from typing import Any, Mapping
 
 from config import format_native_nozzle_size
@@ -104,17 +105,25 @@ def _format_mm(value: float) -> str:
 
 def _nozzle_line_widths(nozzle_mm: float) -> tuple[str, str]:
     line_width = _format_mm(nozzle_mm + 0.02)
-    return line_width, "0.25" if nozzle_mm <= 0.25 else line_width
+    return line_width, _format_mm(max(0.25, nozzle_mm + 0.02))
 
 
-def align_native_initial_layer_infill_width(project: dict[str, Any], nozzle_size: str, slicer_id: str) -> None:
+def align_native_initial_layer_infill_width(project: dict[str, Any], nozzle_size: object, slicer_id: str) -> None:
     """Adjust the first-layer infill width declared by the native preset."""
     field = "initial_layer_infill_line_width"
-    if nozzle_size in {"0.2", "0.4"} and field in project:
-        _, initial_line_width = _nozzle_line_widths(float(nozzle_size))
-        from utils.fatcat_metadata import set_process_setting
+    if field not in project:
+        return
+    normalized = format_native_nozzle_size(nozzle_size)
+    try:
+        nozzle_mm = float(normalized if normalized is not None else nozzle_size)
+    except (TypeError, ValueError):
+        return
+    if not math.isfinite(nozzle_mm) or nozzle_mm <= 0:
+        return
+    _, initial_line_width = _nozzle_line_widths(nozzle_mm)
+    from utils.fatcat_metadata import set_process_setting
 
-        set_process_setting(project, field, initial_line_width, slicer_id)
+    set_process_setting(project, field, initial_line_width, slicer_id)
 
 
 _BAMBU_MIXED_SUBLAYER_DEFAULT_MODELS = frozenset({"Bambu Lab P3C", "Bambu Lab H3C"})
@@ -208,7 +217,13 @@ def build_lumina_process_settings(
 
     requested = dict(settings or {})
     nozzle = format_native_nozzle_size(nozzle_size) or "0.4"
-    line_width, initial_line_width = _nozzle_line_widths(float(nozzle))
+    try:
+        nozzle_mm = float(nozzle)
+    except (TypeError, ValueError):
+        nozzle_mm = 0.4
+    if not math.isfinite(nozzle_mm) or nozzle_mm <= 0:
+        nozzle_mm = 0.4
+    line_width, initial_line_width = _nozzle_line_widths(nozzle_mm)
     result = {key: str(value) for key, value in PROTECTED_LUMINA_PROCESS_SETTINGS.items()}
     if slicer_id == "PrusaSlicer":
         # Product default: Prusa has no automatic-brim enum.

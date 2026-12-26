@@ -287,3 +287,51 @@ def test_model_surface_select_candidate_id_uses_cached_candidate_without_reloadi
     assert data["footprint"]["area_mm2"] == pytest.approx(
         candidate["footprint"]["area_mm2"]
     )
+
+
+def test_model_surface_select_falls_back_to_face_index_when_candidate_not_listed(
+    tmp_path,
+    client: TestClient,
+):
+    model_path = tmp_path / "plate.stl"
+    trimesh.creation.box(extents=(20.0, 10.0, 2.0)).export(model_path)
+
+    with model_path.open("rb") as fh:
+        upload = client.post(
+            "/api/convert/model-surface/upload",
+            files={"model": ("plate.stl", fh, "application/octet-stream")},
+        ).json()
+
+    candidate = upload["surface_candidates"][0]
+    unlisted_id = "surface-999999"
+
+    missing_only = client.post(
+        "/api/convert/model-surface/select",
+        json={
+            "model_file_id": upload["model_file_id"],
+            "include_same_plane_disconnected": False,
+            "hit": {"candidate_id": unlisted_id},
+        },
+    )
+    assert missing_only.status_code == 422
+
+    with_face = client.post(
+        "/api/convert/model-surface/select",
+        json={
+            "model_file_id": upload["model_file_id"],
+            "include_same_plane_disconnected": False,
+            "hit": {
+                "candidate_id": unlisted_id,
+                "face_index": candidate["face_index"],
+            },
+        },
+    )
+    assert with_face.status_code == 200
+    data = with_face.json()
+    assert data["selection"]["seed_mode"] == "face"
+    assert data["selection"]["seed_face_index"] == candidate["face_index"]
+    assert data["selection"]["candidate_id"] is None
+    assert data["selection"]["include_same_plane_disconnected"] is False
+    assert data["footprint"]["area_mm2"] == pytest.approx(
+        candidate["footprint"]["area_mm2"]
+    )

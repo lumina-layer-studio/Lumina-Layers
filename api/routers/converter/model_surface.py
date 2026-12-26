@@ -539,7 +539,7 @@ def select_model_surface(
                 (item for item in candidates if item.id == request.hit.candidate_id),
                 None,
             )
-            if candidate is None:
+            if candidate is None and request.hit.face_index is None:
                 raise ModelSurfaceError("Selected surface candidate is unavailable.")
         if candidate is not None and not options.include_same_plane_disconnected:
             candidate = grouped_surface_candidate(candidate, candidates)

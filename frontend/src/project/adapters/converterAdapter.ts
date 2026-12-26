@@ -420,9 +420,13 @@ async function prepareRestore(snapshot: ProjectSnapshot, context: ProjectRestore
       const rotation = payload.model.rotation;
       if (seed && seed.version === 1) {
         try {
+          const candidateListed =
+            seed.mode === "candidate" &&
+            typeof seed.candidateId === "string" &&
+            state.modelSurfaceCandidates.some((item) => item.id === seed.candidateId);
           const selected = await selectModelSurface(upload.model_file_id, {
             face_index: seed.seedFaceIndex,
-            ...(seed.mode === "candidate" && seed.candidateId
+            ...(candidateListed && seed.candidateId
               ? { candidate_id: seed.candidateId }
               : {}),
             angle_tolerance_deg: seed.angleToleranceDeg,

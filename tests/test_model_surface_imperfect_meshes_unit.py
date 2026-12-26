@@ -638,6 +638,48 @@ def test_split_default_selects_both_islands_and_preserves_bore(client: TestClien
     assert single["footprint"]["bounds_width_mm"] == pytest.approx(27)
 
 
+def test_nested_coplanar_islands_png_mask_keeps_center_and_frame(tmp_path, client: TestClient):
+    from PIL import Image
+    from core.model_surface.artwork import SurfacePlacement, render_surface_artwork
+    from core.model_surface.serialization import surface_footprint_from_payload
+
+    plate = trimesh.creation.box((40, 40, 3))
+    groove = trimesh.creation.box((36, 36, 2)).apply_translation((0, 0, 1.5))
+    center = trimesh.creation.box((30, 30, 3))
+    nested = trimesh.boolean.union(
+        [trimesh.boolean.difference([plate, groove], engine="manifold"), center],
+        engine="manifold",
+    )
+    upload = client.post(
+        "/api/convert/model-surface/upload",
+        files={"model": ("nested.stl", nested.export(file_type="stl"), "application/octet-stream")},
+    ).json()
+    inner = next(c for c in upload["surface_candidates"] if c["area_mm2"] == pytest.approx(900))
+    selected = client.post(
+        "/api/convert/model-surface/select",
+        json={"model_file_id": upload["model_file_id"], "hit": {"candidate_id": inner["id"]}},
+    ).json()
+    fp = surface_footprint_from_payload(selected["footprint"])
+    assert fp.area_mm2 == pytest.approx(1204)
+
+    source = tmp_path / "red.png"
+    Image.new("RGBA", (240, 240), (220, 30, 30, 255)).save(source)
+    full = render_surface_artwork(
+        source_path=source, footprint=fp, placement=SurfacePlacement(), output_dir=tmp_path,
+    )
+    with Image.open(full.output_path) as img:
+        # Outer rim (1 mm from edge), 1 mm groove (3 mm from edge), and center island.
+        assert img.getpixel((img.width // 2, img.height // 2))[3] == 255
+        assert img.getpixel((3, 3))[3] == 255
+        assert img.getpixel((round(3.5 * 6), img.height // 2))[3] == 0
+
+    centered = render_surface_artwork(
+        source_path=source, footprint=fp, placement=SurfacePlacement(scale=0.5), output_dir=tmp_path,
+    )
+    with Image.open(centered.output_path) as img:
+        assert img.getpixel((img.width // 2, img.height // 2))[3] == 255
+
+
 def test_p1_7_tiny_through_hole_preserved():
     """P1-7: 0.05 mm through-hole is preserved from mesh topology and thickness profile succeeds."""
     import manifold3d as m3d

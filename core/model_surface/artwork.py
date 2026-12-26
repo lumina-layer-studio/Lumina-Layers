@@ -7,7 +7,7 @@ import os
 import tempfile
 import xml.etree.ElementTree as ET
 
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 from shapely import affinity
 from shapely.geometry import MultiPolygon, Polygon
 from shapely.geometry.base import BaseGeometry
@@ -450,11 +450,15 @@ def _footprint_mask(
         )
 
     mask = Image.new("L", (width_px, height_px), 0)
-    draw = ImageDraw.Draw(mask)
+    multi = len(footprint.islands) > 1
     for part in footprint.islands:
+        island_mask = Image.new("L", (width_px, height_px), 0) if multi else mask
+        draw = ImageDraw.Draw(island_mask)
         draw.polygon([to_px(point) for point in part.outer], fill=255)
         for hole in part.holes:
             draw.polygon([to_px(point) for point in hole], fill=0)
+        if multi:
+            mask = ImageChops.lighter(mask, island_mask)
     if edge_reach and min(width_px, height_px) >= 6:
         mask = mask.filter(ImageFilter.MaxFilter(3))
     return mask

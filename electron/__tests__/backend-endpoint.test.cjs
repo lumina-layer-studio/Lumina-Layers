@@ -98,12 +98,16 @@ async function foreignAnyAddressListener(t) {
   for (let attempt = 0; attempt < 20; attempt++) {
     const sockets = new Set();
     const listener = net.createServer(socket => { sockets.add(socket); socket.on("close", () => sockets.delete(socket)); socket.destroy(); });
-    await new Promise((resolve, reject) => listener.once("error", reject).listen(0, "0.0.0.0", resolve));
-    if (listener.address().port < 65000) {
-      t.after(() => new Promise(resolve => { for (const socket of sockets) socket.destroy(); listener.close(resolve); }));
-      return listener;
+    // Windows can hand out consecutive ephemeral ports above 65000.
+    const port = require("node:crypto").randomInt(49152, 65000);
+    try {
+      await new Promise((resolve, reject) => listener.once("error", reject).listen(port, "0.0.0.0", resolve));
+    } catch (error) {
+      if (error.code === "EADDRINUSE" || error.code === "EACCES") continue;
+      throw error;
     }
-    await new Promise(resolve => listener.close(resolve));
+    t.after(() => new Promise(resolve => { for (const socket of sockets) socket.destroy(); listener.close(resolve); }));
+    return listener;
   }
   assert.fail("could not bind a 0.0.0.0 listener below port 65000");
 }

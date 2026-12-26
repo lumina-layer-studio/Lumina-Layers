@@ -347,6 +347,11 @@ def test_tiled_center_mapping_preserves_tree_ties_and_unselected_rgb(monkeypatch
     mapped = selected.copy()
     for label in np.unique(labels):
         members, counts = np.unique(selected[labels == label], axis=0, return_counts=True)
+        if len(members) == 2 and counts[0] == counts[1]:
+            # Both members are equidistant. Use the first sorted RGB even
+            # when floating-point midpoint subtraction favors the second.
+            mapped[labels == label] = members[0]
+            continue
         coords = srgb_to_cam16_ucs(members)
         centroid = np.average(coords, axis=0, weights=counts)
         mapped[labels == label] = members[np.argmin(np.linalg.norm(coords - centroid, axis=1))]

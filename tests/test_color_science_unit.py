@@ -260,3 +260,14 @@ def test_sharma_2005() -> None:
     )
     for a, b in [(samples[:, :3], samples[:, 3:6]), (samples[:, 3:6], samples[:, :3])]:
         np.testing.assert_allclose(delta_e00(a, b), samples[:, 6], atol=5e-5, rtol=0)
+
+
+def test_custom_recipe_dialog_golden_distances() -> None:
+    """Keep frontend missing-primary choices aligned with backend D65/10 degree UCS."""
+    palette = np.array([[255, 212, 0], [229, 57, 53], [245, 245, 245], [67, 160, 71]], np.uint8)
+    yellow, red, white, green = srgb_to_cam16_ucs(palette, prefer_numba=False)
+    distances = [np.linalg.norm(a - b) for a, b in ((yellow, red), (yellow, white), (red, green))]
+    np.testing.assert_allclose(
+        distances, [56.55146421966593, 38.065789631495974, 69.26534690088405],
+        rtol=0, atol=1e-9,
+    )

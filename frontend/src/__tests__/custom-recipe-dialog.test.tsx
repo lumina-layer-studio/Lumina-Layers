@@ -10,7 +10,9 @@ import type {
   RecipeHistoryItem,
   RecipeOverrideApplyResponse,
 } from "../api/types";
-import CustomRecipeDialog from "../components/ui/CustomRecipeDialog";
+import CustomRecipeDialog, {
+  nearestLutChannelIdx,
+} from "../components/ui/CustomRecipeDialog";
 
 const applyRecipeOverrideMock = vi.hoisted(() => vi.fn());
 const predictCustomRecipeMock = vi.hoisted(() => vi.fn());
@@ -164,6 +166,26 @@ describe("CustomRecipeDialog", () => {
     expect(screen.getByTestId("recipe-layer-swatch-1")).toHaveStyle({
       backgroundColor: "rgb(229, 57, 53)",
     });
+  });
+
+  it("uses CAM16-UCS rather than RGB distance for missing-primary fallback", () => {
+    const palette = [
+      { color: "Red", material: "red-material", hex: "E53935" },
+      { color: "White", material: "white-material", hex: "F5F5F5" },
+    ];
+
+    // For canonical Yellow #FFD400, RGB picks Red while backend CAM16-UCS
+    // picks White (UCS distances 56.551464 and 38.065790 respectively).
+    expect(nearestLutChannelIdx(palette, "#FFD400", 0)).toBe(1);
+  });
+
+  it("keeps the first LUT channel when UCS fallback distances are equal", () => {
+    const palette = [
+      { color: "Cyan", material: "first", hex: "00B7EB" },
+      { color: "Cyan", material: "second", hex: "00B7EB" },
+    ];
+
+    expect(nearestLutChannelIdx(palette, "#FFD400", 1)).toBe(0);
   });
 
   it("requires a second apply click before upgrading the layer count", async () => {

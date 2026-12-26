@@ -143,7 +143,7 @@ def test_r5_p1_1_obj_lines_points_bom_inline_comments_align_and_export_on_b(
 
     sel_b = client.post(
         "/api/convert/model-surface/select",
-        json={"model_file_id": model_id, "hit": {"face_index": 12}},
+        json={"include_same_plane_disconnected": False, "model_file_id": model_id, "hit": {"face_index": 12}},
     )
     assert sel_b.status_code == 200
     sel_body = sel_b.json()

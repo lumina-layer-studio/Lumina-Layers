@@ -44,6 +44,7 @@ export interface ModelSurfaceSelectionSeed {
   candidateId: string | null;
   angleToleranceDeg: number;
   planeToleranceMm: number;
+  includeSamePlaneDisconnected?: boolean;
   expectedFaceCount?: number;
   expectedAreaMm2?: number;
   expectedNormal?: [number, number, number];
@@ -141,6 +142,7 @@ function captureSelectionSeed(state: ConverterState): ModelSurfaceSelectionSeed 
     candidateId,
     angleToleranceDeg,
     planeToleranceMm,
+    includeSamePlaneDisconnected: selection.include_same_plane_disconnected === true,
     ...(expectedFaceCount !== undefined ? { expectedFaceCount } : {}),
     ...(expectedAreaMm2 !== undefined ? { expectedAreaMm2 } : {}),
     ...(expectedNormal ? { expectedNormal } : {}),
@@ -418,13 +420,19 @@ async function prepareRestore(snapshot: ProjectSnapshot, context: ProjectRestore
       const rotation = payload.model.rotation;
       if (seed && seed.version === 1) {
         try {
+          const candidateListed =
+            seed.mode === "candidate" &&
+            typeof seed.candidateId === "string" &&
+            state.modelSurfaceCandidates.some((item) => item.id === seed.candidateId);
           const selected = await selectModelSurface(upload.model_file_id, {
             face_index: seed.seedFaceIndex,
-            ...(seed.mode === "candidate" && seed.candidateId
+            ...(candidateListed && seed.candidateId
               ? { candidate_id: seed.candidateId }
               : {}),
             angle_tolerance_deg: seed.angleToleranceDeg,
             plane_tolerance_mm: seed.planeToleranceMm,
+            // Older projects omitted the flag for connected-only selections.
+            include_same_plane_disconnected: seed.includeSamePlaneDisconnected ?? false,
             model_transform: {
               rotation_deg: { x: rotation.x_deg, y: rotation.y_deg, z: rotation.z_deg },
             },

@@ -23,11 +23,9 @@ from core.model_surface.types import (
     SurfaceFootprint,
 )
 from core.model_surface.validation import (
-    MODEL_SURFACE_AREA_TOO_SMALL,
     MODEL_SURFACE_INVALID_FACE_INDEX,
     MODEL_SURFACE_MESH_NOT_VOLUME,
     MODEL_SURFACE_MESH_NOT_WATERTIGHT,
-    MODEL_SURFACE_MULTI_ISLAND_UNSUPPORTED,
     MODEL_SURFACE_NO_PLANAR_REGION,
     MODEL_SURFACE_THICKNESS_UNKNOWN,
     prepare_model_surface_mesh_for_boolean,
@@ -419,7 +417,7 @@ def test_p0_1_hollow_box_cavity_winding_volume_and_wall_thickness(tmp_path, clie
     assert report_two.repaired_winding is True
     assert cleaned_two.volume == pytest.approx(1512.0, abs=1e-4)
 
-    # Case D: Ambiguous intersecting nested shells with flipped face are rejected.
+    # Case D: An inverted crossing solid and a flipped triangle both need repair.
     outer = trimesh.creation.box(extents=(10.0, 10.0, 10.0))
     crossing = trimesh.creation.box(extents=(8.0, 8.0, 8.0))
     crossing.apply_translation((3.0, 0.0, 0.0))
@@ -429,9 +427,8 @@ def test_p0_1_hollow_box_cavity_winding_volume_and_wall_thickness(tmp_path, clie
     amb_faces[0] = amb_faces[0][[0, 2, 1]]
     amb_mesh = trimesh.Trimesh(vertices=ambiguous.vertices.copy(), faces=amb_faces, process=False)
     cleaned_amb, report_amb = clean_model_surface_mesh(amb_mesh)
-    assert report_amb.repaired_winding is False
-    with pytest.raises(ModelSurfaceError):
-        validate_model_surface_mesh_for_boolean(cleaned_amb)
+    assert report_amb.repaired_winding
+    assert prepare_model_surface_mesh_for_boolean(cleaned_amb).volume == pytest.approx(1128)
 
 
 def test_p1_2_closed_thin_plate_and_chained_micro_segments_no_drift():
@@ -568,8 +565,8 @@ def test_p1_5_180_segment_cylinder_unique_candidate_ids_and_roundtrip(tmp_path, 
         assert sel["area_mm2"] == pytest.approx(cand["area_mm2"], rel=1e-6)
 
 
-def test_p1_6_multi_island_request_rejected_consistently(tmp_path, client: TestClient):
-    """P1-6: Single-ring contract explicitly rejects multi-island selection via both HTTP paths."""
+def test_p1_6_multi_island_selection_roundtrip(tmp_path, client: TestClient):
+    """P1-6: Both HTTP paths select the same islands and preserve their public seed."""
     left = trimesh.creation.box(extents=(10.0, 10.0, 2.0))
     right = trimesh.creation.box(extents=(10.0, 10.0, 2.0))
     right.apply_translation((20.0, 0.0, 0.0))
@@ -584,29 +581,103 @@ def test_p1_6_multi_island_request_rejected_consistently(tmp_path, client: TestC
         )
     assert upload.status_code == 200
     model_file_id = upload.json()["model_file_id"]
-    cand_id = upload.json()["surface_candidates"][0]["id"]
+    candidate = upload.json()["surface_candidates"][0]
 
     res_face = client.post(
         "/api/convert/model-surface/select",
         json={
             "model_file_id": model_file_id,
-            "hit": {"face_index": 0},
+            "hit": {"face_index": candidate["face_index"]},
             "include_same_plane_disconnected": True,
         },
     )
-    assert res_face.status_code == 422
-    assert res_face.json()["detail"]["error"] == MODEL_SURFACE_MULTI_ISLAND_UNSUPPORTED
+    assert res_face.status_code == 200
 
     res_cand = client.post(
         "/api/convert/model-surface/select",
         json={
             "model_file_id": model_file_id,
-            "hit": {"candidate_id": cand_id},
+            "hit": {"candidate_id": candidate["id"]},
             "include_same_plane_disconnected": True,
         },
     )
-    assert res_cand.status_code == 422
-    assert res_cand.json()["detail"]["error"] == MODEL_SURFACE_MULTI_ISLAND_UNSUPPORTED
+    assert res_cand.status_code == 200
+    assert res_cand.json()["footprint"] == res_face.json()["footprint"]
+    from core.model_surface.serialization import surface_footprint_from_payload
+
+    fp = surface_footprint_from_payload(res_face.json()["footprint"])
+    assert fp.area_mm2 == pytest.approx(200)
+    assert len(fp.to_shapely().geoms) == 2
+    assert fp.bounds_width_mm == pytest.approx(30)
+
+
+def test_split_default_selects_both_islands_and_preserves_bore(client: TestClient):
+    plate = trimesh.creation.box((58, 38, 2.4))
+    slot = trimesh.creation.box((4, 44, 2)).apply_translation((0, 0, 1.4))
+    bore = trimesh.creation.cylinder(4, 6, sections=96).apply_translation((-17, 6, 0))
+    split = trimesh.boolean.difference([plate, slot, bore], engine="manifold")
+    upload = client.post(
+        "/api/convert/model-surface/upload",
+        files={"model": ("split.stl", split.export(file_type="stl"), "application/octet-stream")},
+    ).json()
+    right = next(c for c in upload["surface_candidates"]
+                 if c["normal"][2] > 0.99 and c["area_mm2"] == pytest.approx(27 * 38))
+    request = {"model_file_id": upload["model_file_id"], "hit": {"candidate_id": right["id"]}}
+    result = client.post("/api/convert/model-surface/select", json=request).json()
+    selection = result["selection"]
+    assert selection["include_same_plane_disconnected"] is True
+    assert selection["seed_mode"] == "candidate"
+    assert selection["candidate_id"] == right["id"]
+    fp = result["footprint"]
+    assert fp["bounds_width_mm"] == pytest.approx(58)
+    assert fp["bounds_height_mm"] == pytest.approx(38)
+    assert len(fp["extra_islands"]) == 1
+    assert len(fp["holes"]) + len(fp["extra_islands"][0]["holes"]) == 1
+    request["include_same_plane_disconnected"] = False
+    single = client.post("/api/convert/model-surface/select", json=request).json()
+    assert single["footprint"]["bounds_width_mm"] == pytest.approx(27)
+
+
+def test_nested_coplanar_islands_png_mask_keeps_center_and_frame(tmp_path, client: TestClient):
+    from PIL import Image
+    from core.model_surface.artwork import SurfacePlacement, render_surface_artwork
+    from core.model_surface.serialization import surface_footprint_from_payload
+
+    plate = trimesh.creation.box((40, 40, 3))
+    groove = trimesh.creation.box((36, 36, 2)).apply_translation((0, 0, 1.5))
+    center = trimesh.creation.box((30, 30, 3))
+    nested = trimesh.boolean.union(
+        [trimesh.boolean.difference([plate, groove], engine="manifold"), center],
+        engine="manifold",
+    )
+    upload = client.post(
+        "/api/convert/model-surface/upload",
+        files={"model": ("nested.stl", nested.export(file_type="stl"), "application/octet-stream")},
+    ).json()
+    inner = next(c for c in upload["surface_candidates"] if c["area_mm2"] == pytest.approx(900))
+    selected = client.post(
+        "/api/convert/model-surface/select",
+        json={"model_file_id": upload["model_file_id"], "hit": {"candidate_id": inner["id"]}},
+    ).json()
+    fp = surface_footprint_from_payload(selected["footprint"])
+    assert fp.area_mm2 == pytest.approx(1204)
+
+    source = tmp_path / "red.png"
+    Image.new("RGBA", (240, 240), (220, 30, 30, 255)).save(source)
+    full = render_surface_artwork(
+        source_path=source, footprint=fp, placement=SurfacePlacement(), output_dir=tmp_path,
+    )
+    with Image.open(full.output_path) as img:
+        # Outer rim (1 mm from edge), 1 mm groove (3 mm from edge), and center island.
+        assert img.getpixel((img.width // 2, img.height // 2))[3] == 255
+        assert img.getpixel((3, 3))[3] == 255
+        assert img.getpixel((round(3.5 * 6), img.height // 2))[3] == 0
+
+    centered = render_surface_artwork(
+        source_path=source, footprint=fp, placement=SurfacePlacement(scale=0.5), output_dir=tmp_path,
+    )
+    with Image.open(centered.output_path) as img:
+        assert img.getpixel((img.width // 2, img.height // 2))[3] == 255
 
 
 def test_p1_7_tiny_through_hole_preserved():
@@ -709,7 +780,7 @@ def test_p1_9_p1_10_p1_12_precision_cache_purpose_and_error_codes(tmp_path, clie
         )
     assert len(ms_router._SURFACE_SELECTION_CACHE) <= ms_router._SURFACE_SELECTION_CACHE_LIMIT
 
-    # P2-15: 1 mm cube direct click raises MODEL_SURFACE_AREA_TOO_SMALL; out-of-range raises INVALID_FACE_INDEX.
+    # P2-15: 1 mm cube direct click succeeds; out-of-range raises INVALID_FACE_INDEX.
     tiny_cube_path = tmp_path / "tiny_1mm.stl"
     trimesh.creation.box(extents=(1.0, 1.0, 1.0)).export(tiny_cube_path)
     with tiny_cube_path.open("rb") as fh:
@@ -723,8 +794,8 @@ def test_p1_9_p1_10_p1_12_precision_cache_purpose_and_error_codes(tmp_path, clie
         "/api/convert/model-surface/select",
         json={"model_file_id": tiny_id, "hit": {"face_index": 0}},
     )
-    assert res_small.status_code == 422
-    assert res_small.json()["detail"]["error"] == MODEL_SURFACE_AREA_TOO_SMALL
+    assert res_small.status_code == 200
+    assert res_small.json()["footprint"]["area_mm2"] == pytest.approx(1)
 
     res_oob = client.post(
         "/api/convert/model-surface/select",
@@ -735,7 +806,7 @@ def test_p1_9_p1_10_p1_12_precision_cache_purpose_and_error_codes(tmp_path, clie
 
 
 def test_r2_p0_1_multi_shell_winding_intersections_and_parity(tmp_path, client: TestClient):
-    """P0-1 R2: Never short-circuit multi-shell parity on positive total volume; reject intersecting broken shells."""
+    """P0-1 R2: Never short-circuit multi-shell parity on positive total volume; repair intersecting broken shells."""
     from core.model_surface.solid_clip import profile_surface_thickness
 
     # Case 1: Concentric 10/8 mm hollow box with ONLY inner shell inverted (+1000, +512).
@@ -784,7 +855,7 @@ def test_r2_p0_1_multi_shell_winding_intersections_and_parity(tmp_path, client: 
     assert cleaned_three.volume == pytest.approx(2216.0, abs=1e-4)
     assert prepare_model_surface_mesh_for_boolean(cleaned_three).volume == pytest.approx(2216.0, abs=1e-4)
 
-    # Case 4: Orthogonal intersecting 10x1x1 and 1x10x1.5 boxes with face 0 flipped -> rejected (422).
+    # Case 4: Orthogonal intersecting 10x1x1 and 1x10x1.5 boxes with face 0 flipped.
     bar_x = trimesh.creation.box(extents=(10.0, 1.0, 1.0))
     bar_y = trimesh.creation.box(extents=(1.0, 10.0, 1.5))
     cross = trimesh.util.concatenate([bar_x, bar_y])
@@ -796,8 +867,8 @@ def test_r2_p0_1_multi_shell_winding_intersections_and_parity(tmp_path, client: 
             "/api/convert/model-surface/upload",
             files={"model": ("ortho_cross_flipped.stl", fh, "application/octet-stream")},
         )
-    assert res_cross.status_code == 422
-    assert res_cross.json()["detail"]["error"] == MODEL_SURFACE_MESH_NOT_VOLUME
+    assert res_cross.status_code == 200
+    assert prepare_model_surface_mesh_for_boolean(load_model_surface_mesh(cross_path).mesh).volume == pytest.approx(24)
 
 
 def test_r2_p1_2_open_thin_sheet_never_welded_into_zero_volume_sandwich(tmp_path, client: TestClient):
@@ -1107,7 +1178,7 @@ def test_r3_p0_1_distant_crossing_isolates_hollow_box_and_stacked_plates(
     fp_valid = build_surface_footprint(loaded_valid.mesh, top_faces_valid)
     assert profile_surface_thickness(loaded_valid.mesh, fp_valid).depth_min_mm == pytest.approx(1.0, abs=1e-4)
 
-    # 1c. Same-group ambiguity: hollow box + bar intersecting the same outer box -> rejected 422.
+    # 1c. A crossing bar extends both walls without filling the cavity.
     piercing_bar = trimesh.creation.box(extents=(14.0, 1.0, 1.0))
     ambiguous = trimesh.util.concatenate([_hollow_box_mesh(10.0, 8.0), piercing_bar])
     ambig_path = tmp_path / "hollow_pierced_ambiguous.stl"
@@ -1117,8 +1188,9 @@ def test_r3_p0_1_distant_crossing_isolates_hollow_box_and_stacked_plates(
             "/api/convert/model-surface/upload",
             files={"model": ("hollow_pierced_ambiguous.stl", fh, "application/octet-stream")},
         )
-    assert up_ambig.status_code == 422
-    assert up_ambig.json()["detail"]["error"] == MODEL_SURFACE_MESH_NOT_VOLUME
+    assert up_ambig.status_code == 200
+    prepared = prepare_model_surface_mesh_for_boolean(load_model_surface_mesh(ambig_path).mesh)
+    assert sorted(part.volume for part in prepared.split()) == pytest.approx([-512, 1004])
 
     # 2. Stacked 10x10x2 plates at (0,0,0) and (0,0,6) + distant crossing bars at (30,0,0).
     lower_plate = trimesh.creation.box(extents=(10.0, 10.0, 2.0))
@@ -1222,11 +1294,11 @@ def test_r3_p1_3_multi_material_obj_preserves_file_triangle_order(
 
     sel_a = client.post(
         "/api/convert/model-surface/select",
-        json={"model_file_id": model_id, "hit": {"face_index": 0}},
+        json={"include_same_plane_disconnected": False, "model_file_id": model_id, "hit": {"face_index": 0}},
     )
     sel_b = client.post(
         "/api/convert/model-surface/select",
-        json={"model_file_id": model_id, "hit": {"face_index": 12}},
+        json={"include_same_plane_disconnected": False, "model_file_id": model_id, "hit": {"face_index": 12}},
     )
     assert sel_a.status_code == 200
     assert sel_b.status_code == 200
@@ -1348,3 +1420,48 @@ def test_r3_p1_10_direct_face_index_singleflight_coalesces_concurrent_requests(
     assert load_calls == 1
     assert select_calls == 1
     assert r1.json()["selection"]["face_indices"] == r2.json()["selection"]["face_indices"]
+
+
+def test_weld_sliver_and_prune_debris_keep_file_face_ids(tmp_path):
+    box = trimesh.creation.box(extents=(20, 10, 2))
+    faces = box.faces.copy()
+    a, b, _ = faces[0]
+    faces[0, 0] = 8
+    vertices = np.vstack((
+        box.vertices, box.vertices[a] + [0.0002, 0, 0],
+        [[15, 0, 0], [15.04, 0, 0], [15.04, .04, 0], [15, .04, 0]],
+    ))
+    faces = np.vstack(([9, 10, 11], faces, [a, 8, b], [9, 11, 12]))
+    path = tmp_path / "cracked.stl"
+    trimesh.Trimesh(vertices, faces, process=False).export(path)
+    loaded = load_model_surface_mesh(path)
+    assert loaded.mesh.is_volume
+    assert loaded.summary.cleanup["welded_vertices"] == 1
+    assert loaded.summary.cleanup["removed_debris_faces"] == 2
+    assert loaded.summary.cleanup["removed_degenerate_faces"] == 1
+    assert loaded.original_to_cleaned_face_map.tolist() == [-1, *range(12), -1, -1]
+
+
+def test_only_pinhole_is_capped_without_creating_a_public_seed(tmp_path):
+    mesh = trimesh.creation.icosphere(subdivisions=3, radius=2)
+    mesh.update_faces(np.arange(len(mesh.faces) - 1))
+    path = tmp_path / "pinhole.stl"
+    mesh.export(path)
+    loaded = load_model_surface_mesh(path)
+    assert loaded.mesh.is_volume
+    assert loaded.summary.cleanup["filled_faces"] == 1
+    assert len(loaded.cleaned_to_original_face_map) == len(mesh.faces)
+    assert all(c.face_index < len(mesh.faces) for c in list_planar_surface_candidates(
+        loaded.mesh, cleaned_to_original_face_map=loaded.cleaned_to_original_face_map,
+        min_area_mm2=0.05, angle_tolerance_deg=12,
+    ))
+
+
+def test_rib_splits_one_visible_candidate_into_two_printable_islands():
+    plate = trimesh.creation.box(extents=(30, 20, 2))
+    rib = trimesh.creation.box(extents=(4, 22, 2)).apply_translation((0, 0, 1))
+    mesh = trimesh.util.concatenate([plate, rib])
+    candidate = next(c for c in list_planar_surface_candidates(mesh)
+                     if c.normal[2] > .99 and abs(c.plane_origin[2] - 1) < 1e-6)
+    assert len(candidate.footprint.islands) == 2
+    assert candidate.area_mm2 == pytest.approx(520)

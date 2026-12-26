@@ -505,7 +505,7 @@ def test_p1_3_equal_height_overlapping_boxes_selectable_and_offset_control(tmp_p
     for f_idx in (top_faces_box1[0], top_faces_box2[0]):
         sel = client.post(
             "/api/convert/model-surface/select",
-            json={"model_file_id": up_body["model_file_id"], "hit": {"face_index": f_idx}},
+            json={"include_same_plane_disconnected": False, "model_file_id": up_body["model_file_id"], "hit": {"face_index": f_idx}},
         )
         assert sel.status_code == 200, sel.text
         assert sel.json()["footprint"]["area_mm2"] == pytest.approx(100.0, abs=0.5)
@@ -625,16 +625,16 @@ def test_p2_1_loader_and_cleanup_workload_limits(tmp_path: Path):
         with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_SELECTION_TOO_COMPLEX):
             ms_loader.load_model_surface_mesh(stl_path)
 
-    # Dense overlapping shell pair cap
+    # Dense overlaps exceed the former 4096-pair limit.
     boxes = []
-    for k in range(4):
+    for k in range(96):
         b = trimesh.creation.box(extents=[10.0, 10.0, 10.0])
-        b.apply_translation([float(k) * 2.0, 0.0, 0.0])
+        b.apply_translation([float(k) * 0.05, 0.0, 0.0])
         boxes.append(b)
     dense = trimesh.util.concatenate(boxes)
-    with patch.object(ms_cleanup, "_MAX_SHELL_INTERSECTION_PAIRS", 1):
-        with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_SELECTION_TOO_COMPLEX):
-            ms_cleanup.analyze_closed_shells(dense)
+    from core.model_surface.validation import prepare_model_surface_mesh_for_boolean
+
+    assert prepare_model_surface_mesh_for_boolean(dense).volume == pytest.approx(1475)
 
 
 # ---------------------------------------------------------------------------

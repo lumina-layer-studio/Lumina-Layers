@@ -159,12 +159,14 @@ export async function selectModelSurface(
     model_transform?: ModelSurfaceModelTransform;
     angle_tolerance_deg?: number;
     plane_tolerance_mm?: number;
+    include_same_plane_disconnected?: boolean;
   },
 ): Promise<ModelSurfaceSelectResponse> {
   const {
     model_transform,
     angle_tolerance_deg,
     plane_tolerance_mm,
+    include_same_plane_disconnected,
     ...hitPayload
   } = hit;
   const response = await apiClient.post<ModelSurfaceSelectResponse>(
@@ -172,6 +174,7 @@ export async function selectModelSurface(
     {
       model_file_id: modelFileId,
       hit: hitPayload,
+      ...(include_same_plane_disconnected !== undefined ? { include_same_plane_disconnected } : {}),
       ...(model_transform ? { model_transform } : {}),
       ...(typeof angle_tolerance_deg === "number" ? { angle_tolerance_deg } : {}),
       ...(typeof plane_tolerance_mm === "number" ? { plane_tolerance_mm } : {}),

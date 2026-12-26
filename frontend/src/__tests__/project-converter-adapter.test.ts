@@ -284,6 +284,7 @@ describe("Layers converter project adapter", () => {
     await registry.restore(project, { projectId: "p", revisionId: "r", runtimeEpoch: 1 });
     expect(selectModelSurface).toHaveBeenCalledWith("fresh-model", {
       face_index: 7,
+      include_same_plane_disconnected: false,
       angle_tolerance_deg: DEFAULT_STATE.modelSurfaceAngleToleranceDeg,
       plane_tolerance_mm: DEFAULT_STATE.modelSurfacePlaneToleranceMm,
       model_transform: { rotation_deg: { x: 10, y: 20, z: 30 } },

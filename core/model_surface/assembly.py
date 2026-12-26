@@ -199,7 +199,7 @@ def orient_overlay_scene_for_print(
     """Orient the assembled display face flat onto the build plate (min_z = 0.0).
 
     When ``face_orientation == "down"`` and a raised lip/bezel lifts the decorated
-    face > 0.05 mm above the bed while ``up`` sits flatter, auto-flips to ``up``.
+    face > 0.05 mm above the bed or a broad flange would hang in air, prefer the flatter back.
     """
 
     normalized_orientation = str(face_orientation or "down").lower()
@@ -235,14 +235,18 @@ def orient_overlay_scene_for_print(
         rot_matrix = _right_handed_align_transform(surface_normal, target_vec, center)
         if normalized_orientation == "down":
             bed_lift = _measure_decorated_face_bed_lift(result.scene, rot_matrix)
-            if bed_lift > 0.05:
-                up_matrix = _right_handed_align_transform(
-                    surface_normal, np.array([0.0, 0.0, 1.0]), center,
-                )
-                if _bed_contact_area(result.scene, up_matrix) > _bed_contact_area(result.scene, rot_matrix) + 1e-3:
-                    rot_matrix = up_matrix
-                    auto_flipped_up = True
-                    effective_orientation = "up"
+            up_matrix = _right_handed_align_transform(
+                surface_normal, np.array([0.0, 0.0, 1.0]), center,
+            )
+            down_contact = _bed_contact_area(result.scene, rot_matrix)
+            up_contact = _bed_contact_area(result.scene, up_matrix)
+            # A broad, thin flange can overhang even when the artwork touches
+            # the bed. Flip when the back supports more than twice the area.
+            if up_contact > down_contact + 1e-3 and (bed_lift > 0.05 or up_contact > 2 * down_contact):
+                rot_matrix = up_matrix
+                auto_flipped_up = True
+                effective_orientation = "up"
+                flip_reason = "auto_flipped_up_raised_lip" if bed_lift > 0.05 else "auto_flipped_up_bed_contact"
 
     transformed_scene = result.scene.copy() if _copy_scene else result.scene
     if not np.allclose(rot_matrix, np.eye(4), atol=1e-12):
@@ -261,7 +265,7 @@ def orient_overlay_scene_for_print(
         report = replace(
             report,
             auto_flipped_up=True,
-            adaptations=[*report.adaptations, "auto_flipped_up_raised_lip"],
+            adaptations=[*report.adaptations, flip_reason],
         )
         transformed_scene.metadata[_SURFACE_EMBEDDING_REPORT_KEY] = report.to_public_dict()
     transformed_scene.metadata[_SURFACE_EFFECTIVE_ORIENTATION_KEY] = effective_orientation
@@ -378,7 +382,7 @@ def cut_surface_pocket(
     """Cut an exact pocket into the selected model surface (no 0.02 mm void)."""
 
     polygon = _coerce_polygonal_geometry(
-        sg.Polygon(footprint.outer, holes=list(footprint.holes)),
+        footprint.to_shapely(),
         empty_error="Selected surface footprint is empty.",
     )
     return cut_exact_surface_pocket(
@@ -433,7 +437,7 @@ def _pattern_footprint_in_surface_coordinates(
     )
     mapped = _coerce_polygonal_geometry(mapped, empty_error="Overlay pattern printable footprint is empty.")
     surface_polygon = _coerce_polygonal_geometry(
-        sg.Polygon(footprint.outer, holes=list(footprint.holes)),
+        footprint.to_shapely(),
         empty_error="Selected surface footprint is empty.",
     )
     try:

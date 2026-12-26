@@ -3,7 +3,10 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from shapely.geometry import MultiPolygon, Polygon
 
 MODEL_SURFACE_FATAL_ERRORS = (MemoryError,)
 MODEL_SURFACE_ARTWORK_NO_OVERLAP = "model_surface_artwork_no_overlap"
@@ -166,6 +169,7 @@ class SurfaceSelection:
     candidate_id: str | None = None
     angle_tolerance_deg: float | None = None
     plane_tolerance_mm: float | None = None
+    include_same_plane_disconnected: bool = False
 
 
 @dataclass(frozen=True)
@@ -188,6 +192,12 @@ class SurfaceCandidate:
 
 
 @dataclass(frozen=True)
+class SurfaceIsland:
+    outer: tuple[tuple[float, float], ...]
+    holes: tuple[tuple[tuple[float, float], ...], ...] = ()
+
+
+@dataclass(frozen=True)
 class SurfaceFootprint:
     """Projected 2D footprint of a selected model surface.
 
@@ -206,6 +216,17 @@ class SurfaceFootprint:
     # Mesh provenance anchors thickness rays to the selected surface, even
     # when its fitted plane crosses a shallow cavity.
     face_indices: tuple[int, ...] = ()
+    extra_islands: tuple[SurfaceIsland, ...] = ()
+
+    @property
+    def islands(self) -> tuple[SurfaceIsland, ...]:
+        return (SurfaceIsland(self.outer, self.holes), *self.extra_islands)
+
+    def to_shapely(self) -> Polygon | MultiPolygon:
+        from shapely.geometry import MultiPolygon, Polygon
+
+        polygons = [Polygon(part.outer, part.holes) for part in self.islands]
+        return polygons[0] if len(polygons) == 1 else MultiPolygon(polygons)
 
 
 @dataclass(frozen=True)

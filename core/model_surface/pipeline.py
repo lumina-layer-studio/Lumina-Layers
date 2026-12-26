@@ -53,7 +53,7 @@ from core.model_surface.types import (
 )
 from core.model_surface.validation import (
     MODEL_SURFACE_INSUFFICIENT_THICKNESS,
-    prepare_surface_base_for_export,
+    assert_exportable_surface_mesh,
 )
 from core.pipeline.preview_color_utils import resolve_material_preview
 
@@ -188,10 +188,8 @@ def build_surface_overlay_scene(
         footprint=footprint,
         _copy_scene=False,
     )
-    if "surface_base" in print_overlay.scene.geometry:
-        print_overlay.scene.geometry["surface_base"] = prepare_surface_base_for_export(
-            print_overlay.scene.geometry["surface_base"],
-        )
+    for mesh in print_overlay.scene.geometry.values():
+        assert_exportable_surface_mesh(mesh)
     if print_overlay.embedding_report is not None:
         merged_adaptations = list(dict.fromkeys([
             *pre_adaptations,

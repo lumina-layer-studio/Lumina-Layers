@@ -224,10 +224,10 @@ def _surface_texture(image: Image.Image, footprint: SurfaceFootprint, backing: s
     rgb = np.array(image.convert("RGB"))
     empty = np.asarray(image.getchannel("A")) == 0
     rgb[empty] = ImageColor.getrgb(backing)
-    if empty.any() and footprint.holes:
+    if empty.any() and footprint.hole_count:
         # Bleed pigment only at geometric holes. Blank artwork over solid base stays unpainted.
         holes = np.zeros(empty.shape, np.uint8)
-        for ring in footprint.holes:
+        for ring in (hole for part in footprint.islands for hole in part.holes):
             uv = (np.asarray(ring) - footprint.bounds_min) / [footprint.bounds_width_mm, footprint.bounds_height_mm]
             uv[:, 1] = 1 - uv[:, 1]
             cv2.fillPoly(holes, [np.rint(uv * image.size).astype(np.int32)], 1)
@@ -250,8 +250,14 @@ def build_surface_preview_glb(
     frame = footprint.frame
     local = mesh.vertices - frame.origin
     xy = local @ np.array([frame.u_axis, frame.v_axis]).T
-    region = shapely.Polygon(footprint.outer, footprint.holes)
-    top = (np.abs(local @ frame.normal)[mesh.faces] < 1e-4).all(1) & (mesh.face_normals @ frame.normal > .99999)
+    region = footprint.to_shapely()
+    if footprint.face_indices:
+        # A fitted patch can span a gently curved rim. Use its actual triangles
+        # and still require the projected area to match the exposed footprint.
+        top = np.zeros(len(mesh.faces), dtype=bool)
+        top[list(footprint.face_indices)] = True
+    else:
+        top = (np.abs(local @ frame.normal)[mesh.faces] < 1e-4).all(1) & (mesh.face_normals @ frame.normal > .99999)
     centers = xy[mesh.faces[top]].mean(1)
     top[top] = shapely.contains_xy(region, *centers.T)
     projected = shapely.union_all(shapely.polygons(xy[mesh.faces[top]]))
@@ -264,7 +270,8 @@ def build_surface_preview_glb(
     if transform is not None:
         mesh = mesh.copy()
         mesh.apply_transform(transform)
-    front = _Part(mesh.vertices[verts], np.broadcast_to(mesh.face_normals[top][0], (len(verts), 3)),
-                  indices.reshape(-1, 3), uv)
+    normals = np.zeros((len(verts), 3))
+    np.add.at(normals, indices.reshape(-1), np.repeat(mesh.face_normals[top], 3, axis=0))
+    front = _Part(mesh.vertices[verts], _unit(normals), indices.reshape(-1, 3), uv)
     texture = _surface_texture(artwork, footprint, backing_hex)
     return _pack([front, _faceted(mesh.triangles[~top], backing_hex)], texture, 1024)

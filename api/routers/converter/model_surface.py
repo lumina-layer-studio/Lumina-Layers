@@ -52,7 +52,6 @@ from core.model_surface.validation import (
     MODEL_SURFACE_AREA_TOO_SMALL,
     MODEL_SURFACE_INVALID_FACE_INDEX,
     MODEL_SURFACE_INVALID_FILE,
-    MODEL_SURFACE_MULTI_ISLAND_UNSUPPORTED,
     MODEL_SURFACE_NO_PLANAR_REGION,
     MODEL_SURFACE_SELECTION_TOO_COMPLEX,
     validate_model_surface_mesh_for_boolean,
@@ -95,7 +94,7 @@ _INFLIGHT_CANDIDATE_COMPUTATIONS: dict[
     tuple[Event, dict[str, object]],
 ] = {}
 _INFLIGHT_FACE_SELECTIONS: dict[
-    tuple[str, str, int, float, float],
+    tuple[str, str, int, float, float, bool],
     tuple[Event, dict[str, object]],
 ] = {}
 
@@ -144,13 +143,9 @@ def _candidate_cache_key(
 
 
 def _estimate_footprint_bytes(footprint: SurfaceFootprint) -> int:
-    hole_points = sum(len(ring) for ring in footprint.holes)
-    return (
-        1024
-        + len(footprint.holes) * 64
-        + len(footprint.outer) * 120
-        + hole_points * 120
-        + len(footprint.face_indices) * 40
+    return 1024 + len(footprint.face_indices) * 40 + sum(
+        len(part.holes) * 64 + (len(part.outer) + sum(map(len, part.holes))) * 120
+        for part in footprint.islands
     )
 
 
@@ -379,6 +374,7 @@ def _compute_direct_face_selection(
     raw_face_index: int,
     angle_tolerance_deg: float,
     plane_tolerance_mm: float,
+    include_same_plane_disconnected: bool = False,
 ) -> tuple[SurfaceSelection, SurfaceFootprint]:
     """Coalesce concurrent direct face_index /select calls via singleflight."""
 
@@ -392,6 +388,7 @@ def _compute_direct_face_selection(
         int(raw_face_index),
         options.angle_tolerance_deg,
         options.plane_tolerance_mm,
+        include_same_plane_disconnected,
     )
 
     is_owner = False
@@ -433,7 +430,7 @@ def _compute_direct_face_selection(
                 mapped_face_index,
                 angle_tolerance_deg=options.angle_tolerance_deg,
                 plane_tolerance_mm=options.plane_tolerance_mm,
-                include_same_plane_disconnected=False,
+                include_same_plane_disconnected=include_same_plane_disconnected,
                 min_area_mm2=MIN_SELECTABLE_SURFACE_AREA_MM2,
             )
             footprint = build_surface_footprint(loaded.mesh, selection.face_indices)
@@ -529,9 +526,7 @@ def select_model_surface(
     ).clamped()
 
     try:
-        if options.include_same_plane_disconnected:
-            raise ModelSurfaceError(MODEL_SURFACE_MULTI_ISLAND_UNSUPPORTED)
-
+        candidate = None
         if request.hit.candidate_id:
             face_index_from_surface_candidate_id(request.hit.candidate_id)
             candidates = _compute_or_get_surface_candidates(
@@ -546,37 +541,31 @@ def select_model_surface(
             )
             if candidate is None:
                 raise ModelSurfaceError("Selected surface candidate is unavailable.")
+        if candidate is not None and not options.include_same_plane_disconnected:
             candidate = grouped_surface_candidate(candidate, candidates)
-            selection = replace(
-                _selection_from_candidate(candidate),
-                seed_mode="candidate",
-                seed_face_index=int(candidate.face_index),
-                candidate_id=candidate.id,
-                angle_tolerance_deg=options.angle_tolerance_deg,
-                plane_tolerance_mm=options.plane_tolerance_mm,
-            )
+            selection = _selection_from_candidate(candidate)
             footprint = candidate.footprint
         else:
-            raw_face_index = request.hit.face_index
+            raw_face_index = candidate.face_index if candidate else request.hit.face_index
             if raw_face_index is None:
-                raise ModelSurfaceError(
-                    "A face_index is required for model-surface selection."
-                )
+                raise ModelSurfaceError("A face_index is required for model-surface selection.")
             selection, footprint = _compute_direct_face_selection(
                 model_file_id=request.model_file_id,
                 model_path=model_path,
                 raw_face_index=int(raw_face_index),
                 angle_tolerance_deg=options.angle_tolerance_deg,
                 plane_tolerance_mm=options.plane_tolerance_mm,
+                include_same_plane_disconnected=options.include_same_plane_disconnected,
             )
-            selection = replace(
-                selection,
-                seed_mode="face",
-                seed_face_index=int(raw_face_index),
-                candidate_id=None,
-                angle_tolerance_deg=options.angle_tolerance_deg,
-                plane_tolerance_mm=options.plane_tolerance_mm,
-            )
+        selection = replace(
+            selection,
+            seed_mode="candidate" if candidate else "face",
+            seed_face_index=candidate.face_index if candidate else request.hit.face_index,
+            candidate_id=candidate.id if candidate else None,
+            include_same_plane_disconnected=options.include_same_plane_disconnected,
+            angle_tolerance_deg=options.angle_tolerance_deg,
+            plane_tolerance_mm=options.plane_tolerance_mm,
+        )
 
         _cache_surface_selection(
             model_file_id=request.model_file_id,
@@ -628,6 +617,7 @@ def _surface_candidate_to_public_dict(candidate: SurfaceCandidate) -> dict:
             },
             "outer": fp.outer,
             "holes": fp.holes,
+            "extra_islands": [{"outer": part.outer, "holes": part.holes} for part in fp.extra_islands],
             "bounds_min": fp.bounds_min,
             "bounds_max": fp.bounds_max,
             "bounds_width_mm": fp.bounds_width_mm,

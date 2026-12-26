@@ -12,7 +12,7 @@ import trimesh
 from core.model_surface.assembly import PreparedSurfacePattern
 from core.model_surface.pipeline import build_surface_overlay_scene
 from core.model_surface.types import ModelSurfaceError, PlaneFrame, SurfaceFootprint
-from core.model_surface.validation import prepare_surface_base_for_export
+from core.model_surface.validation import inspect_surface_mesh, prepare_surface_base_for_export
 from utils.bambu_3mf_writer import _materialize_n3mf_mesh_view_arrays
 
 
@@ -57,7 +57,7 @@ def test_surface_base_remains_closed_when_boolean_edges_collapse_in_writer(
     vertices, faces = _materialize_n3mf_mesh_view_arrays(source)
     written = trimesh.Trimesh(vertices.astype(np.float64), faces, process=False)
 
-    assert np.all(written.area_faces > 0)
+    assert inspect_surface_mesh(written)["zero_area_faces"] > 0
     assert written.is_watertight
     assert written.is_winding_consistent
     assert written.volume == pytest.approx(base.volume - 4 * 0.40, abs=1e-4)
@@ -69,7 +69,7 @@ def test_surface_base_remains_closed_when_boolean_edges_collapse_in_writer(
     assert result.scene.geometry["Red"].volume == pytest.approx(1.6)
 
 
-def test_export_contraction_preserves_reversed_inner_shell() -> None:
+def test_export_preserves_reversed_inner_shell() -> None:
     outline = sg.Polygon([
         (190, 95), (210, 95), (210, 105 - 1e-6),
         (210 - 1e-6, 105), (190, 105),
@@ -88,9 +88,7 @@ def test_export_contraction_preserves_reversed_inner_shell() -> None:
     assert result.volume == pytest.approx(600 - 288, abs=1e-4)
     assert sorted(part.volume for part in result.split()) == pytest.approx([-288, 600])
     np.testing.assert_array_equal(source.vertices, original_vertices)
-    np.testing.assert_array_equal(
-        result.vertices, result.vertices.astype(np.float32).astype(np.float64),
-    )
+    np.testing.assert_array_equal(result.vertices, original_vertices)
 
 
 def test_export_rejects_a_solid_that_cannot_fit_the_writer_domain() -> None:
@@ -102,7 +100,7 @@ def test_export_rejects_a_solid_that_cannot_fit_the_writer_domain() -> None:
         prepare_surface_base_for_export(source)
 
 
-def test_export_retriangulates_a_collinear_face_retained_by_manifold() -> None:
+def test_export_keeps_collinear_seam_topology() -> None:
     # A closed local fragment of the failing phone-case Boolean. The original
     # artwork/model is not needed: one collinear face survives Mesh64 cleanup.
     data = json.loads((
@@ -118,11 +116,26 @@ def test_export_retriangulates_a_collinear_face_retained_by_manifold() -> None:
     vertices, faces = _materialize_n3mf_mesh_view_arrays(result)
     written = trimesh.Trimesh(vertices.astype(np.float64), faces, process=False)
 
+    np.testing.assert_array_equal(faces, original_faces)
     assert written.is_volume
     assert written.is_winding_consistent
-    assert np.all(written.area_faces > 0)
+    assert inspect_surface_mesh(written)["zero_area_faces"] > 0
     assert written.volume == pytest.approx(source.volume, abs=1e-4)
     np.testing.assert_allclose(written.bounds, source.bounds, atol=1e-5)
     assert result.metadata["bambu_material_name"] == "White"
     np.testing.assert_array_equal(source.vertices, original_vertices)
     np.testing.assert_array_equal(source.faces, original_faces)
+
+
+def test_open_or_nonfinite_geometry_can_be_inspected_but_never_exported():
+    from core.model_surface.validation import assert_exportable_surface_mesh
+
+    mesh = trimesh.creation.box()
+    mesh.update_faces(np.arange(11))
+    assert not inspect_surface_mesh(mesh)["watertight"]
+    with pytest.raises(ModelSurfaceError, match="model_surface_boolean_failed"):
+        assert_exportable_surface_mesh(mesh)
+    mesh.vertices[0, 0] = np.nan
+    assert not inspect_surface_mesh(mesh)["finite"]
+    with pytest.raises(ModelSurfaceError, match="model_surface_boolean_failed"):
+        assert_exportable_surface_mesh(mesh)

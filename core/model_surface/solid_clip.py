@@ -387,7 +387,7 @@ def partition_embedded_overlay_solids(
                 layer_h = float(min(non_coating_heights))
 
         surface_2d = _coerce_polygonal_geometry(
-            sg.Polygon(footprint.outer, holes=list(footprint.holes)),
+            footprint.to_shapely(),
             empty_error="Selected surface footprint is empty.",
         )
 
@@ -658,7 +658,7 @@ def cut_exact_surface_pocket(
 def _footprint_polygonal_geometry(footprint: SurfaceFootprint) -> BaseGeometry | None:
     if not footprint.outer or len(footprint.outer) < 3:
         return None
-    poly = sg.Polygon(footprint.outer, holes=list(footprint.holes))
+    poly = footprint.to_shapely()
     return valid_polygonal_area(poly)
 
 

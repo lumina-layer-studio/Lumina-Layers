@@ -242,17 +242,9 @@ def _footprint_geometry(
     min_x, _min_y = footprint.bounds_min
     _max_x, max_y = footprint.bounds_max
 
-    def to_svg_ring(ring):
-        return [
-            (float(x_coord) - float(min_x), float(max_y) - float(y_coord))
-            for x_coord, y_coord in ring
-        ]
-
-    geometry = Polygon(
-        to_svg_ring(footprint.outer),
-        [to_svg_ring(hole) for hole in footprint.holes],
+    geometry = valid_polygonal_area(
+        affinity.affine_transform(footprint.to_shapely(), [1, 0, 0, -1, -min_x, max_y])
     )
-    geometry = valid_polygonal_area(geometry)
     if geometry is None:
         raise ModelSurfaceError("Surface footprint geometry is invalid.")
     return geometry
@@ -459,13 +451,10 @@ def _footprint_mask(
 
     mask = Image.new("L", (width_px, height_px), 0)
     draw = ImageDraw.Draw(mask)
-    draw.polygon(
-        [to_px(point) for point in footprint.outer],
-        fill=255,
-        outline=255 if edge_reach else None,
-    )
-    for hole in footprint.holes:
-        draw.polygon([to_px(point) for point in hole], fill=0)
+    for part in footprint.islands:
+        draw.polygon([to_px(point) for point in part.outer], fill=255)
+        for hole in part.holes:
+            draw.polygon([to_px(point) for point in hole], fill=0)
     if edge_reach and min(width_px, height_px) >= 6:
         mask = mask.filter(ImageFilter.MaxFilter(3))
     return mask

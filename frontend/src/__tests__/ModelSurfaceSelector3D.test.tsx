@@ -411,6 +411,27 @@ describe("ModelSurfaceSelector3D", () => {
     material.dispose();
   });
 
+  it("keeps both islands clickable while leaving the groove and off-center hole clear", () => {
+    const rect = (left: number, right: number, h = 5): [number, number][] =>
+      [[left, -h], [right, -h], [right, h], [left, h]];
+    const geometry = createSurfaceArtworkGeometry({
+      frame: {
+        origin: new THREE.Vector3(), normal: new THREE.Vector3(0, 0, 1),
+        uAxis: new THREE.Vector3(1, 0, 0), vAxis: new THREE.Vector3(0, 1, 0),
+      },
+      boundsMin: [-10, -5], boundsMax: [10, 5], widthMm: 20, heightMm: 10,
+      outer: rect(-10, -1), holes: [],
+      extraIslands: [{ outer: rect(1, 10), holes: [rect(4, 6, 1)] }],
+    });
+    const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+    const hit = (x: number) => new THREE.Raycaster(
+      new THREE.Vector3(x, 0, 10), new THREE.Vector3(0, 0, -1),
+    ).intersectObject(mesh).length > 0;
+    expect([-5, 0, 3, 5].map(hit)).toEqual([true, false, true, false]);
+    geometry.dispose();
+    mesh.material.dispose();
+  });
+
   it("keeps an artwork interaction surface over holes so dragging is not stolen by orbit controls", () => {
     const surface = {
       frame: {
@@ -4479,7 +4500,7 @@ describe("ModelSurfaceSelector3D", () => {
         ];
         expect(moveTo.mock.calls[0]).toEqual(mapSurfacePoint(surface.outer[0]));
         expect(moveTo.mock.calls[1]).toEqual(mapSurfacePoint(surface.holes[0][0]));
-        expect(fill).toHaveBeenCalledTimes(2);
+        expect(fill).toHaveBeenCalledWith("evenodd");
         expect(lineTo.mock.calls.length).toBe(8);
       }
     },
@@ -5209,7 +5230,7 @@ describe("ModelSurfaceSelector3D", () => {
     expect(document.querySelector('mesh[name^="model-surface-candidate-hint-"]')).toBeNull();
   });
 
-  it("orders and caps grouped candidate planes without rendering candidate meshes", async () => {
+  it("preserves server ranking and caps grouped candidate planes without rendering candidate meshes", async () => {
     vi.spyOn(THREE.Box3.prototype, "setFromObject").mockImplementation(function (this: THREE.Box3) {
       this.min.set(-10, -5, 0);
       this.max.set(10, 5, 2);
@@ -5263,7 +5284,7 @@ describe("ModelSurfaceSelector3D", () => {
     const modelMesh = await waitFor(() => requireModelSurfaceBody());
     fireModelSurfacePointerMove(modelMesh);
     const readout = await screen.findByRole("status", { name: "候选平面读数" });
-    expect(readout).toHaveTextContent("260.00 mm²");
+    expect(readout).toHaveTextContent("1.00 mm²");
   });
 
   it.each([12, 13])("uses exact triangle indices only for aligned face counts (expected %i)", async (expectedFaceCount) => {

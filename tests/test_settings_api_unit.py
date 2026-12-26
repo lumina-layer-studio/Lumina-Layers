@@ -462,7 +462,7 @@ class TestPostSettings:
         assert response.status_code == status
         detail = response.json()["detail"]
         assert (detail["code"], detail["stage"], detail["recoverable"]) == (code, "settings", status != 500)
-        assert str(path) in response.text
+        assert repr(str(path)) in detail["message"]
         assert path.read_text(encoding="utf-8") == original
         assert list(tmp_path.iterdir()) == [path]
 

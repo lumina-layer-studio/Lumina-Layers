@@ -132,6 +132,14 @@ class _LeaseHolder:
 
     def stop(self, *, release: bool = True) -> None:
         if not release:
+            # A Windows venv may launch the lease owner through a redirector.
+            # Terminate the actual holder before waiting on the launcher.
+            if os.name == "nt":
+                import psutil
+
+                for child in psutil.Process(self.process.pid).children():
+                    child.kill()
+                    child.wait(timeout=10)
             self.process.kill()
             self.process.wait(timeout=10)
             return

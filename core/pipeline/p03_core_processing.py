@@ -440,62 +440,17 @@ def _run_material_archive_branch(ctx: dict) -> dict:
         ).astype(np.uint8)
         del alpha_u16, rgb_u16
 
-    # ---- Load persisted solver cache early for auto dynamic range L* targets ----
-    # 自动动态范围只需要已有 legacy cache 的 ``lab_centers``；不要在量化前构建
-    # candidate runtime，否则透明图/空色集也会提前分配大候选数组。
-    # Auto dynamic range only benefits from a persisted legacy cache's
-    # ``lab_centers``. Do not build a candidate runtime before quantization:
-    # transparent/empty inputs should not allocate candidate arrays at all.
-    cache = None
-    actual_grid = None
-    if not dynamic_layer_count_enabled:
-        try:
-            cache, actual_grid = load_solver_cache(
-                materials=materials,
-                layer_count=layer_count,
-                layer_height_mm=layer_height_mm,
-                substrate=substrate,
-                grid_resolution=requested_grid,
-            )
-        except (RuntimeError, ValueError) as exc:
-            _log.error(
-                "Material solver cache load failed: %s",
-                exc,
-                extra={
-                    "event": "material_solver_cache_load_failed",
-                    "material_count": len(materials),
-                    "layer_count": layer_count,
-                    "layer_height_mm": layer_height_mm,
-                    "substrate": substrate,
-                    "error_type": type(exc).__name__,
-                    "error_message": str(exc),
-                },
-            )
-            ctx["error"] = (
-                "[P03] 耗材求解缓存加载失败。"
-                " / Material solver cache load failed."
-            )
-            return ctx
-
-    # ---- Auto dynamic range (optional) ----
-    if ctx.get("auto_dynamic_range"):
+    if ctx.get("auto_dynamic_range") and mask_solid.any():
         from core.pipeline.processing_ops.dynamic_range_compressor import (
             apply_auto_dynamic_range,
-            compute_target_l_range,
+            compute_material_j_range,
         )
-        target_lab = None
-        if cache is not None and getattr(cache, "lab_centers", None) is not None:
-            target_lab = np.asarray(cache.lab_centers, dtype=np.float64)
-        target_range = compute_target_l_range(target_lab) if target_lab is not None else None
+        target_range = compute_material_j_range(
+            materials, int(dynamic_max_layer_count) if dynamic_layer_count_enabled else layer_count,
+            layer_height_mm, substrate,
+        )
         if target_range is not None:
-            dynamic_range_input = (
-                rgb_arr[mask_solid].reshape(1, -1, 3)
-                if is_pixel_raster
-                else rgb_arr
-            )
-            rgb_arr_compressed, dr_info = apply_auto_dynamic_range(
-                dynamic_range_input, target_range[0], target_range[1]
-            )
+            rgb_arr, dr_info = apply_auto_dynamic_range(rgb_arr, *target_range, mask=mask_solid)
             if dr_info.get("applied"):
                 _log.info(
                     "Auto dynamic range applied (material archive)",
@@ -506,11 +461,6 @@ def _run_material_archive_branch(ctx: dict) -> dict:
                         "branch": "material_archive",
                     },
                 )
-                if is_pixel_raster:
-                    rgb_arr = rgb_arr.copy()
-                    rgb_arr[mask_solid] = rgb_arr_compressed.reshape(-1, 3)
-                else:
-                    rgb_arr = rgb_arr_compressed
             else:
                 _log.debug(
                     "Auto dynamic range skipped (material archive)",
@@ -522,7 +472,7 @@ def _run_material_archive_branch(ctx: dict) -> dict:
                 )
         else:
             _log.debug(
-                "Auto dynamic range skipped: no lab_centers in cache",
+                "Auto dynamic range skipped: no material J′ range",
                 extra={
                     "event": "auto_dynamic_range_skipped",
                     "reason": "no_target_range",
@@ -584,9 +534,37 @@ def _run_material_archive_branch(ctx: dict) -> dict:
     )
 
     # ---- Resolve recipes: cache lookup or per-image B&B fallback ----
-    # ``cache`` / ``actual_grid`` were pre-loaded above for auto dynamic range;
-    # reuse them here to avoid a second disk read.
-    # 上面已为自动动态范围预先加载 ``cache`` / ``actual_grid``，此处直接复用，避免重复读盘。
+    cache = None
+    actual_grid = None
+    if not dynamic_layer_count_enabled and unique_colors.size:
+        try:
+            cache, actual_grid = load_solver_cache(
+                materials=materials,
+                layer_count=layer_count,
+                layer_height_mm=layer_height_mm,
+                substrate=substrate,
+                grid_resolution=requested_grid,
+            )
+        except (RuntimeError, ValueError) as exc:
+            _log.error(
+                "Material solver cache load failed: %s",
+                exc,
+                extra={
+                    "event": "material_solver_cache_load_failed",
+                    "material_count": len(materials),
+                    "layer_count": layer_count,
+                    "layer_height_mm": layer_height_mm,
+                    "substrate": substrate,
+                    "error_type": type(exc).__name__,
+                    "error_message": str(exc),
+                },
+            )
+            ctx["error"] = (
+                "[P03] 耗材求解缓存加载失败。"
+                " / Material solver cache load failed."
+            )
+            return ctx
+
     solver_t0 = time.perf_counter()
     solver_path: str
     solver_meta: dict = {}

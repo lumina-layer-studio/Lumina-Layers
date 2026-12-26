@@ -358,8 +358,8 @@ class ConvertPreviewRequest(LutSourceSelection, SvgHoleCompensationOptions):
     layer_height_mm: Optional[float] = Field(None, gt=0.0, le=1.0, description="叠色层高 (mm)")
     model_enable: bool = Field(False, description="启用模型辅助匹配")
     model_only: bool = Field(False, description="仅使用模型匹配，跳过 DB 匹配")
-    model_threshold: float | None = Field(None, description="模型回退阈值；空值或负数表示使用运行时默认值")
-    model_margin: float | None = Field(None, description="模型回退边距；空值或负数表示使用运行时默认值")
+    model_threshold: float | None = Field(None, description="模型回退阈值（CAM16-UCS 单位）；空值或负数表示使用运行时默认值")
+    model_margin: float | None = Field(None, description="模型回退边距（CAM16-UCS 单位）；空值或负数表示使用运行时默认值")
     quantize_colors: int = Field(48, ge=8, le=8192, description="K-Means 色彩细节（仅高保真模式生效）")
     enable_cleanup: bool = Field(True, description="孤立像素清理")
     enable_outline: bool = Field(False, description="启用描边")
@@ -374,7 +374,7 @@ class ConvertPreviewRequest(LutSourceSelection, SvgHoleCompensationOptions):
         description=SVG_PIXELS_PER_MM_DESCRIPTION,
     )
     hue_weight: float = Field(0.0, ge=0.0, le=1.0, description="色相保护权重 (0=纯色差, 0.5=推荐, 1.0=最强)")
-    chroma_gate: float = Field(15.0, ge=0.0, le=50.0, description="暗色彩度门槛 (0=禁用, 15=默认)")
+    chroma_gate: float = Field(15.0, ge=0.0, le=50.0, description="暗色彩度门槛 (0=不限彩度，所有暗色均走无彩暗部保护, 15=默认)")
     material_backing_material_dir_name: str | None = None
     material_backing_material_index: int | None = Field(
         None,
@@ -621,8 +621,8 @@ class ConvertGenerateRequest(LutSourceSelection, CloisonneOptions):
     )
     model_enable: bool = Field(False, description="启用模型辅助匹配")
     model_only: bool = Field(False, description="仅使用模型匹配，跳过 DB 匹配")
-    model_threshold: float | None = Field(None, description="模型回退阈值；空值或负数表示使用运行时默认值")
-    model_margin: float | None = Field(None, description="模型回退边距；空值或负数表示使用运行时默认值")
+    model_threshold: float | None = Field(None, description="模型回退阈值（CAM16-UCS 单位）；空值或负数表示使用运行时默认值")
+    model_margin: float | None = Field(None, description="模型回退边距（CAM16-UCS 单位）；空值或负数表示使用运行时默认值")
     quantize_colors: int = Field(48, ge=8, le=8192, description="K-Means 色彩细节（仅高保真模式生效）")
     enable_cleanup: bool = Field(True, description="孤立像素清理")
     svg_pixels_per_mm: float = Field(
@@ -632,7 +632,7 @@ class ConvertGenerateRequest(LutSourceSelection, CloisonneOptions):
         description=SVG_PIXELS_PER_MM_DESCRIPTION,
     )
     hue_weight: float = Field(0.0, ge=0.0, le=1.0, description="色相保护权重 (0=纯色差, 0.5=推荐, 1.0=最强)")
-    chroma_gate: float = Field(15.0, ge=0.0, le=50.0, description="暗色彩度门槛 (0=禁用, 15=默认)")
+    chroma_gate: float = Field(15.0, ge=0.0, le=50.0, description="暗色彩度门槛 (0=不限彩度，所有暗色均走无彩暗部保护, 15=默认)")
     material_backing_material_dir_name: str | None = None
     material_backing_material_index: int | None = Field(
         None,

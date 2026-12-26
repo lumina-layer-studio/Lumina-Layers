@@ -44,12 +44,9 @@ class _RasterTree:
 
 class _RasterProcessor:
     def __init__(self) -> None:
-        self.kdtree = _RasterTree()
+        self.ucs_tree = _RasterTree()
         self.ref_stacks = np.array([[7]], dtype=np.int32)
         self.lut_rgb = np.array([[0x44, 0xCC, 0x55]], dtype=np.uint8)
-
-    def _rgb_to_lab(self, colours: np.ndarray) -> np.ndarray:
-        return np.zeros((colours.shape[0], 3), dtype=np.float64)
 
 
 class _PreviewRasterProcessor(_RasterProcessor):
@@ -246,17 +243,13 @@ def test_replay_keeps_distinct_source_edits_when_new_materials_match_them_equall
 
 @pytest.mark.parametrize("reverse", [False, True])
 def test_replay_preserves_both_edits_when_new_match_equals_old_match(reverse: bool) -> None:
-    class Tree:
-        def query(self, rgb):
-            return np.array([0.0]), np.array([int(rgb[0, 1] > 0)])
+    from scipy.spatial import cKDTree
+    from core.color_science import srgb_to_cam16_ucs
 
     class Processor:
-        kdtree = Tree()
         ref_stacks = np.array([[1], [2]], dtype=np.int32)
         lut_rgb = np.array([[255, 0, 0], [0, 255, 0]], dtype=np.uint8)
-
-        def _rgb_to_lab(self, rgb):
-            return rgb
+        ucs_tree = cKDTree(srgb_to_cam16_ucs(lut_rgb))
 
     records = [
         {"quantized_hex": "#020202", "matched_hex": "#112244", "replacement_hex": "#00ff00"},

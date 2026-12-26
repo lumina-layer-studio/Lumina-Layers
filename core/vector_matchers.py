@@ -20,11 +20,9 @@ public surface that ``VectorProcessor`` actually reads:
   row per pre-solved fill (``recipe[0]`` is the visible face,
   ``recipe[-1]`` sits next to the substrate — same convention as
   ``image_processing.LuminaImageProcessor``).
-- ``kdtree`` — :class:`scipy.spatial.KDTree` over Lab of the
+- ``ucs_tree`` — :class:`scipy.spatial.KDTree` over CAM16-UCS of the
   pre-solved fills. ``VectorProcessor._match_colors`` queries this
   per shape's fill RGB.
-- ``_rgb_to_lab(rgb_array)`` — same colour-space helper as
-  ``LuminaImageProcessor._rgb_to_lab``.
 - ``color_conf`` — pre-built ``{slots, preview, name, map}`` dict
   derived from the materials list. ``VectorProcessor.analyze_svg``
   reads this in material mode instead of calling
@@ -38,7 +36,7 @@ overrides) can call it again before issuing further KDTree queries.
 
 VectorProcessor 使用的 ImageProcessor 鸭型表面在此被 Material
 Beer-Lambert 求解器实现。色板/预览色/插槽名直接从耗材清单构造，
-KDTree 建立在已求解填充色的 Lab 上；后续若再有新颜色（例如区域改
+KDTree 建立在已求解填充色的 CAM16-UCS 上；后续若再有新颜色（例如区域改
 色端点引入的目标色），调用 ``solve_for_fills`` 即可懒求解并刷新表。
 """
 
@@ -48,6 +46,7 @@ from copy import deepcopy
 from typing import TYPE_CHECKING, Iterable
 
 import numpy as np
+from core.color_science import srgb_to_cam16_ucs
 
 from api.structured_logging import get_logger
 from core.task_parallelism import (
@@ -63,36 +62,6 @@ _log = get_logger(__name__)
 MATERIAL_ARCHIVE_LUT_SENTINEL = "__material_archive__"
 _MIN_PARALLEL_VECTOR_FILL_COUNT = 32
 _VECTOR_MATERIAL_WORK_UNITS_PER_WORKER = 16
-
-
-def _rgb_to_lab_static(rgb_array: np.ndarray) -> np.ndarray:
-    """Mirror of :meth:`LuminaImageProcessor._rgb_to_lab` for the matcher.
-
-    Kept as a free function so the adapter does not need to import
-    :mod:`core.image_processing` (importing that module pulls in the
-    full LUT loading stack which is irrelevant in material mode).
-
-    与 ``LuminaImageProcessor._rgb_to_lab`` 行为一致，但避免引入
-    LUT 加载依赖；material 模式下不需要 LUT 解析栈。
-
-    Args:
-        rgb_array: ``(N, 3)`` or ``(H, W, 3)`` uint8 RGB array.
-
-    Returns:
-        ``float64`` Lab array with the same shape as input.
-    """
-    import cv2
-
-    original_shape = rgb_array.shape
-    if rgb_array.ndim == 2:
-        rgb_3d = rgb_array.reshape(1, -1, 3).astype(np.uint8)
-    else:
-        rgb_3d = rgb_array.astype(np.uint8)
-    bgr = cv2.cvtColor(rgb_3d, cv2.COLOR_RGB2BGR)
-    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2Lab).astype(np.float64)
-    if len(original_shape) == 2:
-        return lab.reshape(original_shape)
-    return lab
 
 
 class MaterialVectorMatcher:
@@ -196,10 +165,10 @@ class MaterialVectorMatcher:
         # are idempotent.
         self._cached: dict[tuple[int, int, int], tuple[np.ndarray, np.ndarray]] = {}
         self._fill_rgbs = np.zeros((0, 3), dtype=np.uint8)
-        self._fill_lab = np.zeros((0, 3), dtype=np.float64)
+        self._fill_ucs = np.zeros((0, 3), dtype=np.float64)
         self._matched_rgbs = np.zeros((0, 3), dtype=np.uint8)
         self._recipes = np.zeros((0, self.layer_count), dtype=np.int32)
-        self._kdtree = None
+        self._ucs_tree = None
         self._exact_fill_indices: dict[tuple[int, int, int], int] = {}
         self._coverage_by_fill: dict[tuple[int, int, int], int] = {}
         self._dynamic_layer_info: dict | None = None
@@ -257,7 +226,7 @@ class MaterialVectorMatcher:
         Returns:
             Configured ``MaterialVectorMatcher`` with the solver cache
             already resolved. ``solve_for_fills`` must be called once
-            before any ``kdtree.query`` is issued.
+            before any ``ucs_tree.query`` is issued.
         """
         cache = None
         actual_grid = 0
@@ -298,11 +267,6 @@ class MaterialVectorMatcher:
     # VectorProcessor / analyze_svg duck-typed surface
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _rgb_to_lab(rgb_array: np.ndarray) -> np.ndarray:
-        """Static for VectorProcessor compatibility (mirror of LuminaImageProcessor)."""
-        return _rgb_to_lab_static(rgb_array)
-
     @property
     def color_conf(self) -> dict:
         """Pre-built color_conf dict (slots/preview/name/map).
@@ -332,15 +296,15 @@ class MaterialVectorMatcher:
         return self._recipes
 
     @property
-    def kdtree(self):
-        """KDTree over Lab of pre-solved fills.
+    def ucs_tree(self):
+        """KDTree over CAM16-UCS of pre-solved fills.
 
         Returns ``None`` until :meth:`solve_for_fills` has been called
         with a non-empty colour set. ``VectorProcessor._match_colors``
         guards against empty ``clipped_shapes`` upstream so this is
         only reached after the solver has populated the table.
         """
-        return self._kdtree
+        return self._ucs_tree
 
     @property
     def dynamic_layer_info(self) -> dict | None:
@@ -364,7 +328,7 @@ class MaterialVectorMatcher:
         return deepcopy(metadata) if metadata is not None else None
 
     def exact_lut_index_for_rgb(self, rgb) -> int | None:
-        """Return the stable table row for an exact source fill.
+        """Return the current exact row for a pre-solved fill or replacement.
 
         返回 SVG 原始填充色对应的稳定表行。该精确索引避免两个不同
         RGB 在 8 位 Lab 量化后重合时互相借用配方；未知颜色仍由调用方
@@ -595,7 +559,9 @@ class MaterialVectorMatcher:
                 },
             )
 
-        self._rebuild_tables()
+            # Refresh the exact index and tree together only when a fixed
+            # query added rows. Replaying the same edits is a cache hit.
+            self._rebuild_tables()
 
     def solve_for_clipped_shapes(self, clipped_shapes, *, scale_factor: float) -> None:
         """Solve SVG fills with exact geometry-coverage weights.
@@ -775,22 +741,22 @@ class MaterialVectorMatcher:
         """Refresh the public arrays + KDTree from the cached dict."""
         if not self._cached:
             self._fill_rgbs = np.zeros((0, 3), dtype=np.uint8)
-            self._fill_lab = np.zeros((0, 3), dtype=np.float64)
+            self._fill_ucs = np.zeros((0, 3), dtype=np.float64)
             self._matched_rgbs = np.zeros((0, 3), dtype=np.uint8)
             self._recipes = np.zeros((0, self.layer_count), dtype=np.int32)
-            self._kdtree = None
+            self._ucs_tree = None
             self._exact_fill_indices = {}
             return
 
         keys = sorted(self._cached.keys())
         self._exact_fill_indices = {key: index for index, key in enumerate(keys)}
         self._fill_rgbs = np.array(keys, dtype=np.uint8)
-        # Lab of the source fills — KDTree queries from
-        # ``_match_colors`` use Lab of the SVG fill colour.
-        self._fill_lab = _rgb_to_lab_static(self._fill_rgbs.reshape(1, -1, 3)).reshape(-1, 3)
+        # CAM16-UCS of the source fills — KDTree queries from
+        # ``_match_colors`` use CAM16-UCS of the SVG fill colour.
+        self._fill_ucs = srgb_to_cam16_ucs(self._fill_rgbs.reshape(1, -1, 3)).reshape(-1, 3)
         self._matched_rgbs = np.stack([self._cached[k][0] for k in keys]).astype(np.uint8, copy=False)
         self._recipes = np.stack([self._cached[k][1] for k in keys]).astype(np.int32, copy=False)
 
         from scipy.spatial import KDTree
 
-        self._kdtree = KDTree(self._fill_lab)
+        self._ucs_tree = KDTree(self._fill_ucs)

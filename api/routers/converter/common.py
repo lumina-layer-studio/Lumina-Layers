@@ -9,6 +9,7 @@ from typing import Any, Mapping, NoReturn, TypeVar
 
 import cv2
 import numpy as np
+from core.color_science import srgb_to_cam16_ucs
 from fastapi import HTTPException
 from fastapi.params import Form as FormParameter
 from PIL import Image
@@ -820,22 +821,21 @@ def lut_row_indices_for_colors(lut_data: dict, colors: np.ndarray) -> np.ndarray
     配方也就是套用后实际写入的叠层。
 
     Args:
-        lut_data: ``load_lut`` runtime payload with a Lab ``kdtree``.
-            (带 Lab ``kdtree`` 的 load_lut 运行时载荷)
+        lut_data: ``load_lut`` runtime payload with a CAM16-UCS ``ucs_tree``.
+            (带 CAM16-UCS ``ucs_tree`` 的 load_lut 运行时载荷)
         colors: ``(N, 3)`` sRGB colours. ((N, 3) 的 sRGB 颜色)
 
     Returns:
         np.ndarray | None: ``(N,)`` row indices into ``ref_stacks``, or
             ``None`` when the runtime has no lookup tree. ((N,) 行号；无查找树时为 None)
     """
-    kdtree = lut_data.get("kdtree")
-    if kdtree is None:
+    ucs_tree = lut_data.get("ucs_tree")
+    if ucs_tree is None:
         return None
     rgb = np.clip(np.asarray(colors).reshape(-1, 3), 0, 255).astype(np.uint8)
     if rgb.shape[0] == 0:
         return np.zeros((0,), dtype=np.int64)
-    lab = cv2.cvtColor(rgb.reshape(1, -1, 3), cv2.COLOR_RGB2LAB).reshape(-1, 3)
-    _, indices = kdtree.query(lab.astype(np.float64))
+    _, indices = ucs_tree.query(srgb_to_cam16_ucs(rgb))
     return np.asarray(indices, dtype=np.int64).reshape(-1)
 
 

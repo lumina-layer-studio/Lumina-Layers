@@ -14,8 +14,9 @@ from functools import lru_cache
 from itertools import permutations
 import os
 import numpy as np
+from core.color_science import srgb_to_cam16_ucs
 import cv2
-from scipy.spatial import KDTree
+from scipy.spatial import KDTree, cKDTree
 
 from config import PrinterConfig, ColorSystem, get_capabilities, get_source_kind, get_supported_modes, get_asset_path
 from core.color_modes import ColorMode
@@ -125,10 +126,18 @@ def _finalize_loaded_lut(
     if lut_rgb.size == 0:
         lut_lab = np.zeros((0, 3), dtype=np.float64)
         kdtree = None
+        lut_ucs = np.zeros((0, 3), dtype=np.float64)
+        ucs_tree = None
     else:
         lut_lab = _rgb_to_lab(lut_rgb)
         kdtree = KDTree(lut_lab)
+        lut_ucs = srgb_to_cam16_ucs(lut_rgb)
+        ucs_tree = cKDTree(lut_ucs)
+    lut_lab.setflags(write=False)
+    lut_ucs.setflags(write=False)
     result = {
+        "lut_ucs": lut_ucs,
+        "ucs_tree": ucs_tree,
         "lut_rgb": lut_rgb,
         "lut_lab": lut_lab,
         "ref_stacks": ref_stacks,
@@ -415,6 +424,7 @@ def _load_lut_uncached(
     Returns:
         dict: 包含以下键的字典
             - lut_rgb: (N, 3) uint8 LUT RGB 数组
+            - lut_ucs / ucs_tree: CAM16-UCS matching coordinates and tree
             - lut_lab: (N, 3) float64 LUT CIELAB 数组
             - ref_stacks: (N, L) int 材料堆叠配方数组
             - kdtree: scipy.spatial.KDTree 基于 CIELAB 的 KDTree

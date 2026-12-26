@@ -13,14 +13,15 @@ region" action.
 The algorithm has three stages:
 
 1. **Boundary scan.** For every 4-neighbour adjacent pixel pair where the
-   matched material colour changes, record the source Lab ΔE. Pairs whose
+   matched material colour changes, record the source CAM16-UCS distance.
+   Pairs whose
    *median* source ΔE is low were originally a smooth gradient: the split
    into different material colours is an artefact of quantisation.
 
-2. **Colour clustering.** Treat each small-ΔE boundary as an undirected
+2. **Colour clustering.** Treat each small-distance boundary as an undirected
    edge and union its two material-colour endpoints. A secondary constraint
-   caps the maximum pairwise Lab ΔE inside a cluster to prevent transitive
-   chains from merging perceptually different hue families.
+   caps the maximum pairwise CAM16-UCS distance inside a cluster to prevent
+   transitive chains from merging perceptually different hue families.
 
 3. **Spatial region split.** Inside each colour cluster, label the
    connected components of the pixel mask to get the physical regions
@@ -40,7 +41,7 @@ from typing import Any, Sequence
 import cv2
 import numpy as np
 
-from core.material_color_solver import rgb_to_lab
+from core.color_science import srgb_to_cam16_ucs
 
 
 # ---------------------------------------------------------------------------
@@ -54,15 +55,15 @@ class GradientGroupAnalysisParams:
     :func:`analyze_gradient_groups` 的可调阈值集合。
 
     Attributes:
-        boundary_delta_e: Median source Lab ΔE across a 4-neighbour boundary
-            below which we treat the material-colour split as gradient
-            banding rather than a real edge.
+        boundary_delta_e: Median source CAM16-UCS distance across a
+            4-neighbour boundary below which we treat the material-colour split
+            as gradient banding rather than a real edge.
         min_boundary_pixels: Minimum boundary pixel count required for a
             (material_a, material_b) pair to be considered reliable.
         min_material_pixels: Material-colour contribution threshold inside a
             gradient group; colours with fewer pixels are dropped.
-        max_matched_de: Cap on pairwise matched Lab ΔE inside one group.
-            Prevents transitive chains from merging blue → purple → pink.
+        max_matched_de: Cap on pairwise matched CAM16-UCS distance inside one
+            group. Prevents transitive chains from merging blue → purple → pink.
         min_region_pixels: Minimum pixel count for a connected component to
             survive as a spatial region.
         region_connectivity: 4 or 8 — pixel adjacency for region labelling.
@@ -73,10 +74,10 @@ class GradientGroupAnalysisParams:
             considered "small" when ``merge_small_regions`` is enabled.
     """
 
-    boundary_delta_e: float = 8.0
+    boundary_delta_e: float = 5.5
     min_boundary_pixels: int = 15
     min_material_pixels: int = 30
-    max_matched_de: float = 30.0
+    max_matched_de: float = 19.0
     min_region_pixels: int = 500
     region_connectivity: int = 4
     merge_small_regions: bool = False
@@ -270,7 +271,7 @@ def _aggregate_pair_stats(
     all_b: np.ndarray,
     all_de: np.ndarray,
 ) -> list[dict[str, Any]]:
-    """Aggregate per-edge Lab ΔE into sorted unique pair statistics."""
+    """Aggregate per-edge CAM16-UCS distance into sorted unique pair statistics."""
     if all_a.size == 0:
         return []
 
@@ -306,10 +307,10 @@ def _aggregate_pair_stats(
 
 def _adjacent_pair_stats(
     matched_codes: np.ndarray,
-    source_lab: np.ndarray,
+    source_ucs: np.ndarray,
     solid_mask: np.ndarray,
 ) -> list[dict[str, Any]]:
-    """Return per-pair Lab ΔE statistics across 4-neighbour boundaries.
+    """Return per-pair CAM16-UCS statistics across 4-neighbour boundaries.
 
     Output rows contain ``code_a``, ``code_b``, ``count``, and
     ``median_de``. ``code_a <= code_b`` is guaranteed. Pairs never appear
@@ -319,8 +320,8 @@ def _adjacent_pair_stats(
     def _collect(
         a_codes: np.ndarray,
         b_codes: np.ndarray,
-        a_lab: np.ndarray,
-        b_lab: np.ndarray,
+        a_ucs: np.ndarray,
+        b_ucs: np.ndarray,
         a_solid: np.ndarray,
         b_solid: np.ndarray,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -333,24 +334,24 @@ def _adjacent_pair_stats(
             )
         ca = a_codes[mask]
         cb = b_codes[mask]
-        la = a_lab[mask]
-        lb = b_lab[mask]
+        la = a_ucs[mask]
+        lb = b_ucs[mask]
         de = np.linalg.norm(la - lb, axis=1)
         return ca, cb, de
 
     h_a, h_b, h_de = _collect(
         matched_codes[:, :-1],
         matched_codes[:, 1:],
-        source_lab[:, :-1],
-        source_lab[:, 1:],
+        source_ucs[:, :-1],
+        source_ucs[:, 1:],
         solid_mask[:, :-1],
         solid_mask[:, 1:],
     )
     v_a, v_b, v_de = _collect(
         matched_codes[:-1, :],
         matched_codes[1:, :],
-        source_lab[:-1, :],
-        source_lab[1:, :],
+        source_ucs[:-1, :],
+        source_ucs[1:, :],
         solid_mask[:-1, :],
         solid_mask[1:, :],
     )
@@ -366,7 +367,7 @@ def _adjacent_pair_stats_sparse(
     quantized_u8: np.ndarray,
     solid_mask: np.ndarray,
 ) -> list[dict[str, Any]]:
-    """Compute per-pair Lab ΔE by converting only unique boundary source RGBs."""
+    """Compute per-pair CAM16-UCS distance by converting only unique boundary source RGBs."""
     h_mask = (
         (matched_codes[:, :-1] != matched_codes[:, 1:])
         & solid_mask[:, :-1]
@@ -408,10 +409,10 @@ def _adjacent_pair_stats_sparse(
     uniq_rgb[:, 0] = (uniq_q >> 16) & 0xFF
     uniq_rgb[:, 1] = (uniq_q >> 8) & 0xFF
     uniq_rgb[:, 2] = uniq_q & 0xFF
-    uniq_lab = rgb_to_lab(uniq_rgb)
+    uniq_ucs = srgb_to_cam16_ucs(uniq_rgb)
 
     n_b = all_a.size
-    all_de = np.linalg.norm(uniq_lab[inv_q[:n_b]] - uniq_lab[inv_q[n_b:]], axis=1)
+    all_de = np.linalg.norm(uniq_ucs[inv_q[:n_b]] - uniq_ucs[inv_q[n_b:]], axis=1)
     return _aggregate_pair_stats(all_a, all_b, all_de)
 
 
@@ -701,7 +702,7 @@ def _analyze_internal(
         int(c): int(n) for c, n in zip(code_unique, code_counts)
     }
 
-    # 2) Sparse boundary scan (Lab only on unique boundary source RGBs).
+    # 2) Sparse boundary scan (CAM16-UCS only on unique boundary source RGBs).
     pair_stats = _adjacent_pair_stats_sparse(matched_codes, quantized_u8, mask_bool)
     banding_pairs = [
         p
@@ -714,9 +715,9 @@ def _analyze_internal(
     unique_rgb_arr = np.asarray(
         [_decode_code(c) for c in unique_codes_sorted], dtype=np.uint8
     )
-    unique_labs = rgb_to_lab(unique_rgb_arr)
-    code_lab_map: dict[int, np.ndarray] = {
-        code: unique_labs[i] for i, code in enumerate(unique_codes_sorted)
+    unique_ucs = srgb_to_cam16_ucs(unique_rgb_arr)
+    code_ucs_map: dict[int, np.ndarray] = {
+        code: unique_ucs[i] for i, code in enumerate(unique_codes_sorted)
     }
     uf = _UnionFind(unique_codes_sorted)
     cluster_members: dict[int, list[int]] = {
@@ -728,9 +729,9 @@ def _analyze_internal(
         if ra == rb:
             continue
         combined = cluster_members[ra] + cluster_members[rb]
-        labs = np.asarray([code_lab_map[c] for c in combined], dtype=np.float64)
-        if labs.shape[0] >= 2:
-            diff = labs[:, None, :] - labs[None, :, :]
+        ucs = np.asarray([code_ucs_map[c] for c in combined], dtype=np.float64)
+        if ucs.shape[0] >= 2:
+            diff = ucs[:, None, :] - ucs[None, :, :]
             max_de = float(np.sqrt(np.einsum("ijk,ijk->ij", diff, diff)).max())
             if max_de > params.max_matched_de:
                 continue

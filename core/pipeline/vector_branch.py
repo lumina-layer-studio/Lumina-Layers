@@ -43,6 +43,7 @@ from config import BedManager
 from core.print_layers import resolve_coating_height_mm, resolve_layer_height_mm, resolve_export_plan, resolve_vector_line_width_mm
 from core.pipeline.workshop_form_assembly import assemble_workshop_form_scene
 from core.errors import CachedPreviewAnalysisError, CoreError, KeychainPlacementError
+from core.color_science import srgb_to_cam16_ucs
 from core.color_similarity import parse_hex_color, rgb_to_hex
 from core.geometry_utils import create_keychain_loop
 from core.keychain_attachment import (
@@ -727,15 +728,16 @@ def _log_vector_color_drift_diagnostics(analysis, raster_cache) -> None:
     For material-archive + SVG + vector mode, users occasionally see
     "grey speckles" inside a shape that should be solidly coloured.
     This helper aggregates ``analysis.matched_shapes`` by unique
-    (source fill RGB, matched RGB) pair and logs:
+    (source fill RGB, query RGB, matched RGB) tuple and logs:
 
-    - DEBUG per pair: shape count, total polygon area, Top2Bottom
-      recipe, approximate Lab ΔE between source and matched.
+    - DEBUG per tuple: shape count, total polygon area, Top2Bottom recipe,
+      and separate CAM16-UCS distances for source→query, query→matched, and
+      source→matched, alongside independent RGB neutrality statistics.
     - One INFO line per preview run: worst offender's drift distance
       so visible color drift can be diagnosed from ordinary logs.
 
-    汇总每个唯一 (源填充色 -> matched RGB) 对，输出 DEBUG 明细和
-    一条 INFO 汇总，帮助定位 "应该是橙色的地方冒出灰色像素" 这
+    汇总每个唯一 (源填充色 -> 查询色 -> matched RGB) 三元组，输出 DEBUG
+    明细和一条 INFO 汇总，帮助定位 "应该是橙色的地方冒出灰色像素" 这
     类偏色问题。
 
     Args:
@@ -746,16 +748,26 @@ def _log_vector_color_drift_diagnostics(analysis, raster_cache) -> None:
     if not shapes:
         return
 
-    # Aggregate by (src, matched)
+    # Aggregate by (source, query, matched); match_color is the actual query
+    # after replacements or automatic range mapping.
     buckets: dict = {}
     for s in shapes:
         src = tuple(int(c) for c in (s.get("color") or (0, 0, 0)))
-        matched = tuple(int(c) for c in (s.get("matched_rgb") or src))
+        query_value = s.get("match_color")
+        query = tuple(int(c) for c in (query_value if query_value is not None else src))
+        matched = tuple(int(c) for c in (s.get("matched_rgb") or query))
         recipe = tuple(int(x) for x in (s.get("recipe") or ()))
-        key = (src, matched, recipe)
+        key = (src, query, matched, recipe)
         b = buckets.setdefault(
             key,
-            {"count": 0, "area": 0.0, "recipe": recipe, "src": src, "matched": matched},
+            {
+                "count": 0,
+                "area": 0.0,
+                "recipe": recipe,
+                "src": src,
+                "query": query,
+                "matched": matched,
+            },
         )
         b["count"] += 1
         geom = s.get("geometry")
@@ -765,47 +777,78 @@ def _log_vector_color_drift_diagnostics(analysis, raster_cache) -> None:
         except Exception:
             pass
 
-    # Compute Lab ΔE for src vs matched so grey-drift is quantifiable.
+    # Keep the original fill distinct from the actual query so a replacement
+    # cannot be mistaken for numerical drift in the material solver.
     src_arr = np.array([b["src"] for b in buckets.values()], dtype=np.uint8)
+    query_arr = np.array([b["query"] for b in buckets.values()], dtype=np.uint8)
     matched_arr = np.array([b["matched"] for b in buckets.values()], dtype=np.uint8)
     try:
-        lab_src = cv2.cvtColor(src_arr.reshape(-1, 1, 3), cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(np.float64)
-        lab_m = cv2.cvtColor(matched_arr.reshape(-1, 1, 3), cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(np.float64)
-        delta_e = np.linalg.norm(lab_src - lab_m, axis=1)
+        ucs = srgb_to_cam16_ucs(np.concatenate([src_arr, query_arr, matched_arr]))
+        count = len(buckets)
+        ucs_src = ucs[:count]
+        ucs_query = ucs[count : 2 * count]
+        ucs_matched = ucs[2 * count :]
+        delta_src_query = np.linalg.norm(ucs_src - ucs_query, axis=1)
+        delta_query_matched = np.linalg.norm(ucs_query - ucs_matched, axis=1)
+        delta_src_matched = np.linalg.norm(ucs_src - ucs_matched, axis=1)
     except Exception:
-        delta_e = np.zeros((len(buckets),), dtype=np.float64)
+        log.warning(
+            "Could not compute vector color drift",
+            extra={"event": "vector_color_drift_unavailable"},
+            exc_info=True,
+        )
+        return
 
-    # Attach delta-e and chroma metrics back onto buckets
     for i, b in enumerate(buckets.values()):
-        b["delta_e_lab"] = float(delta_e[i])
-        # Neutrality = how grey-ish the matched colour is compared to
-        # the source. A grey-ish matched RGB inside a saturated source
-        # is the visible artefact; flag when matched chroma is much
-        # lower than source chroma.
+        b["delta_e_ucs_source_to_query"] = float(delta_src_query[i])
+        b["delta_e_ucs_query_to_matched"] = float(delta_query_matched[i])
+        b["delta_e_ucs_source_to_matched"] = float(delta_src_matched[i])
         src_range = float(max(b["src"]) - min(b["src"]))
-        mat_range = float(max(b["matched"]) - min(b["matched"]))
-        b["src_chroma_range"] = src_range
-        b["matched_chroma_range"] = mat_range
-        b["chroma_drop"] = src_range - mat_range  # >0 = more grey
+        query_range = float(max(b["query"]) - min(b["query"]))
+        matched_range = float(max(b["matched"]) - min(b["matched"]))
+        b["src_rgb_range"] = src_range
+        b["query_rgb_range"] = query_range
+        b["matched_rgb_range"] = matched_range
+        b["source_to_query_rgb_range_change"] = query_range - src_range
+        b["query_to_matched_rgb_range_drop"] = query_range - matched_range
+        b["chroma_drop"] = src_range - matched_range  # source→matched, >0 = more grey
 
     # DEBUG per-bucket
     for b in buckets.values():
-        src = b["src"]; m = b["matched"]
+        src = b["src"]
+        query = b["query"]
+        matched = b["matched"]
         log.debug(
-            "vector material fill: src=#%02X%02X%02X -> matched=#%02X%02X%02X "
-            "shapes=%d area=%.3f dE=%.2f chroma_drop=%.1f recipe=%s",
-            src[0], src[1], src[2], m[0], m[1], m[2],
-            b["count"], b["area"], b["delta_e_lab"], b["chroma_drop"], list(b["recipe"]),
+            "vector material fill: src=#%02X%02X%02X query=#%02X%02X%02X "
+            "matched=#%02X%02X%02X shapes=%d area=%.3f "
+            "dE_src_query=%.2f dE_query_matched=%.2f dE_src_matched=%.2f "
+            "rgb_range_drop=%.1f recipe=%s",
+            *src,
+            *query,
+            *matched,
+            b["count"],
+            b["area"],
+            b["delta_e_ucs_source_to_query"],
+            b["delta_e_ucs_query_to_matched"],
+            b["delta_e_ucs_source_to_matched"],
+            b["chroma_drop"],
+            list(b["recipe"]),
             extra={
                 "event": "vector_material_fill_mapping",
                 "src_rgb": list(src),
-                "matched_rgb": list(m),
+                "query_rgb": list(query),
+                "matched_rgb": list(matched),
                 "shape_count": int(b["count"]),
                 "total_area": float(b["area"]),
-                "delta_e_lab": float(b["delta_e_lab"]),
-                "src_chroma_range": float(b["src_chroma_range"]),
-                "matched_chroma_range": float(b["matched_chroma_range"]),
-                "chroma_drop": float(b["chroma_drop"]),
+                "delta_e_ucs_source_to_query": float(b["delta_e_ucs_source_to_query"]),
+                "delta_e_ucs_query_to_matched": float(b["delta_e_ucs_query_to_matched"]),
+                "delta_e_ucs_source_to_matched": float(b["delta_e_ucs_source_to_matched"]),
+                "src_rgb_range": float(b["src_rgb_range"]),
+                "query_rgb_range": float(b["query_rgb_range"]),
+                "matched_rgb_range": float(b["matched_rgb_range"]),
+                "source_to_query_rgb_range_change": float(b["source_to_query_rgb_range_change"]),
+                "query_to_matched_rgb_range_drop": float(b["query_to_matched_rgb_range_drop"]),
+                "source_to_matched_rgb_range_drop": float(b["chroma_drop"]),
                 "recipe_top2btm": list(b["recipe"]),
             },
         )
@@ -846,13 +889,17 @@ def _log_vector_color_drift_diagnostics(analysis, raster_cache) -> None:
         opaque_preview = int(opaque.sum())
 
     # INFO summary: one line per preview covers most triage needs.
-    worst = max(buckets.values(), key=lambda b: b["delta_e_lab"]) if buckets else None
+    worst = (
+        max(buckets.values(), key=lambda b: b["delta_e_ucs_source_to_matched"])
+        if buckets
+        else None
+    )
     worst_chroma = max(buckets.values(), key=lambda b: b["chroma_drop"]) if buckets else None
     log.info(
         "vector material preview drift: unique_fills=%d worst_dE=%.2f "
         "worst_chroma_drop=%.1f grey_hard=%d/%d grey_preview=%d/%d",
         len(buckets),
-        (worst["delta_e_lab"] if worst else 0.0),
+        (worst["delta_e_ucs_source_to_matched"] if worst else 0.0),
         (worst_chroma["chroma_drop"] if worst_chroma else 0.0),
         grey_hard, opaque_hard, grey_preview, opaque_preview,
         extra={
@@ -860,9 +907,19 @@ def _log_vector_color_drift_diagnostics(analysis, raster_cache) -> None:
             "unique_fill_count": len(buckets),
             "total_shape_count": sum(b["count"] for b in buckets.values()),
             "worst_src_rgb": list(worst["src"]) if worst else None,
+            "worst_query_rgb": list(worst["query"]) if worst else None,
             "worst_matched_rgb": list(worst["matched"]) if worst else None,
-            "worst_delta_e_lab": float(worst["delta_e_lab"]) if worst else 0.0,
+            "worst_delta_e_ucs_source_to_query": (
+                float(worst["delta_e_ucs_source_to_query"]) if worst else 0.0
+            ),
+            "worst_delta_e_ucs_query_to_matched": (
+                float(worst["delta_e_ucs_query_to_matched"]) if worst else 0.0
+            ),
+            "worst_delta_e_ucs_source_to_matched": (
+                float(worst["delta_e_ucs_source_to_matched"]) if worst else 0.0
+            ),
             "worst_chroma_src_rgb": list(worst_chroma["src"]) if worst_chroma else None,
+            "worst_chroma_query_rgb": list(worst_chroma["query"]) if worst_chroma else None,
             "worst_chroma_matched_rgb": list(worst_chroma["matched"]) if worst_chroma else None,
             "worst_chroma_drop": float(worst_chroma["chroma_drop"]) if worst_chroma else 0.0,
             "grey_pixels_hard": grey_hard,
@@ -1208,12 +1265,11 @@ def _run_vector_preview_branch(ctx: dict) -> dict:
         )
 
         # Diagnostic: material-archive vector + preview-colour-drift
-        # triage helper. Logs, per unique (source fill -> matched RGB)
-        # pair, the shape count / total area / recipe / Lab delta-E so
-        # "why do I see grey pixels inside an orange shape" can be
-        # answered from a single preview run.
-        # 矢量 + 耗材档案模式下按唯一 (源色 -> matched RGB) 聚合
-        # 形状数、总面积、配方和 Lab ΔE，方便一次预览就能定位偏色。
+        # triage helper. Logs, per unique (source fill -> query -> matched RGB)
+        # tuple, the shape count / total area / recipe and the separate
+        # CAM16-UCS distances so edits and solver drift remain distinguishable.
+        # 矢量 + 耗材档案模式下按唯一 (源色 -> 查询色 -> matched RGB) 聚合
+        # 形状数、总面积、配方和分段 UCS 色距，避免把改色查询误记为求解器偏色。
         if str(ctx.get("material_source") or "lut") == "material_archive":
             _log_vector_color_drift_diagnostics(analysis, raster_cache)
 

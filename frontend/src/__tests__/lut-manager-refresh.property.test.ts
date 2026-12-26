@@ -37,7 +37,7 @@ describe("Property 5: 合并后全局 LUT 列表刷新", () => {
       secondaryNames: [],
       secondaryInfos: new Map(),
       filteredSecondaryOptions: [],
-      dedupThreshold: 3.0,
+      dedupThreshold: 3.5,
       merging: false,
       mergeResult: null,
       error: null,

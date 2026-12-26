@@ -45,6 +45,7 @@ from api.schemas.workshop import (
     WorkshopUninstallReportResponse,
 )
 from api.structured_logging import get_logger
+from api.routers import workshop_materials, workshop_measurements, workshop_optical
 from api.routers.workshop_backend import raise_backend_error
 from api.workshop_install_progress import TrackArchiveInstall, get_archive_progress
 from api.workshop_runtime_service import (
@@ -54,7 +55,6 @@ from api.workshop_runtime_service import (
 )
 from api.workshop_seed import restore_official_workshop_seed
 from config import get_asset_path, get_workshop_data_dir
-from core.single_stage import measurement_store
 from core.workshop.serial_hello import DEVICE_MODEL_PATTERN, PLUGIN_ID_HINT_PATTERN
 from core.workshop.v3_models import (
     HOST_NATIVE_API_VERSION,
@@ -2252,197 +2252,10 @@ def workshop_v3_storage_delete(module_id: str, key: str) -> dict[str, object]:
     return {"key": key, "deleted": True}
 
 
-@router.post("/v3/measurements")
-def workshop_v3_submit_measurement(payload: dict[str, object], response: Response) -> dict[str, object]:
-    """Only stored and duplicate_stored acknowledge the original record_id/revision.
-
-    A conflict (409) supplies conflict_id for inspection. On storage_error (503),
-    keep the queued payload and replay the same source_scope and op_id.
-    """
-    try:
-        receipt = measurement_store.submit_measurement(payload)
-    except ValidationError as exc:
-        raise HTTPException(422, detail=exc.errors(include_input=False, include_context=False)) from exc
-    except ValueError as exc:
-        raise HTTPException(422, detail=str(exc)) from exc
-    response.status_code = {"conflict": 409, "storage_error": 503}.get(receipt["status"], 200)
-    return receipt
-
-
-@router.get("/v3/backings")
-def workshop_v3_backings() -> dict[str, object]:
-    return {"backings": measurement_store.list_backings()}
-
-
-@router.get("/v3/measurements/inbox")
-def workshop_v3_measurement_inbox(source_scope_prefix: str | None = None) -> dict[str, object]:
-    return {"records": measurement_store.list_measurements("inbox", source_scope_prefix=source_scope_prefix)}
-
-
-@router.get("/v3/recipe-validations")
-def workshop_v3_recipe_validations(source_scope_prefix: str | None = None) -> dict[str, object]:
-    return {"records": measurement_store.list_measurements("recipe_validation", source_scope_prefix=source_scope_prefix)}
-
-
-@router.get("/v3/measurements/conflicts")
-def workshop_v3_measurement_conflicts(source_scope_prefix: str | None = None) -> dict[str, object]:
-    return {"records": measurement_store.list_measurements("conflicts", source_scope_prefix=source_scope_prefix)}
-
-
-def _v3_materials_root() -> Path:
-    root = Path(get_workshop_data_dir()) / "v3-materials"
-    root.mkdir(parents=True, exist_ok=True)
-    return root
-
-
-def _validate_v3_material_id(material_id: str) -> str:
-    if not re.fullmatch(r"[a-zA-Z0-9._-]{1,96}", material_id):
-        raise HTTPException(status_code=422, detail="Invalid materialId.")
-    return material_id
-
-
-@router.get("/v3/materials")
-def workshop_v3_materials_list() -> dict[str, object]:
-    root = _v3_materials_root()
-    items: list[dict[str, object]] = []
-    for path in sorted(root.glob("*.json")):
-        if not path.is_file() or path.is_symlink():
-            continue
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                items.append(raw)
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            continue
-    return {"materials": items}
-
-
-@router.post("/v3/materials/{material_id}")
-def workshop_v3_materials_save(
-    material_id: str,
-    payload: dict[str, object],
-) -> dict[str, object]:
-    safe_id = _validate_v3_material_id(material_id)
-    name = payload.get("name")
-    if not isinstance(name, str) or not name.strip():
-        raise HTTPException(status_code=422, detail="Material payload requires a non-empty name.")
-    reflectance = payload.get("reflectance")
-    if reflectance is not None:
-        if not isinstance(reflectance, list) or any(
-            isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0
-            for v in reflectance
-        ):
-            raise HTTPException(
-                status_code=422,
-                detail="Material reflectance entries must be finite non-negative numbers.",
-            )
-
-    root = _v3_materials_root()
-    target = root / f"{safe_id}.json"
-    backup_key: str | None = None
-    if target.is_file():
-        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + f"-{time.time_ns() % 1_000_000:06d}"
-        hist_dir = root / ".history" / safe_id
-        hist_dir.mkdir(parents=True, exist_ok=True)
-        hist_file = hist_dir / f"{stamp}.json"
-        prior_bytes = target.read_bytes()
-        tmp_hist = hist_file.with_suffix(".tmp")
-        with tmp_hist.open("wb") as handle:
-            handle.write(prior_bytes)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_hist, hist_file)
-        backup_key = f".history/{safe_id}/{stamp}.json"
-
-    record = dict(payload)
-    record["id"] = safe_id
-    encoded = json.dumps(record, ensure_ascii=False, sort_keys=True, indent=2).encode("utf-8")
-    tmp = target.with_suffix(".tmp")
-    with tmp.open("wb") as handle:
-        handle.write(encoded)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(tmp, target)
-    return {"materialId": safe_id, "backupKey": backup_key}
-
-
-@router.get("/v3/materials/{material_id}/backups")
-def workshop_v3_materials_backups(material_id: str) -> dict[str, object]:
-    safe_id = _validate_v3_material_id(material_id)
-    hist_dir = _v3_materials_root() / ".history" / safe_id
-    backups: list[dict[str, object]] = []
-    if hist_dir.is_dir():
-        for path in sorted(hist_dir.glob("*.json")):
-            if not path.is_file() or path.is_symlink():
-                continue
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(data, dict):
-                    backups.append(
-                        {
-                            "materialId": safe_id,
-                            "backupKey": f".history/{safe_id}/{path.name}",
-                            "savedAt": path.stem,
-                            "data": data,
-                        }
-                    )
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-                continue
-    return {"backups": backups}
-
-
-def _srgb_to_linear_channel(val: float) -> float:
-    c = max(0.0, min(1.0, val / 255.0))
-    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
-
-
-def _linear_to_srgb_channel(val: float) -> float:
-    c = max(0.0, min(1.0, val))
-    srgb = 12.92 * c if c <= 0.0031308 else 1.055 * (c ** (1.0 / 2.4)) - 0.055
-    return round(srgb * 255.0, 4)
-
-
-@router.post("/v3/optical/predict")
-def workshop_v3_optical_predict(payload: dict[str, object]) -> dict[str, object]:
-    """Two-flux Kubelka-Munk optical reflectance prediction for sRGB/linear reflectance samples."""
-
-    inputs = payload.get("inputs")
-    if not isinstance(inputs, list) or len(inputs) > 4096:
-        raise HTTPException(status_code=422, detail="inputs must be a bounded list of color samples.")
-
-    thickness_mm = payload.get("thicknessMm", 0.4)
-    if isinstance(thickness_mm, bool) or not isinstance(thickness_mm, (int, float)) or thickness_mm <= 0:
-        raise HTTPException(status_code=422, detail="thicknessMm must be a positive number.")
-    thickness = float(thickness_mm)
-
-    results: list[dict[str, float]] = []
-    for sample in inputs:
-        if not isinstance(sample, dict):
-            raise HTTPException(status_code=422, detail="Each optical sample must be an object.")
-        out_channels: dict[str, float] = {}
-        for ch in ("r", "g", "b"):
-            raw = sample.get(ch)
-            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-                raise HTTPException(status_code=422, detail=f"Sample channel {ch} must be numeric.")
-            r_inf = max(1e-4, min(0.9999, _srgb_to_linear_channel(float(raw))))
-            # Kubelka-Munk K/S = (1 - R_inf)^2 / (2 * R_inf), finite-thickness reflectance over white backing (R_g = 0.92)
-            ks = ((1.0 - r_inf) ** 2) / (2.0 * r_inf)
-            s_coeff = 1.6  # nominal scattering per mm for translucent PLA
-            a = 1.0 + ks
-            b = (a * a - 1.0) ** 0.5
-            r_g = 0.92
-            exp_term = (2.0 * b * s_coeff * thickness)
-            # Bounded sinh/cosh for numerical stability
-            import math
-            sinh_bs = math.sinh(min(exp_term * 0.5, 20.0))
-            cosh_bs = math.cosh(min(exp_term * 0.5, 20.0))
-            denom = a * sinh_bs + b * cosh_bs - r_g * sinh_bs
-            r_pred = (r_g * (b * cosh_bs - a * sinh_bs) + sinh_bs) / max(denom, 1e-9)
-            out_channels[ch] = _linear_to_srgb_channel(r_pred)
-        results.append(out_channels)
-
-    return {
-        "modelVersion": "kubelka-munk-two-flux-v1",
-        "thicknessMm": thickness,
-        "predictions": results,
-    }
+# Existing hosts use /v1/v3. Both mounts share the same handlers and receipts.
+v1_router = router
+router = APIRouter()
+router.include_router(v1_router)
+for subrouter in (workshop_measurements.router, workshop_materials.router, workshop_optical.router):
+    for prefix in ("/api/workshop/v1", "/api/workshop"):
+        router.include_router(subrouter, prefix=prefix, tags=["Creative Workshop"])

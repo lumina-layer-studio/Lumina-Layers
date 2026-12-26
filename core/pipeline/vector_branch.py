@@ -979,6 +979,7 @@ def _build_vector_processor(ctx: dict, *, fallback_color_mode: str):
             color_conf=color_conf,
             grid_resolution=grid_resolution,
             hue_weight=hue_weight,
+            chroma_gate=chroma_gate,
             dynamic_layer_count_enabled=dynamic_layer_count_enabled,
             dynamic_min_layer_count=dynamic_min_layer_count,
             dynamic_max_layer_count=dynamic_max_layer_count,

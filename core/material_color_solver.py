@@ -36,6 +36,8 @@ from typing import Any
 import cv2
 import numpy as np
 
+from core.color_science import srgb_to_cam16_ucs
+
 from core.pipeline.processing_ops.color_histogram import RGB_LOOKUP_BLOCK_PIXELS, pack_rgb24
 
 _log = logging.getLogger(__name__)
@@ -44,6 +46,8 @@ _log = logging.getLogger(__name__)
 # Constants
 # ---------------------------------------------------------------------------
 
+# Allow for float32 cache rounding when comparing replayed recipes.
+UCS_IMPROVEMENT_TOLERANCE = 1e-5
 ALLOWED_LAYER_HEIGHTS_MM: tuple[float, ...] = (0.04, 0.08, 0.1)
 DEFAULT_LAYER_HEIGHT_MM: float = 0.08
 DEFAULT_LAYER_COUNT: int = 5
@@ -238,7 +242,7 @@ def predict_material_recipe_srgb(
 
 
 def _solve_single_color_beam(
-    target_lab: np.ndarray,
+    target_ucs: np.ndarray,
     target_linear: np.ndarray,
     materials: list[MaterialParams],
     layer_count: int,
@@ -252,7 +256,7 @@ def _solve_single_color_beam(
     对一个目标颜色，逐层展开候选配方，每步保留 ΔE 最小的 beam_width 个候选。
 
     Args:
-        target_lab: (3,) target color in CIE Lab. (目标 Lab 颜色)
+        target_ucs: (3,) target color in CAM16-UCS.
         target_linear: (3,) target color in linear RGB. (目标线性 RGB)
         materials: Available materials. (可用耗材列表)
         layer_count: Number of layers. (层数)
@@ -264,7 +268,7 @@ def _solve_single_color_beam(
         (recipe, predicted_linear, delta_e): Best recipe found.
             recipe: (N,) int32 material indices.
             predicted_linear: (3,) predicted linear RGB.
-            delta_e: float ΔE (CIE76) between target and prediction.
+            delta_e: float CAM16-UCS ΔE between target and prediction.
     """
     M = len(materials)
 
@@ -290,10 +294,10 @@ def _solve_single_color_beam(
         # Vectorized Beer-Lambert
         new_colors = tiled_E + (expanded_colors - tiled_E) * np.exp(-tiled_k * layer_height_mm)
 
-        # Compute ΔE in Lab space for scoring
+        # Compute ΔE in CAM16-UCS space for scoring
         new_srgb = linear_to_srgb_uint8(new_colors)
-        new_lab = rgb_to_lab(new_srgb)
-        delta_e = np.linalg.norm(new_lab - target_lab.reshape(1, 3), axis=1)  # (B*M,)
+        new_ucs = srgb_to_cam16_ucs(new_srgb)
+        delta_e = np.linalg.norm(new_ucs - target_ucs.reshape(1, 3), axis=1)  # (B*M,)
 
         # Build expanded recipe lists
         mat_ids = np.tile(np.arange(M), B)  # (B*M,)
@@ -313,10 +317,10 @@ def _solve_single_color_beam(
         beam_colors = new_colors[keep]
         beam_recipes = [expanded_recipes[i] for i in keep]
 
-    # Final selection: best ΔE
+    # Final selection: best CAM16-UCS ΔE
     final_srgb = linear_to_srgb_uint8(beam_colors)
-    final_lab = rgb_to_lab(final_srgb)
-    final_delta_e = np.linalg.norm(final_lab - target_lab.reshape(1, 3), axis=1)
+    final_ucs = srgb_to_cam16_ucs(final_srgb)
+    final_delta_e = np.linalg.norm(final_ucs - target_ucs.reshape(1, 3), axis=1)
     best_idx = int(np.argmin(final_delta_e))
 
     best_recipe = np.asarray(beam_recipes[best_idx], dtype=np.int32)
@@ -337,7 +341,7 @@ def solve_image_colors(
     对一组量化后的唯一颜色求解最优配方。
 
     For each unique color, runs a beam-search through the space of possible
-    N-layer recipes and returns the best match (lowest CIE76 ΔE).
+    N-layer recipes and returns the best match (lowest CAM16-UCS ΔE).
 
     Args:
         unique_colors_srgb: (C, 3) uint8 unique colors. (唯一颜色 sRGB)
@@ -381,8 +385,8 @@ def solve_image_colors(
     else:
         substrate_linear = np.ones(3, dtype=np.float64)
 
-    # Pre-compute Lab for all target colors
-    target_labs = rgb_to_lab(unique_colors_srgb)
+    # Pre-compute CAM16-UCS for all target colors
+    target_ucs = srgb_to_cam16_ucs(np.asarray(unique_colors_srgb, dtype=np.uint8))
     target_linears = srgb_to_linear(unique_colors_srgb)
 
     matched_rgb = np.zeros((C_count, 3), dtype=np.uint8)
@@ -409,7 +413,7 @@ def solve_image_colors(
 
     for i in range(C_count):
         recipe, pred_linear, de = _solve_single_color_beam(
-            target_lab=target_labs[i],
+            target_ucs=target_ucs[i],
             target_linear=target_linears[i],
             materials=materials,
             layer_count=layer_count,
@@ -656,15 +660,15 @@ MITM_WORKSPACE_BYTES = 32 * 1024 * 1024
 
 
 def _mitm_target_blocks(
-    target_labs: np.ndarray, candidate_lab: np.ndarray,
+    target_ucs: np.ndarray, candidate_ucs: np.ndarray,
 ) -> Iterator[tuple[int, int, np.ndarray, np.ndarray]]:
-    rows = candidate_lab.shape[0]
+    rows = candidate_ucs.shape[0]
     available = max(80 * rows, MITM_WORKSPACE_BYTES - 160 * rows)
     target_chunk = max(1, min(64, available // max(1, 80 * rows)))
-    for start in range(0, len(target_labs), target_chunk):
-        stop = min(start + target_chunk, len(target_labs))
+    for start in range(0, len(target_ucs), target_chunk):
+        stop = min(start + target_chunk, len(target_ucs))
         distances = np.linalg.norm(
-            candidate_lab[None, :, :] - target_labs[start:stop, None, :], axis=2,
+            candidate_ucs[None, :, :] - target_ucs[start:stop, None, :], axis=2,
         )
         indices = np.argmin(distances, axis=1)
         yield start, stop, indices, distances[np.arange(stop - start), indices]
@@ -715,8 +719,8 @@ def solve_image_colors_optimal(
         matched_rgb: (C, 3) uint8 predicted sRGB for each target. (预测 sRGB)
         recipes: (C, N) int32 material index per layer; column 0 is bottom,
             column ``N-1`` is top. (配方：第 0 列为底层、最后一列为顶层)
-        delta_e: (C,) float64 CIE76 ΔE between target and prediction.
-            (CIE76 ΔE)
+        delta_e: (C,) float64 CAM16-UCS ΔE between target and prediction.
+            (CAM16-UCS ΔE)
     """
     if layer_count < MIN_LAYER_COUNT or layer_count > MITM_MAX_LAYER_COUNT:
         raise ValueError(
@@ -746,7 +750,9 @@ def solve_image_colors_optimal(
         else np.ones(3, dtype=np.float64)
     )
 
-    target_labs = rgb_to_lab(unique_colors_srgb)                     # (C, 3) float64
+    target_ucs = srgb_to_cam16_ucs(
+        np.asarray(unique_colors_srgb, dtype=np.uint8)
+    )  # (C, 3) float64
     affines = _compute_material_affines(materials, layer_height_mm)
     cutoff = _resolve_alpha_cutoff(affines, alpha_cutoff, buffer_layers)
 
@@ -788,8 +794,8 @@ def solve_image_colors_optimal(
     for start in range(0, len(sat_alpha), candidate_chunk):
         stop = min(start + candidate_chunk, len(sat_alpha))
         linear = sat_alpha[start:stop] * canonical_bot_color + sat_beta[start:stop]
-        lab = rgb_to_lab(linear_to_srgb_uint8(linear))
-        for first, last, indices, distances in _mitm_target_blocks(target_labs, lab):
+        ucs = srgb_to_cam16_ucs(linear_to_srgb_uint8(linear))
+        for first, last, indices, distances in _mitm_target_blocks(target_ucs, ucs):
             improved = distances < best_de[first:last]
             targets = np.flatnonzero(improved) + first
             selected = indices[improved]
@@ -804,8 +810,8 @@ def solve_image_colors_optimal(
         indices = np.arange(start, min(start + candidate_chunk, total), dtype=np.int64)
         top_idx, bot_idx = indices // K_bot, indices % K_bot
         linear = act_alpha[top_idx] * bot_colors[bot_idx] + act_beta[top_idx]
-        lab = rgb_to_lab(linear_to_srgb_uint8(linear))
-        for first, last, selected, distances in _mitm_target_blocks(target_labs, lab):
+        ucs = srgb_to_cam16_ucs(linear_to_srgb_uint8(linear))
+        for first, last, selected, distances in _mitm_target_blocks(target_ucs, ucs):
             improved = distances < best_de[first:last]
             targets = np.flatnonzero(improved) + first
             winners = selected[improved]
@@ -835,8 +841,8 @@ class ColorSuggestion:
             layer (substrate-adjacent), column ``N-1`` is the top (viewing
             surface). Matches the canonical solver layer order.
             (配方：第 0 列为底层、最后一列为顶层)
-        delta_e: CIE76 ΔE between the candidate and the target color.
-            (候选色相对目标色的 CIE76 ΔE)
+        delta_e: CAM16-UCS ΔE between the candidate and the target color.
+            (候选色相对目标色的 CAM16-UCS ΔE)
     """
 
     matched_rgb: np.ndarray
@@ -849,9 +855,9 @@ class ColorSuggestion:
 DEFAULT_SUGGEST_TOP_K: int = 20
 """Number of candidates returned by default. (默认返回候选数)"""
 
-DEFAULT_SUGGEST_MIN_SPACING: float = 1.5
-"""Minimum Lab ΔE between returned candidates to avoid near-duplicates.
-保证返回候选之间的最小 Lab ΔE 距离，避免视觉上的重复。"""
+DEFAULT_SUGGEST_MIN_SPACING: float = 1.0
+"""Minimum CAM16-UCS distance between returned candidates (recalibrated from 1.5 CIE76 Lab).
+保证返回候选之间的最小 CAM16-UCS 感知距离（由原 1.5 CIE76 Lab 重标定），避免视觉上的重复。"""
 
 _SUGGEST_OVERSAMPLE_FACTOR: int = 8
 """Heap size = ``top_k * oversample``; keeps a generous buffer for the
@@ -863,8 +869,8 @@ def _greedy_lab_spacing_dedup(
     min_spacing: float,
     limit: int,
 ) -> np.ndarray:
-    """Keep entries whose Lab is ``>= min_spacing`` away from every earlier kept.
-    贪心保留与之前保留项 Lab 距离 ``>= min_spacing`` 的条目。
+    """Keep entries whose CAM16-UCS distance is ``>= min_spacing`` away from every earlier kept.
+    贪心保留与之前保留项 CAM16-UCS 距离 ``>= min_spacing`` 的条目。
 
     Assumes ``sorted_labs`` is already ordered by desirability (best first).
     Returns the kept row indices (into ``sorted_labs``) in input order. The
@@ -922,7 +928,7 @@ def suggest_colors_for_target(
     Uses the same MITM enumeration as :func:`solve_image_colors_optimal` but
     scores every final color against a single target, keeps a heap of the
     best ``top_k * oversample`` candidates across chunks, and finally applies
-    a greedy Lab-ΔE spacing filter so returned suggestions are perceptually
+    a greedy CAM16-UCS spacing filter so returned suggestions are perceptually
     distinct.
 
     Args:
@@ -932,7 +938,7 @@ def suggest_colors_for_target(
         layer_height_mm: Layer thickness in mm. (层厚 mm)
         substrate: ``"white"`` or ``"black"``. (基底类型)
         top_k: Maximum number of candidates to return. (返回候选数上限)
-        min_spacing: Minimum Lab ΔE between candidates. (候选间最小 Lab ΔE)
+        min_spacing: Minimum CAM16-UCS ΔE between candidates. (候选间最小 CAM16-UCS ΔE)
 
     Returns:
         List of up to ``top_k`` :class:`ColorSuggestion` ordered by ΔE
@@ -970,7 +976,7 @@ def suggest_colors_for_target(
         if substrate == "black"
         else np.ones(3, dtype=np.float64)
     )
-    target_lab = rgb_to_lab(target_srgb.reshape(1, 3))[0]
+    target_ucs = srgb_to_cam16_ucs(target_srgb.reshape(1, 3))[0]
 
     affines = _compute_material_affines(materials, layer_height_mm)
     bottom_depth, top_depth = _pick_mitm_split(layer_count, len(materials))
@@ -987,7 +993,7 @@ def suggest_colors_for_target(
     chunk_size = _mitm_chunk_size_for(k_bot)
 
     best_de = np.full(heap_size, np.inf, dtype=np.float64)
-    best_lab = np.zeros((heap_size, 3), dtype=np.float64)
+    best_ucs = np.zeros((heap_size, 3), dtype=np.float64)
     best_srgb = np.zeros((heap_size, 3), dtype=np.uint8)
     best_recipes = np.zeros((heap_size, layer_count), dtype=np.int32)
     # ``heap_size`` is treated as an unordered priority queue keyed on ΔE; the
@@ -1010,8 +1016,8 @@ def suggest_colors_for_target(
         )
         flat_linear = final_linear.reshape(-1, 3)               # (sub*K_bot, 3)
         flat_srgb = linear_to_srgb_uint8(flat_linear)
-        flat_lab = rgb_to_lab(flat_srgb)                        # (sub*K_bot, 3)
-        flat_de = np.linalg.norm(flat_lab - target_lab.reshape(1, 3), axis=1)
+        flat_ucs = srgb_to_cam16_ucs(flat_srgb)                 # (sub*K_bot, 3)
+        flat_de = np.linalg.norm(flat_ucs - target_ucs.reshape(1, 3), axis=1)
 
         # Fast pre-filter: only rows that beat the current worst heap entry.
         threshold = float(best_de[worst_heap_idx])
@@ -1032,7 +1038,7 @@ def suggest_colors_for_target(
             top_i = int(flat_idx // k_bot)
             bot_i = int(flat_idx % k_bot)
             best_de[worst_heap_idx] = candidate_de
-            best_lab[worst_heap_idx] = flat_lab[flat_idx]
+            best_ucs[worst_heap_idx] = flat_ucs[flat_idx]
             best_srgb[worst_heap_idx] = flat_srgb[flat_idx]
             recipe_slot = best_recipes[worst_heap_idx]
             if bottom_depth > 0:
@@ -1043,13 +1049,13 @@ def suggest_colors_for_target(
     # Sort the heap by ΔE ascending (infinity entries sink to the tail).
     order = np.argsort(best_de, kind="stable")
     ordered_de = best_de[order]
-    ordered_lab = best_lab[order]
+    ordered_ucs = best_ucs[order]
     ordered_srgb = best_srgb[order]
     ordered_recipes = best_recipes[order]
 
     finite_mask = np.isfinite(ordered_de)
     ordered_de = ordered_de[finite_mask]
-    ordered_lab = ordered_lab[finite_mask]
+    ordered_ucs = ordered_ucs[finite_mask]
     ordered_srgb = ordered_srgb[finite_mask]
     ordered_recipes = ordered_recipes[finite_mask]
 
@@ -1057,7 +1063,7 @@ def suggest_colors_for_target(
         return []
 
     kept_idx = _greedy_lab_spacing_dedup(
-        ordered_lab, min_spacing=min_spacing, limit=int(top_k)
+        ordered_ucs, min_spacing=min_spacing, limit=int(top_k)
     )
     return [
         ColorSuggestion(
@@ -1239,7 +1245,7 @@ def ensure_not_worse_than_smaller_N(
     solver at ``N = k`` on the same substrate, prepends
     ``target_layer_count - k`` white layers to the ``k``-layer recipe, and
     re-evaluates the predicted sRGB through the Beer-Lambert forward model.
-    Targets whose padded ΔE is strictly smaller than ``baseline_delta_e`` are
+    Targets whose padded ΔE beats the baseline by more than the UCS tolerance are
     replaced in-place; all others keep the baseline.
 
     This keeps the ``target_layer_count`` output **lossless on the preview
@@ -1261,7 +1267,7 @@ def ensure_not_worse_than_smaller_N(
         baseline_matched_rgb: (C, 3) uint8 baseline achieved sRGB. (baseline 预测色)
         baseline_recipes: (C, target_layer_count) int baseline recipes.
             (baseline 配方，列 0 为底层)
-        baseline_delta_e: (C,) float64 baseline CIE76 ΔE to target. (baseline ΔE)
+        baseline_delta_e: (C,) float64 baseline CAM16-UCS ΔE to target. (baseline ΔE)
         target_layer_count: Recipe length of the baseline. (baseline 层数)
         layer_height_mm: Layer thickness in mm. (层厚 mm)
         substrate: ``"white"`` or ``"black"``. (基底)
@@ -1373,7 +1379,7 @@ def ensure_not_worse_than_smaller_N(
         if substrate == "white"
         else np.zeros(3, dtype=np.float64)
     )
-    target_labs = rgb_to_lab(unique_colors_srgb.astype(np.uint8)).astype(np.float64)
+    target_ucs = srgb_to_cam16_ucs(unique_colors_srgb.astype(np.uint8)).astype(np.float64)
 
     # MITM is exact only up to MITM_MAX_LAYER_COUNT; deeper k would raise.
     k_stop = min(int(target_layer_count), MITM_MAX_LAYER_COUNT + 1)
@@ -1393,10 +1399,10 @@ def ensure_not_worse_than_smaller_N(
             padded_recipes, materials, layer_height_mm, substrate_linear
         )
         padded_srgb = linear_to_srgb_uint8(padded_linear)
-        padded_lab = rgb_to_lab(padded_srgb).astype(np.float64)
-        padded_delta_e = np.linalg.norm(padded_lab - target_labs, axis=1)
+        padded_ucs = srgb_to_cam16_ucs(padded_srgb).astype(np.float64)
+        padded_delta_e = np.linalg.norm(padded_ucs - target_ucs, axis=1)
 
-        improved = padded_delta_e < result_delta_e
+        improved = padded_delta_e < result_delta_e - UCS_IMPROVEMENT_TOLERANCE
         improved_count = int(np.count_nonzero(improved))
         if improved_count == 0:
             continue

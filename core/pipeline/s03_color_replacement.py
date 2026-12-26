@@ -421,7 +421,7 @@ def _apply_material_archive_color_replacements(
     # to the strict MITM solver otherwise.
     # 优先走持久化缓存；无缓存时退回严格 MITM 求解器。
     try:
-        from core.material_cache import DEFAULT_GRID_RESOLUTION
+        from core.material_cache import DEFAULT_GRID_RESOLUTION, lookup_with_compat
         from core.material_color_solver import MITM_MAX_LAYER_COUNT
         from core.material_lut_provider import load_solver_cache, load_solver_runtime
         from core.material_lut_synthesis import (
@@ -445,8 +445,8 @@ def _apply_material_archive_color_replacements(
     )
     try:
         if cache is not None:
-            matched_rgb_unique, recipes_unique, delta_e = cache.lookup(
-                unique_repl_srgb, materials
+            matched_rgb_unique, recipes_unique, delta_e = lookup_with_compat(
+                cache, unique_repl_srgb, materials, hue_weight=0.0
             )
             solver_path = "cache"
         elif int(layer_count) > MITM_MAX_LAYER_COUNT:
@@ -459,8 +459,8 @@ def _apply_material_archive_color_replacements(
                 substrate=substrate,
                 grid_resolution=effective_grid,
             )
-            matched_rgb_unique, recipes_unique, delta_e = runtime.lookup(
-                unique_repl_srgb, materials
+            matched_rgb_unique, recipes_unique, delta_e = lookup_with_compat(
+                runtime, unique_repl_srgb, materials, hue_weight=0.0
             )
             solver_path = "runtime"
         else:

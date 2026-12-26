@@ -92,6 +92,7 @@ class MaterialVectorMatcher:
         solver_cache=None,
         actual_grid_resolution: int = 0,
         hue_weight: float = 0.0,
+        chroma_gate: float = 15.0,
         neighbor_coherence: float = 0.5,
         dynamic_layer_count_enabled: bool = False,
         dynamic_min_layer_count: int = 5,
@@ -141,6 +142,7 @@ class MaterialVectorMatcher:
         self._solver_cache = solver_cache
         self.actual_grid_resolution = int(actual_grid_resolution)
         self.hue_weight = float(hue_weight)
+        self.chroma_gate = float(chroma_gate)
         self.neighbor_coherence = float(neighbor_coherence)
         self.dynamic_layer_count_enabled = bool(dynamic_layer_count_enabled)
         self.dynamic_min_layer_count = int(dynamic_min_layer_count)
@@ -194,6 +196,7 @@ class MaterialVectorMatcher:
         color_conf: dict,
         grid_resolution: int,
         hue_weight: float = 0.0,
+        chroma_gate: float = 15.0,
         neighbor_coherence: float = 0.5,
         dynamic_layer_count_enabled: bool = False,
         dynamic_min_layer_count: int = 5,
@@ -255,6 +258,7 @@ class MaterialVectorMatcher:
             solver_cache=cache,
             actual_grid_resolution=int(actual_grid),
             hue_weight=hue_weight,
+            chroma_gate=chroma_gate,
             neighbor_coherence=neighbor_coherence,
             dynamic_layer_count_enabled=dynamic_layer_count_enabled,
             dynamic_min_layer_count=dynamic_min_layer_count,
@@ -433,31 +437,12 @@ class MaterialVectorMatcher:
                     ),
                 },
             )
-            lookup_kwargs = {
-                "hue_weight": self.hue_weight,
-                "neighbor_coherence": self.neighbor_coherence,
-                "parallelism": effective_parallelism,
-            }
-            try:
-                import inspect
+            from core.material_cache import lookup_with_compat
 
-                lookup_signature = inspect.signature(self._solver_cache.lookup)
-                accepts_kwargs = any(
-                    param.kind == inspect.Parameter.VAR_KEYWORD
-                    for param in lookup_signature.parameters.values()
-                )
-                if not accepts_kwargs:
-                    lookup_kwargs = {
-                        key: value
-                        for key, value in lookup_kwargs.items()
-                        if key in lookup_signature.parameters
-                    }
-            except (TypeError, ValueError):
-                pass
-            matched_rgb_unique, recipes_b2t, delta_e = self._solver_cache.lookup(
-                new_arr,
-                self.materials,
-                **lookup_kwargs,
+            matched_rgb_unique, recipes_b2t, delta_e = lookup_with_compat(
+                self._solver_cache, new_arr, self.materials,
+                hue_weight=self.hue_weight, chroma_gate=self.chroma_gate,
+                neighbor_coherence=self.neighbor_coherence, parallelism=effective_parallelism,
             )
             fallback_stats = None
             try:
@@ -468,7 +453,7 @@ class MaterialVectorMatcher:
                     ensure_not_worse_than_smaller_N,
                 )
 
-                if should_run_cross_n_fallback(
+                if self.hue_weight <= 0.0 and should_run_cross_n_fallback(
                     solver_path="cache",
                     runtime=self._solver_cache,
                     unique_color_count=int(new_arr.shape[0]),

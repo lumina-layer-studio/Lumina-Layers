@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+from core.color_science import srgb_to_cam16_ucs
 import pytest
 
 import core.material_inverse_refinement as inverse_refinement
@@ -11,7 +12,6 @@ from core.material_color_solver import (
     MaterialParams,
     forward_model,
     linear_to_srgb_uint8,
-    rgb_to_lab,
 )
 from core.material_inverse_refinement import (
     MaterialInverseRefinementConfig,
@@ -54,8 +54,8 @@ def _srgb_for_recipe(recipe: np.ndarray) -> np.ndarray:
 
 
 def _delta_e(target_srgb: np.ndarray, matched_srgb: np.ndarray) -> float:
-    labs = rgb_to_lab(np.vstack([target_srgb, matched_srgb]).astype(np.uint8))
-    return float(np.linalg.norm(labs[0] - labs[1]))
+    ucs = srgb_to_cam16_ucs(np.vstack([target_srgb, matched_srgb]).astype(np.uint8))
+    return float(np.linalg.norm(ucs[0] - ucs[1]))
 
 
 def test_required_bottom_color_reconstructs_target_for_valid_suffix() -> None:

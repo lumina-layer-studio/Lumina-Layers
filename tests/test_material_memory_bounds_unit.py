@@ -129,6 +129,30 @@ def test_columnar_cache_exactly_preserves_legacy_rows(monkeypatch, count, layers
 
 @pytest.mark.parametrize("cutoff", [0., .5])
 def test_mitm_small_workspace_preserves_every_recipe_and_tie(monkeypatch, cutoff):
+    from itertools import product
+    from core.color_science import srgb_to_cam16_ucs
+
+    # The historical fixture uses CIE76. Reuse its inputs and independently
+    # enumerate the retained recipes in saturated-first, top-major order.
+    with np.load(FIXTURES / f"mitm-{cutoff}.npz") as fixture:
+        targets = fixture["targets"]
+    depth, top = solver._pick_mitm_split(6, len(SMALL_PALETTE))
+    slots = range(len(SMALL_PALETTE))
+    alpha = solver._compute_material_affines(SMALL_PALETTE, .08).a
+    saturated, active = [], []
+    for suffix in product(slots, repeat=top):
+        if np.prod(alpha[list(suffix)], axis=0).max() < cutoff:
+            saturated.append((0,) * depth + suffix)
+        else:
+            active.extend(prefix + suffix for prefix in product(slots, repeat=depth))
+    recipes = np.array(saturated + active, np.int32)
+    rgb = solver.linear_to_srgb_uint8(
+        solver.forward_batch_model(recipes, SMALL_PALETTE, .08, np.ones(3))
+    )
+    distances = np.linalg.norm(
+        srgb_to_cam16_ucs(targets)[:, None] - srgb_to_cam16_ucs(rgb), axis=2
+    )
+    best = np.argmin(distances, axis=1)
     budget = 8192
     monkeypatch.setattr(solver, "MITM_WORKSPACE_BYTES", budget)
     norm = np.linalg.norm
@@ -139,10 +163,10 @@ def test_mitm_small_workspace_preserves_every_recipe_and_tie(monkeypatch, cutoff
             assert values.nbytes * 3 <= budget, "unbounded target/candidate broadcast"
         return norm(values, *args, **kwargs)
     monkeypatch.setattr(np.linalg, "norm", bounded_norm)
-    with np.load(FIXTURES / f"mitm-{cutoff}.npz") as expected:
-        actual = solver.solve_image_colors_optimal(
-            expected["targets"], SMALL_PALETTE, 6, .08, alpha_cutoff=cutoff,
-        )
-        for value, key in zip(actual, ("rgb", "recipes", "de")):
-            np.testing.assert_array_equal(value, expected[key], err_msg=key)
+    actual = solver.solve_image_colors_optimal(
+        targets, SMALL_PALETTE, 6, .08, alpha_cutoff=cutoff,
+    )
+    np.testing.assert_array_equal(actual[0], rgb[best])
+    np.testing.assert_array_equal(actual[1], recipes[best])
+    np.testing.assert_allclose(actual[2], distances.min(axis=1), atol=1e-12)
     assert observed

@@ -181,7 +181,9 @@ def srgb_to_linear(rgb: np.ndarray) -> np.ndarray:
 
 def linear_srgb_to_xyz(rgb: np.ndarray) -> np.ndarray:
     """Effective D65/10 XYZ (Yw=1)."""
-    return np.asarray(rgb, dtype=np.float64) @ RGB_TO_XYZ_D65.T
+    # Keep each RGB row bitwise stable for incremental dynamic-match caches.
+    # BLAS selects different reduction orders for one row versus a batch.
+    return np.einsum("...j,ij->...i", np.asarray(rgb, dtype=np.float64), RGB_TO_XYZ_D65)
 
 
 def xyz_to_linear_srgb(xyz: np.ndarray) -> np.ndarray:

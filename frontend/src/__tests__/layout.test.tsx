@@ -47,7 +47,7 @@ describe("Widget Workspace Layout", () => {
   it("renders widget workspace with Scene3D", async () => {
     render(<App />);
     await screen.findByTestId("tab-converter");
-    expect(screen.getByTestId("scene3d-mock")).toBeInTheDocument();
+    expect(await screen.findByTestId("scene3d-mock")).toBeInTheDocument();
   });
 
   it("renders panel controls toggle button in header", async () => {

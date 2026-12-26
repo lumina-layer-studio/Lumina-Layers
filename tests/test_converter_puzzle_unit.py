@@ -398,7 +398,7 @@ def test_generate_puzzle_worker_missing_output_uses_public_error_detail(tmp_path
     detail = response.json()["detail"]
     assert detail["stage"] == 'puzzle'
     assert detail["recoverable"] is False
-    assert private_path in response.text
+    assert private_path in detail["message"]
     assert "permission denied" in response.text
     assert "cannot write" in response.text
     assert log_error.call_args is not None
@@ -1012,7 +1012,7 @@ def test_generate_puzzle_deletes_combined_output_when_assembly_fails(tmp_path: P
         detail = response.json()["detail"]
         assert detail["stage"] == 'puzzle'
         assert detail["recoverable"] is False
-        assert private_path in response.text
+        assert private_path in detail["message"]
         log_error.assert_called_once()
         log_extra = log_error.call_args.kwargs["extra"]
         assert log_extra["error_type"] == "RuntimeError"

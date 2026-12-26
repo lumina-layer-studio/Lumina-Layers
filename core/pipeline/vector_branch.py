@@ -1006,22 +1006,20 @@ def _build_vector_processor(ctx: dict, *, fallback_color_mode: str):
             )
         except (TypeError, ValueError):
             processor.gradient_color_bands = 16
-        processor.layer_height_mm = layer_height_mm
-        _configure_svg_hole_compensation(processor, ctx)
-        return processor
-
-    actual_lut_path = ctx.get("actual_lut_path")
-    processor_kwargs = {}
-    if has_hue_settings:
-        processor_kwargs = {
-            "hue_weight": hue_weight,
-            "chroma_gate": chroma_gate,
-        }
-    processor = VectorProcessor(
-        actual_lut_path,
-        fallback_color_mode,
-        **processor_kwargs,
-    )
+    else:
+        actual_lut_path = ctx.get("actual_lut_path")
+        processor_kwargs = {}
+        if has_hue_settings:
+            processor_kwargs = {
+                "hue_weight": hue_weight,
+                "chroma_gate": chroma_gate,
+            }
+        processor = VectorProcessor(
+            actual_lut_path,
+            fallback_color_mode,
+            **processor_kwargs,
+        )
+    processor.auto_dynamic_range = bool(ctx.get("auto_dynamic_range", False))
     processor.layer_height_mm = layer_height_mm
     _configure_svg_hole_compensation(processor, ctx)
     return processor
@@ -1510,7 +1508,6 @@ def _run_vector_branch(ctx: dict) -> dict:
         vec_processor.inner_outline_width_mm = inner_width_mm
         vec_processor.enable_outline = enable_outline
         vec_processor.outline_width_mm = outline_width_mm
-        vec_processor.auto_dynamic_range = bool(ctx.get("auto_dynamic_range", False))
         if hasattr(vec_processor, "backing_color_id"):
             vec_processor.backing_color_id = backing_channel_idx
         parse_clip_cache_path = ctx.get("vector_parse_clip_cache_path")

@@ -117,7 +117,7 @@ class LuminaImageProcessor:
             hue_weight: 色相权重 (0.0-1.0)
             chroma_gate: 色度门限 (0-50)
             use_lut_constrained: 启用 LUT-Constrained K-Means 量化
-            auto_dynamic_range: 启用自动动态范围压缩（实验性，仅作用于 L*）
+            auto_dynamic_range: 启用自动动态范围压缩（实验性，仅作用于 J′）
             svg_pixels_per_mm: 高保真 SVG 光栅化采样密度（px/mm）
         """
         self.lut_path = lut_path
@@ -292,13 +292,14 @@ class LuminaImageProcessor:
             image_path, target_width_mm, modeling_mode, blur_kernel, smooth_sigma, target_height_mm
         )
         rgb_arr, mask_transparent = self._extract_rgba_arrays(img)
-        rgb_arr = self._maybe_apply_auto_dynamic_range(rgb_arr)
+        visible = ~mask_transparent
+        rgb_arr = self._maybe_apply_auto_dynamic_range(rgb_arr, mask=visible)
         matched_rgb, material_matrix, debug_data = self._run_mode_pipeline(
             modeling_mode, rgb_arr, target_h, target_w, quantize_colors, blur_kernel, smooth_sigma,
-            mask=~mask_transparent,
+            mask=visible,
         )
         matched_rgb, material_matrix = self._apply_cleanup(
-            modeling_mode, matched_rgb, material_matrix, mask=~mask_transparent
+            modeling_mode, matched_rgb, material_matrix, mask=visible
         )
         # Result contract keys: 'matched_rgb', 'material_matrix', 'mask_solid',
         # 'dimensions', 'pixel_scale', 'mode_info', 'quantized_image'.
@@ -368,16 +369,18 @@ class LuminaImageProcessor:
             },
         )
 
-    def _maybe_apply_auto_dynamic_range(self, rgb_arr):
-        """Apply auto dynamic range compression in-place if enabled.
-        若启用自动动态范围，则将输入压缩到 LUT/耗材调色板可达的 L* 区间。
+    def _maybe_apply_auto_dynamic_range(
+        self, rgb_arr: np.ndarray, *, mask: np.ndarray | None = None
+    ) -> np.ndarray:
+        """Map visible pixels to the LUT lightness range if enabled.
+        若启用自动动态范围，则将输入压缩到 LUT/耗材调色板可达的 J′ 区间。
         """
         if not self.auto_dynamic_range:
             return rgb_arr
-        target = compute_target_l_range(getattr(self, "lut_lab", None))
+        target = compute_target_l_range(getattr(self, "lut_ucs", None))
         if target is None:
             log.debug(
-                "Auto dynamic range skipped: no target L* range available",
+                "Auto dynamic range skipped: no target J′ range available",
                 extra={
                     "event": "auto_dynamic_range_skipped",
                     "reason": "no_target_range",
@@ -385,7 +388,7 @@ class LuminaImageProcessor:
             )
             return rgb_arr
         target_lo, target_hi = target
-        rgb_out, info = apply_auto_dynamic_range(rgb_arr, target_lo, target_hi)
+        rgb_out, info = apply_auto_dynamic_range(rgb_arr, target_lo, target_hi, mask=mask)
         if info.get("applied"):
             log.info(
                 "Auto dynamic range applied",

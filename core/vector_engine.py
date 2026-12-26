@@ -871,6 +871,7 @@ def _normalise_vector_replacement_input(
 def _rematch_static_vector_replacement_records(
     replacement_records: object,
     vector_processor: object,
+    query_shapes: list[dict] | None = None,
 ) -> object:
     """Update structured replacement identities for a static vector palette.
 
@@ -883,6 +884,13 @@ def _rematch_static_vector_replacement_records(
     if bool(getattr(matcher, "dynamic_layer_count_enabled", False)):
         return replacement_records
 
+    # Saved quantized_hex refers to the original fill. Refresh matched_hex
+    # against the very same query used by the current preview and export.
+    by_source = {
+        _normalise_rgb_tuple(shape.get("color")): _normalise_rgb_tuple(shape["match_color"])
+        for shape in query_shapes or ()
+        if shape.get("match_color") is not None
+    }
     parsed: list[tuple[dict, tuple[int, int, int] | None]] = []
     source_colors: set[tuple[int, int, int]] = set()
     for item in replacement_records:
@@ -894,6 +902,7 @@ def _rematch_static_vector_replacement_records(
             if isinstance(quantized, str)
             else None
         )
+        source_rgb = by_source.get(source_rgb, source_rgb)
         parsed.append((dict(item), source_rgb))
         if source_rgb is not None:
             source_colors.add(source_rgb)
@@ -4524,6 +4533,7 @@ class VectorProcessor:
         集中初始化与匹配器无关的运行时默认值，避免 LUT/耗材两条
         构造路径走偏。
         """
+        self.auto_dynamic_range = False
         self.sampling_precision = 0.02  # mm
         self.last_stage_timings = {}
         self.parse_warnings: list[str] = []
@@ -5806,6 +5816,12 @@ class VectorProcessor:
                 )
 
         report_worker_stage("svg_color_matching", row_count=len(clipped_shapes))
+        # Derive per-run queries once, before either solve. Replacements
+        # project onto these records without changing the original fill keys.
+        query_shapes = self._with_near_fill_match_queries(clipped_shapes)
+        if getattr(self, "auto_dynamic_range", False) and query_shapes:
+            query_shapes = self._with_dynamic_range_queries(query_shapes)
+
         # Material-archive matcher needs to pre-solve every unique fill
         # colour before ``_match_colors`` runs its KDTree query, so the
         # KDTree is populated and ``lut_rgb`` / ``ref_stacks`` carry the
@@ -5827,6 +5843,7 @@ class VectorProcessor:
         color_replacements = _rematch_static_vector_replacement_records(
             color_replacements,
             self,
+            query_shapes if getattr(self, "auto_dynamic_range", False) else None,
         )
         (
             targets_by_matched,
@@ -5849,21 +5866,18 @@ class VectorProcessor:
         # preview, GLB and 3MF generation.
         if dynamic_replacement_projection and clipped_shapes:
             material_solve_t0 = time.perf_counter()
-            solve_for_clipped_shapes(clipped_shapes, scale_factor=scale_factor)
+            solve_for_clipped_shapes(query_shapes, scale_factor=scale_factor)
             stage_timings["material_solve_s"] += (
                 time.perf_counter() - material_solve_t0
             )
-            preflight_input_shapes = self._with_near_fill_match_queries(
-                clipped_shapes
-            )
             preflight_matched_shapes = self._match_colors(
-                preflight_input_shapes,
+                query_shapes,
                 None,
                 num_channels,
                 num_layers=num_layers,
             )
             match_input_shapes, projected_count = _project_dynamic_replacement_targets(
-                preflight_input_shapes,
+                query_shapes,
                 preflight_matched_shapes,
                 targets_by_matched,
                 targets_by_source,
@@ -5922,7 +5936,7 @@ class VectorProcessor:
             if callable(solve_for_clipped_shapes) and clipped_shapes:
                 material_solve_t0 = time.perf_counter()
                 solve_for_clipped_shapes(
-                    clipped_shapes,
+                    query_shapes,
                     scale_factor=scale_factor,
                 )
                 stage_timings["material_solve_s"] += (
@@ -5931,8 +5945,8 @@ class VectorProcessor:
             elif solve_for_fills is not None and clipped_shapes:
                 fill_dedup_t0 = time.perf_counter()
                 unique_fills_set: set = set()
-                for item in clipped_shapes:
-                    color = item.get("color")
+                for item in query_shapes:
+                    color = item.get("match_color", item.get("color"))
                     if color is None:
                         continue
                     try:
@@ -5958,9 +5972,8 @@ class VectorProcessor:
                     # 耗材档案模式禁用小 shape 吸附：材料集缺少深色时 delta_e
                     # 判断会误触发，把深色小碎片全部吸附到大面积锚点色。
 
-            match_input_shapes = self._with_near_fill_match_queries(clipped_shapes)
             matched_shapes = self._match_colors(
-                match_input_shapes,
+                query_shapes,
                 replacement_manager,
                 num_channels,
                 num_layers=num_layers,
@@ -7504,6 +7517,36 @@ class VectorProcessor:
         return [item for item in post_clip if item is not None]
 
     # ── Stage 4: Color matching with per-color cache ─────────────────────
+
+    def _with_dynamic_range_queries(self, shapes: list[dict]) -> list[dict]:
+        """Map unique queries without mutating parse-cache geometry or fill identity."""
+        from core.pipeline.processing_ops.dynamic_range_compressor import (
+            apply_auto_dynamic_range_to_colors,
+            compute_material_j_range,
+            compute_target_l_range,
+        )
+
+        matcher = self.img_processor
+        if getattr(matcher, "materials", None):
+            target = compute_material_j_range(
+                matcher.materials, matcher.layer_count, matcher.layer_height_mm, matcher.substrate
+            )
+        else:
+            target = compute_target_l_range(getattr(matcher, "lut_ucs", None))
+        if target is None:
+            return shapes
+        queries = [
+            _normalise_rgb_tuple(item.get("match_color", item.get("color"))) for item in shapes
+        ]
+        colors = list(dict.fromkeys(rgb for rgb in queries if rgb is not None))
+        mapped, info = apply_auto_dynamic_range_to_colors(colors, *target)
+        if not info["applied"]:
+            return shapes
+        by_color = dict(zip(colors, mapped, strict=True))
+        return [
+            dict(item, match_color=by_color[rgb]) if rgb is not None else item
+            for item, rgb in zip(shapes, queries, strict=True)
+        ]
 
     def _with_near_fill_match_queries(self, clipped_shapes):
         """Return shallow-copied shapes with near-identical fills sharing a query."""

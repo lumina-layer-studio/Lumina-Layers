@@ -196,7 +196,9 @@ def _representatives(
     distances = np.einsum("ij,ij->i", diff, diff)
     minima = np.full(len(centers), np.inf)
     np.minimum.at(minima, labels, distances)
-    candidates = np.flatnonzero(distances == minima[labels])
+    # Equal-weight pairs straddle their midpoint. Roundoff in the two
+    # squared distances must not change the sorted RGB tie-break.
+    candidates = np.flatnonzero(np.isclose(distances, minima[labels], rtol=1e-12, atol=1e-12))
     chosen = np.full(len(centers), len(colors))
     np.minimum.at(chosen, labels[candidates], candidates)
     empty = chosen == len(colors)

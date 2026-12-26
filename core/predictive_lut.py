@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 from threading import Lock
@@ -13,7 +14,10 @@ from typing import Optional
 
 import numpy as np
 from core.color_science import (
-    exact_cam16_ucs_best_indices, lab_to_cam16_ucs, srgb_to_cam16_ucs,
+    exact_cam16_ucs_best_indices,
+    lab_to_cam16_ucs,
+    rgb_to_lab,
+    srgb_to_cam16_ucs,
 )
 import msgpack
 
@@ -404,6 +408,61 @@ def list_predictive_supported_modes(metadata: LUTMetadata | None) -> list[dict]:
     return []
 
 
+def recipe_prediction_from_rgb(
+    rgb: np.ndarray,
+    *,
+    source: str,
+    runtime_mode_key: str | None = None,
+) -> dict[str, object]:
+    """Build an API-ready prediction with standard D65/10° CIELAB values."""
+    rgb_u8 = np.asarray(rgb, dtype=np.uint8).reshape(-1)
+    if rgb_u8.shape != (3,):
+        raise ValueError("Predicted RGB payload is invalid")
+    return {
+        "rgb": rgb_u8.astype(int).tolist(),
+        "lab": rgb_to_lab(rgb_u8.reshape(1, 3))[0].astype(float).tolist(),
+        "lab_encoding": "float",
+        "source": str(source),
+        "runtime_mode_key": runtime_mode_key,
+    }
+
+
+def standardize_recipe_prediction(
+    prediction: Mapping[str, object],
+) -> dict[str, object]:
+    """Decode native Lab at the API boundary without altering cached ``pred_lab``.
+
+    Native stage models emit floating-point standard Lab. Runtime packages can
+    contain either that representation or legacy OpenCV byte-scale Lab stored
+    as floats, so their explicit encoding must survive until this boundary.
+    """
+    rgb = np.asarray(prediction.get("rgb", []), dtype=np.uint8).reshape(-1)
+    if rgb.shape != (3,):
+        raise ValueError("Predicted RGB payload is invalid")
+    raw_lab = np.asarray(prediction.get("lab", []), dtype=np.float64).reshape(-1)
+    if raw_lab.shape != (3,):
+        raise ValueError("Predicted Lab payload is invalid")
+
+    encoding = prediction.get("lab_encoding")
+    if encoding is None and prediction.get("source") == "stage_model":
+        # Compatibility for existing callers/mocks that predate lab_encoding.
+        encoding = "float"
+    if encoding not in (None, "float", "uint8"):
+        raise ValueError(f"Unsupported predicted Lab encoding: {encoding!r}")
+    if encoding is None:
+        encoding = detect_opencv_lab_encoding(raw_lab)
+    lab = raw_lab.copy()
+    if encoding == "uint8":
+        lab = lab * np.array([100.0 / 255.0, 1.0, 1.0]) - np.array([0.0, 128.0, 128.0])
+
+    return {
+        "rgb": rgb.astype(int).tolist(),
+        "lab": lab.astype(float).tolist(),
+        "source": str(prediction.get("source", "unknown")),
+        "runtime_mode_key": prediction.get("runtime_mode_key"),
+    }
+
+
 def predict_recipe_color(
     metadata: LUTMetadata,
     recipe: list[int],
@@ -440,6 +499,7 @@ def predict_recipe_color(
             return {
                 "rgb": pred_rgb[0].astype(int).tolist(),
                 "lab": pred_lab[0].astype(float).tolist(),
+                "lab_encoding": "float",
                 "source": "stage_model",
                 "runtime_mode_key": build_mode_key(layer_height_mm, color_layers),
             }
@@ -466,6 +526,7 @@ def predict_recipe_color(
     return {
         "rgb": pred_rgb[0].astype(int).tolist(),
         "lab": pred_lab[0].astype(float).tolist(),
+        "lab_encoding": runtime.encoding,
         "source": "runtime_package",
         "runtime_mode_key": runtime.mode_key,
     }

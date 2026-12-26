@@ -11,7 +11,6 @@ import tempfile
 import time
 from typing import Any, BinaryIO, Iterator, NoReturn
 
-import cv2
 import numpy as np
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from starlette.responses import StreamingResponse
@@ -106,7 +105,11 @@ from core.pipeline.material_dynamic_layers import (
     recompute_dynamic_material_benefit_curve,
     solve_dynamic_material_targets,
 )
-from core.predictive_lut import predict_recipe_color
+from core.predictive_lut import (
+    predict_recipe_color,
+    recipe_prediction_from_rgb,
+    standardize_recipe_prediction,
+)
 from core.recipe_virtual_materials import build_virtual_material_registry, extend_virtual_palette, physical_palette_length
 from core.recipe_order import (
     convert_recipe_between_orders,
@@ -4687,10 +4690,7 @@ def predict_recipe(
                 rgb = _cache_preview_rgb(get_preview_cache_metadata(cache), top)
                 if rgb is None:
                     raise ValueError("Missing material preview colour")
-            prediction = {
-                "rgb": rgb.tolist(), "lab": _rgb_to_lab(rgb).reshape(3).tolist(),
-                "source": "virtual_material",
-            }
+            prediction = recipe_prediction_from_rgb(rgb, source="virtual_material")
         elif not is_material_archive:
             # LUT-backed session: keep the predictive forward model path.
             # LUT 会话：走前向模型预测。
@@ -4747,19 +4747,10 @@ def predict_recipe(
                     layer_height_mm=request.layer_height_mm,
                     substrate=substrate,
                 )
-                prediction = {
-                    "rgb": [int(v) for v in predicted_rgb_uint8.tolist()],
-                    "lab": [
-                        float(v)
-                        for v in _rgb_to_lab(
-                            predicted_rgb_uint8.reshape(1, 1, 3)
-                        )
-                        .reshape(3)
-                        .tolist()
-                    ],
-                    "source": "material_archive_forward_model",
-                    "runtime_mode_key": None,
-                }
+                prediction = recipe_prediction_from_rgb(
+                    predicted_rgb_uint8,
+                    source="material_archive_forward_model",
+                )
             except (FileNotFoundError, ValueError, OSError) as _exc:
                 # If material params are missing (e.g. test fixtures without
                 # real material archives), degrade to the previous top-layer
@@ -4776,17 +4767,11 @@ def predict_recipe(
                 )
                 if preview_rgb is None:
                     preview_rgb = np.asarray((128, 128, 128), dtype=np.uint8)
-                prediction = {
-                    "rgb": [int(v) for v in preview_rgb.tolist()],
-                    "lab": [
-                        float(v)
-                        for v in _rgb_to_lab(preview_rgb.reshape(1, 1, 3))
-                        .reshape(3)
-                        .tolist()
-                    ],
-                    "source": "material_archive_preview",
-                    "runtime_mode_key": None,
-                }
+                prediction = recipe_prediction_from_rgb(
+                    preview_rgb,
+                    source="material_archive_preview",
+                )
+        prediction = standardize_recipe_prediction(prediction)
     except (ValueError, TypeError, OSError, RuntimeError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -5347,9 +5332,10 @@ def apply_recipe_override(
                 )
                 predicted_lab = [
                     float(v)
-                    for v in _rgb_to_lab(
-                        predicted_rgb.reshape(1, 1, 3)
-                    ).reshape(3).tolist()
+                    for v in recipe_prediction_from_rgb(
+                        predicted_rgb,
+                        source="virtual_material",
+                    )["lab"]
                 ]
                 prediction_source = "virtual_material"
                 runtime_mode_key = None
@@ -5429,9 +5415,10 @@ def apply_recipe_override(
                         )
                         predicted_lab = [
                             float(v)
-                            for v in _rgb_to_lab(
-                                predicted_rgb.reshape(1, 1, 3)
-                            ).reshape(3).tolist()
+                            for v in recipe_prediction_from_rgb(
+                                predicted_rgb,
+                                source="material_archive_forward_model",
+                            )["lab"]
                         ]
                         prediction_source = "material_archive_forward_model"
                         runtime_mode_key = None
@@ -5442,12 +5429,14 @@ def apply_recipe_override(
                             + str(mat_exc)
                         ) from mat_exc
                 else:
-                    prediction = predict_recipe_color(
-                        metadata,
-                        recipe=request.recipe,
-                        layer_height_mm=request.layer_height_mm,
-                        color_layers=request.color_layers,
-                        layer_order=request.layer_order,
+                    prediction = standardize_recipe_prediction(
+                        predict_recipe_color(
+                            metadata,
+                            recipe=request.recipe,
+                            layer_height_mm=request.layer_height_mm,
+                            color_layers=request.color_layers,
+                            layer_order=request.layer_order,
+                        )
                     )
                     predicted_rgb = np.asarray(prediction.get("rgb", []), dtype=np.uint8)
                     if predicted_rgb.shape != (3,):
@@ -5486,12 +5475,6 @@ def apply_recipe_override(
                 if fallback_rgb is None:
                     fallback_rgb = np.asarray((128, 128, 128), dtype=np.uint8)
                 predicted_rgb = fallback_rgb
-                predicted_lab = [
-                    float(v)
-                    for v in _rgb_to_lab(
-                        predicted_rgb.reshape(1, 1, 3)
-                    ).reshape(3).tolist()
-                ]
                 # Distinguish the material-archive cache-backed fallback from
                 # the LUT pure-stack fallback so downstream logs and the UI
                 # can differentiate "no forward model, used archive preview"
@@ -5505,6 +5488,13 @@ def apply_recipe_override(
                         predict_exc
                     )
                 )
+                predicted_lab = [
+                    float(v)
+                    for v in recipe_prediction_from_rgb(
+                        predicted_rgb,
+                        source=prediction_source,
+                    )["lab"]
+                ]
                 runtime_mode_key = None
                 match_mode = prediction_source
 
@@ -6104,21 +6094,6 @@ def region_recipe(
         message="Region recipes resolved",
         recipes=entries,
     )
-
-
-def _rgb_to_lab(rgb_array: np.ndarray) -> np.ndarray:
-    """Convert RGB array to CIELAB color space via OpenCV.
-    通过 OpenCV 将 RGB 数组转换为 CIELAB 色彩空间。
-
-    Args:
-        rgb_array (np.ndarray): RGB values of shape (N, 3), dtype uint8. (RGB 值，形状 (N, 3))
-
-    Returns:
-        np.ndarray: LAB values of shape (N, 3), dtype float64. (LAB 值，形状 (N, 3))
-    """
-    rgb_2d = rgb_array.reshape(1, -1, 3).astype(np.uint8)
-    lab_2d = cv2.cvtColor(rgb_2d, cv2.COLOR_RGB2LAB)
-    return lab_2d.reshape(-1, 3).astype(np.float64)
 
 
 # ---------------------------------------------------------------------------

@@ -117,7 +117,7 @@ def test_neighbor_coherence_reuses_source_norm_for_reverse_direction(
 
     monkeypatch.setattr(
         material_cache_module,
-        "rgb_to_lab",
+        "srgb_to_cam16_ucs",
         lambda _rgb: matched_lab.copy(),
     )
     monkeypatch.setattr(

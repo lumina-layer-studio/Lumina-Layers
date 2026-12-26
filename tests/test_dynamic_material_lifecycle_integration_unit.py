@@ -537,8 +537,19 @@ def test_independent_backing_after_library_removal(tmp_path, dynamic):
     }
 
     def preview():
+        upload = _png_upload_from_fixture()
+        if not dynamic:
+            # The light gray band now matches pure red in CAM16-UCS. Use the
+            # predicted RGB of a mixed five-layer recipe to exercise both
+            # physical filaments after the two darker bands become virtual.
+            with Image.open(upload[1]) as image:
+                image.paste((99, 78, 101), (0, 2, image.width, 3))
+                buffer = io.BytesIO()
+                image.save(buffer, format="PNG")
+            buffer.seek(0)
+            upload = (upload[0], buffer, upload[2])
         response = client.post("/api/convert/preview", data=params, files={
-            "image": _png_upload_from_fixture(), "project_materials": ("materials.zip", archive),
+            "image": upload, "project_materials": ("materials.zip", archive),
         })
         assert response.status_code == 200, response.text
         return response.json()["session_id"]

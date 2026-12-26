@@ -88,7 +88,8 @@ from core.gradient_region_requantize import requantize_gradient_regions
 from core.pipeline.pipeline_utils import extract_color_palette
 from core.pipeline.s11_glb_preview import generate_segmented_glb
 from core.naming import generate_segmented_glb_filename
-from core.material_cache import DEFAULT_GRID_RESOLUTION, load_material_solver_cache_with_fallback
+from core.color_matching_hue_aware import DEFAULT_CHROMA_GATE
+from core.material_cache import DEFAULT_GRID_RESOLUTION, load_material_solver_cache_with_fallback, lookup_with_compat
 from core.material_lut_synthesis import (
     infer_material_archive_base_channel_idx,
     load_multiple_materials,
@@ -1251,7 +1252,7 @@ def _sync_material_archive_matrix_for_diff(
             )
             _solve_path = "runtime"
         if solver_cache is not None:
-            resolved_rgb, recipes, _delta_e = solver_cache.lookup(target_rgbs, materials)
+            resolved_rgb, recipes, _delta_e = lookup_with_compat(solver_cache, target_rgbs, materials, hue_weight=0.0)
         else:
             resolved_rgb, recipes, _delta_e = solve_image_colors_optimal(
                 target_rgbs,
@@ -3703,6 +3704,8 @@ def region_requantize(
                 materials=materials,
                 material_solver_cache=solver_cache,
                 local_quantize_colors=request.local_quantize_colors,
+                hue_weight=float(session_data.get("hue_weight", 0.0)),
+                chroma_gate=float(session_data.get("chroma_gate", DEFAULT_CHROMA_GATE)),
             )
         except (ValueError, TypeError) as exc:
             _raise_region_requantize_error(

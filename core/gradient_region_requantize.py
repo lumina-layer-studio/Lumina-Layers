@@ -40,7 +40,8 @@ from typing import Sequence
 import numpy as np
 
 from core.gradient_group_analyzer import REGION_ID_ENCODING_MULTIPLIER
-from core.material_cache import MaterialSolverCache
+from core.color_matching_hue_aware import DEFAULT_CHROMA_GATE
+from core.material_cache import MaterialSolverCache, lookup_with_compat
 from core.material_color_solver import MaterialParams
 from core.pipeline.processing_ops.kmeans_quantizer import quantize_colors
 
@@ -100,6 +101,8 @@ def requantize_gradient_regions(
     materials: Sequence[MaterialParams],
     material_solver_cache: MaterialSolverCache,
     local_quantize_colors: int,
+    hue_weight: float = 0.0,
+    chroma_gate: float = DEFAULT_CHROMA_GATE,
 ) -> tuple[np.ndarray, int]:
     """Re-quantise the listed gradient regions in-place-style.
     对选中的渐变区域做二次量化并返回更新后的 ``matched_rgb``。
@@ -230,8 +233,9 @@ def requantize_gradient_regions(
         unique_colours, inverse = np.unique(
             locally_quantised, axis=0, return_inverse=True
         )
-        matched_unique, _recipes, _delta = material_solver_cache.lookup(
-            unique_colours, list(materials)
+        matched_unique, _recipes, _delta = lookup_with_compat(
+            material_solver_cache, unique_colours, list(materials),
+            hue_weight=hue_weight, chroma_gate=chroma_gate,
         )
         matched_pixels = np.asarray(matched_unique, dtype=np.uint8)[inverse]
 

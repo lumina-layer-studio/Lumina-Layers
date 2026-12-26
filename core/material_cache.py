@@ -29,6 +29,8 @@ Public API:
 from __future__ import annotations
 
 import hashlib
+import inspect
+import threading
 import json
 import os
 import time
@@ -44,6 +46,21 @@ import numpy as np
 from scipy.spatial import cKDTree
 from scipy.spatial.distance import cdist
 
+from core.color_matching_hue_aware import (
+    CompactHuePool,
+    DEFAULT_CHROMA_GATE,
+    DarkAchromaticSubset,
+    build_compact_hue_pool,
+    build_dark_achromatic_subset,
+    match_ucs_hue_aware,
+    HueRefinementGuard,
+)
+from core.color_science import (
+    decode_opencv_lab_to_std_lab,
+    exact_cam16_ucs_best_indices,
+    lab_to_cam16_ucs,
+    srgb_to_cam16_ucs,
+)
 from config import MATERIALS_DIR
 from api.structured_logging import get_logger
 from core.material_color_solver import (
@@ -60,18 +77,10 @@ from core.material_color_solver import (
     forward_model,
     linear_to_srgb_float,
     linear_to_srgb_uint8,
-    rgb_to_lab,
 )
 from core.task_parallelism import task_parallelism_worker_scope
 
 _log = get_logger(__name__)
-
-# Maximum CIE76 ΔE penalty tolerated when switching from the CIE76-best
-# candidate to a hue-aware candidate.  If the hue pick's ΔE exceeds the
-# CIE76-best by more than this, we fall back to the CIE76-best to avoid
-# major luminance/chroma regressions on deeply out-of-gamut colours.
-# 色相保护允许的最大 CIE76 ΔE 惩罚；超出时回退到 CIE76 最优。
-HUE_RERANK_MAX_DE_PENALTY: float = 5.0
 
 # ---------------------------------------------------------------------------
 # Constants & schema
@@ -384,108 +393,19 @@ def _cache_meta_path_for(npz_path: Path) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# Hue-aware reranking helpers
-# ---------------------------------------------------------------------------
-
-
-def _lab_to_lch(lab: np.ndarray) -> np.ndarray:
-    """Convert standard Lab ``(…, 3)`` to LCH ``(…, 3)``.
-
-    Standard Lab scale: L 0-100, a/b -128..127 (as returned by
-    :func:`rgb_to_lab`).  Output: L unchanged, C = chroma,
-    H = hue angle in degrees [0, 360).
-
-    标准 Lab → LCH；L 不变，C = 彩度，H = 色相角（度）。
-    """
-    L = lab[..., 0]
-    a = lab[..., 1]
-    b = lab[..., 2]
-    C = np.sqrt(a ** 2 + b ** 2)
-    H = np.degrees(np.arctan2(b, a)) % 360
-    return np.stack([L, C, H], axis=-1)
-
-
-def _hue_aware_rerank(
-    target_lab: np.ndarray,
-    candidate_lab: np.ndarray,
-    candidate_delta_e: np.ndarray,
-    hue_weight: float,
-) -> np.ndarray:
-    """Select the best candidate per target using LCH hue-aware distance.
-
-    Falls back to the CIE76-best candidate when the hue-aware pick
-    would incur a CIE76 ΔE penalty larger than
-    :data:`HUE_RERANK_MAX_DE_PENALTY`.
-
-    对每个目标色用 LCH 加权距离挑选候选；若色相候选的 CIE76 ΔE 超出
-    CIE76 最优太多（超过 ``HUE_RERANK_MAX_DE_PENALTY``）则安全回退。
-
-    Args:
-        target_lab: ``(C, 3)`` float64 target colours in Lab.
-        candidate_lab: ``(C, K, 3)`` float64 candidate colours in Lab.
-        candidate_delta_e: ``(C, K)`` pre-computed CIE76 ΔE.
-        hue_weight: 0.0–1.0 slider value from the UI; mapped to
-            ``w_H`` via the same exponential curve as
-            :class:`core.color_matching_hue_aware.HueAwareColorMatcher`.
-
-    Returns:
-        ``(C,)`` int64 array of per-target best-candidate column indices.
-    """
-    C_count, K = candidate_delta_e.shape
-
-    # Map hue_weight 0–1 → w_H via the same exponential curve used by
-    # HueAwareColorMatcher so the UI slider behaves identically.
-    hw = float(np.clip(hue_weight, 0.0, 1.0))
-    w_H = 0.15 + 0.85 * (1.0 - hw) ** 3
-
-    # Convert to LCH
-    target_lch = _lab_to_lch(target_lab)                       # (C, 3)
-    cand_lch = _lab_to_lch(candidate_lab.reshape(-1, 3))       # (C*K, 3)
-    cand_lch = cand_lch.reshape(C_count, K, 3)
-
-    # Weighted distance components
-    dL = cand_lch[..., 0] - target_lch[:, None, 0]            # (C, K)
-    dC = cand_lch[..., 1] - target_lch[:, None, 1]            # (C, K)
-
-    # ΔH = 2 * min(C_target, C_candidate) * sin(Δh / 2)
-    dh_deg = cand_lch[..., 2] - target_lch[:, None, 2]
-    dh_deg = (dh_deg + 180.0) % 360.0 - 180.0
-    dh_rad = np.radians(dh_deg)
-    delta_H = (
-        2.0
-        * np.minimum(target_lch[:, None, 1], cand_lch[..., 1])
-        * np.sin(dh_rad / 2.0)
-    )
-
-    hue_dist = np.sqrt(dL ** 2 + dC ** 2 + (delta_H / w_H) ** 2)  # (C, K)
-    hue_best_pos = np.argmin(hue_dist, axis=1)                     # (C,)
-
-    # Safety cap: fall back to CIE76-best when ΔE penalty exceeds threshold
-    cie76_best_pos = np.argmin(candidate_delta_e, axis=1)
-    row_idx = np.arange(C_count, dtype=np.int64)
-    cie76_best_de = candidate_delta_e[row_idx, cie76_best_pos]
-    hue_pick_de = candidate_delta_e[row_idx, hue_best_pos]
-    penalty = hue_pick_de - cie76_best_de
-    fallback_mask = penalty > HUE_RERANK_MAX_DE_PENALTY
-    result = hue_best_pos.copy()
-    result[fallback_mask] = cie76_best_pos[fallback_mask]
-    return result
-
-
-# ---------------------------------------------------------------------------
 # Neighbor coherence refinement
 # ---------------------------------------------------------------------------
 
-# Maximum absolute ΔE penalty tolerated when switching from the per-color
-# CIE76-best to a neighbor-coherent candidate. If the coherent pick's ΔE
-# exceeds the original best by more than this, we keep the original.
-# 邻近色一致性修正允许的最大 ΔE 惩罚；超出时保留原始最优匹配。
-_NEIGHBOR_COHERENCE_MAX_DE_PENALTY: float = 8.0
+# Maximum absolute CAM16-UCS ΔE penalty tolerated when switching from the
+# per-color nearest match to a neighbor-coherent candidate (recalibrated from
+# 8.0 CIE76 Lab -> 5.0 CAM16-UCS).
+# 邻近色一致性修正允许的最大 CAM16-UCS ΔE 惩罚；超出时保留原始最优匹配。
+_NEIGHBOR_COHERENCE_MAX_DE_PENALTY: float = 5.0
 
-# Lab distance threshold below which two source colours are considered
-# "neighbours" for coherence purposes.
-# 两个源色在 Lab 中的距离低于此阈值时被视为邻近色对。
-_NEIGHBOR_COHERENCE_PROXIMITY_THRESHOLD: float = 20.0
+# CAM16-UCS distance threshold below which two source colours are considered
+# "neighbours" for coherence purposes (recalibrated from 20.0 CIE76 Lab -> 14.0).
+# 两个源色在 CAM16-UCS 中的距离低于此阈值时被视为邻近色对。
+_NEIGHBOR_COHERENCE_PROXIMITY_THRESHOLD: float = 14.0
 
 # Number of top candidates to consider per target during refinement.
 # 修正时每个目标色考察的候选数。
@@ -775,6 +695,7 @@ def _neighbor_coherence_refine(
     uniform_recipes: np.ndarray | None,
     candidate_block_size: int | None = None,
     parallelism: int = 1,
+    hue_guard: HueRefinementGuard | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Refine per-color best picks to preserve gradient coherence among neighbours.
     对初始逐色最优匹配做邻近色一致性修正，保持相邻色之间的梯度方向与间距比例。
@@ -830,11 +751,13 @@ def _neighbor_coherence_refine(
             parallelism=parallelism,
         )
 
-    # Current matched Lab (from matched_rgb)
-    matched_lab = rgb_to_lab(matched_rgb).astype(np.float64)
+    # Current matched CAM16-UCS coordinates (from matched_rgb)
+    matched_lab = (
+        hue_guard.current.copy() if hue_guard is not None else srgb_to_cam16_ucs(matched_rgb)
+    )
 
     # Track which targets have been refined (to avoid cascading conflicts)
-    refined = np.zeros(C_count, dtype=bool)
+    refined = hue_guard.locked.copy() if hue_guard is not None else np.zeros(C_count, dtype=bool)
     new_matched_rgb = matched_rgb.copy()
     new_recipes = recipes_user_order.copy()
     new_de = delta_e.copy()
@@ -914,7 +837,12 @@ def _neighbor_coherence_refine(
         best_cand_pos = -1
         original_de = new_de[adjust_idx]
 
+        allowed = None
+        if hue_guard is not None:
+            allowed = hue_guard.allowed(np.full(top_k, adjust_idx), cand_labs)
         for k_pos in range(top_k):
+            if allowed is not None and not allowed[k_pos]:
+                continue
             cand_de = cand_des[k_pos]
             # Reject if ΔE penalty too large
             if cand_de - original_de > _NEIGHBOR_COHERENCE_MAX_DE_PENALTY:
@@ -972,6 +900,24 @@ def _neighbor_coherence_refine(
 # ---------------------------------------------------------------------------
 
 
+def lookup_with_compat(
+    cache: Any,
+    targets: np.ndarray,
+    materials: list[MaterialParams],
+    **options: object,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Forward supported options to current and legacy material catalogs."""
+    lookup = cache.lookup
+    try:
+        params = inspect.signature(lookup).parameters
+    except (TypeError, ValueError):
+        pass
+    else:
+        if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            options = {k: v for k, v in options.items() if k in params}
+    return lookup(targets, materials, **options)
+
+
 @dataclass
 class MaterialSolverCache:
     """Loaded Lab-grid material-recipe cache (default 128³).
@@ -1020,6 +966,117 @@ class MaterialSolverCache:
         if self.uniform_achieved_srgb.size == 0 and self.uniform_achieved_srgb.ndim == 0:
             object.__setattr__(self, "uniform_achieved_srgb",
                                np.zeros((0, 3), dtype=np.uint8))
+        self._ucs_lock = threading.Lock()
+        self._ucs: np.ndarray | None = None
+        self._ucs_tree: cKDTree | None = None
+        self._uniform_ucs: np.ndarray | None = None
+        self._hue_bundle: tuple[np.ndarray, DarkAchromaticSubset, CompactHuePool] | None = None
+
+    def _ensure_ucs(self) -> np.ndarray:
+        if self._ucs is None:
+            with self._ucs_lock:
+                if self._ucs is None:
+                    if self.achieved_srgb.shape[0] > 0:
+                        ucs = srgb_to_cam16_ucs(self.achieved_srgb)
+                    elif self.achieved_lab.shape[0] > 0:
+                        ucs = lab_to_cam16_ucs(decode_opencv_lab_to_std_lab(self.achieved_lab))
+                    else:
+                        ucs = np.zeros((0, 3), dtype=np.float64)
+                    ucs.setflags(write=False)
+                    self._ucs = ucs
+        return self._ucs
+
+    def _ensure_ucs_tree(self) -> cKDTree:
+        if self._ucs_tree is None:
+            ucs = self._ensure_ucs()
+            with self._ucs_lock:
+                if self._ucs_tree is None:
+                    self._ucs_tree = cKDTree(ucs)
+        return self._ucs_tree
+
+    def _ensure_uniform_ucs(self) -> np.ndarray:
+        if self._uniform_ucs is None:
+            with self._ucs_lock:
+                if self._uniform_ucs is None:
+                    if self.uniform_achieved_srgb.shape[0] > 0:
+                        ucs = srgb_to_cam16_ucs(self.uniform_achieved_srgb)
+                    else:
+                        ucs = np.zeros((0, 3), dtype=np.float64)
+                    ucs.setflags(write=False)
+                    self._uniform_ucs = ucs
+        return self._uniform_ucs
+
+    def _ensure_hue_ucs_bundle(
+        self,
+    ) -> tuple[np.ndarray, DarkAchromaticSubset, CompactHuePool]:
+        if self._hue_bundle is None:
+            base, uniform = self._ensure_ucs(), self._ensure_uniform_ucs()
+            with self._ucs_lock:
+                if self._hue_bundle is None:
+                    ucs = np.concatenate((base, uniform)) if len(uniform) else base
+                    ucs.setflags(write=False)
+                    self._hue_bundle = (
+                        ucs, build_dark_achromatic_subset(ucs), build_compact_hue_pool(ucs)
+                    )
+        return self._hue_bundle
+
+    def _lookup_hue_aware(
+        self,
+        target_srgb: np.ndarray,
+        user_materials: list[MaterialParams],
+        *,
+        hue_weight: float,
+        chroma_gate: float,
+        neighbor_coherence: float,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        all_ucs, dark_subset, hue_pool = self._ensure_hue_ucs_bundle()
+        target_ucs = srgb_to_cam16_ucs(np.asarray(target_srgb, dtype=np.uint8))
+        nearest = exact_cam16_ucs_best_indices(target_ucs, all_ucs)
+        best_idx, best_de = match_ucs_hue_aware(
+            target_ucs,
+            all_ucs,
+            euclidean=nearest,
+            hue_weight=float(hue_weight),
+            chroma_gate=float(chroma_gate),
+            dark_subset=dark_subset,
+            hue_pool=hue_pool,
+            return_distances=True,
+        )
+        base_srgb = self.achieved_srgb
+        if not len(base_srgb) and len(self.achieved_lab):
+            from core.native_reference import standard_lab_to_rgb_uint8
+
+            base_srgb = standard_lab_to_rgb_uint8(decode_opencv_lab_to_std_lab(self.achieved_lab))
+        base_count = len(base_srgb)
+        c_count = int(target_srgb.shape[0])
+        matched_rgb = np.empty((c_count, 3), dtype=np.uint8)
+        recipes_canonical = np.zeros((c_count, self.layer_count), dtype=np.uint8)
+        is_uniform = best_idx >= base_count
+        if np.any(is_uniform):
+            u_rows = np.flatnonzero(is_uniform)
+            u_col = best_idx[u_rows] - base_count
+            matched_rgb[u_rows] = self.uniform_achieved_srgb[u_col]
+            recipes_canonical[u_rows] = self.uniform_recipes[u_col]
+        if np.any(~is_uniform):
+            b_rows = np.flatnonzero(~is_uniform)
+            b_idx = best_idx[b_rows]
+            matched_rgb[b_rows] = base_srgb[b_idx]
+            recipes_canonical[b_rows] = self.recipes[b_idx]
+        mapping = np.asarray(canonical_palette_order(user_materials), dtype=np.int32)
+        recipes_user_order = mapping[recipes_canonical].astype(np.int32)
+        if neighbor_coherence > 0 and c_count >= 2:
+            return _neighbor_coherence_refine(
+                target_lab=target_ucs, matched_rgb=matched_rgb,
+                recipes_user_order=recipes_user_order, delta_e=best_de,
+                all_lab=self._ensure_ucs(), all_srgb=base_srgb, all_recipes=self.recipes,
+                user_mapping=mapping, coherence_weight=neighbor_coherence,
+                layer_count=self.layer_count, uniform_lab=self._ensure_uniform_ucs(),
+                uniform_srgb=self.uniform_achieved_srgb, uniform_recipes=self.uniform_recipes,
+                hue_guard=HueRefinementGuard(
+                    target_ucs, all_ucs[best_idx], nearest[1], hue_weight, chroma_gate, dark_subset
+                ),
+            )
+        return matched_rgb, recipes_user_order, np.asarray(best_de, dtype=np.float64)
 
     @property
     def layer_count(self) -> int:
@@ -1086,28 +1143,15 @@ class MaterialSolverCache:
         user_materials: list[MaterialParams],
         *,
         hue_weight: float = 0.0,
+        chroma_gate: float = DEFAULT_CHROMA_GATE,
         neighbor_coherence: float = 0.5,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Find the best stored recipe for each target color.
         为每个目标颜色查找最优存档配方。
 
-        The cache quantizes the exhaustive solver output onto a fixed Lab grid
-        and keeps one representative recipe per occupied bucket. A naive
-        nearest-bucket-center lookup can be suboptimal because a bucket's
-        representative may not be the closest achievable colour to a specific
-        target inside that bucket. To mitigate this, the lookup queries up to
-        ``min(64, grid_resolution, valid_cell_count)`` nearest buckets per
-        target, rehydrates their stored ``achieved_srgb``, converts those back
-        to Lab, and selects the candidate with the smallest actual CIE76 ΔE to
-        the target. This keeps the O(1)-style query cost while greatly reducing
-        bucket-collision error when many recipes land in the same cell.
-
-        缓存在构建时将穷举求解结果压缩到固定 Lab 网格，每个被占用的分桶只保留
-        一条代表配方。直接取最近桶中心可能并不最优，因为该桶的代表色与桶内某
-        个目标色之间仍可能有较大偏差。为缓解这种近似误差，本方法一次性查询
-        ``min(64, grid_resolution, valid_cell_count)`` 个最近分桶，对各自存档
-        的 ``achieved_srgb`` 重新计算相对目标色的 CIE76 ΔE，并选择 ΔE 最小的
-        候选，在保持近常数级查询成本的同时明显降低桶内碰撞误差。
+        Bucketed caches retain their Lab grid on disk. Search the achieved
+        colours in CAM16-UCS and include pinned pure-material recipes.
+        分桶缓存保留磁盘上的 Lab 网格，在线按 CAM16-UCS 匹配实际颜色与纯色配方。
 
         Args:
             target_srgb (np.ndarray): ``(C, 3)`` uint8 unique target colours in
@@ -1124,7 +1168,7 @@ class MaterialSolverCache:
                   target, taken from the re-ranked best candidate bucket.
                 - ``recipes_user_order`` (``(C, N)`` int32): recipes rewritten
                   in the caller's material order.
-                - ``delta_e`` (``(C,)`` float64): CIE76 ΔE between target and
+                - ``delta_e`` (``(C,)`` float64): CAM16-UCS ΔE between target and
                   the selected achieved colour (not the bucket centre).
 
         Raises:
@@ -1149,12 +1193,22 @@ class MaterialSolverCache:
         if describe_palette(user_materials) != self.metadata["canonical_materials"]:
             raise ValueError("User material descriptors do not match the cached palette")
 
+        if float(hue_weight) > 0.0:
+            return self._lookup_hue_aware(
+                target_srgb,
+                user_materials,
+                hue_weight=float(hue_weight),
+                chroma_gate=float(chroma_gate),
+                neighbor_coherence=neighbor_coherence,
+            )
+
         # ---- Exact mode: brute-force vectorised ΔE over full formula table ----
         # 精确模式：对全量配方表做向量化暴力 ΔE 搜索，零精度损失。
         if self.is_exact:
             return self._lookup_exact(
                 target_srgb, user_materials,
                 hue_weight=hue_weight,
+                chroma_gate=chroma_gate,
                 neighbor_coherence=neighbor_coherence,
             )
 
@@ -1163,49 +1217,40 @@ class MaterialSolverCache:
             "BUCKETED lookup: %d targets, grid=%d, cells=%d",
             target_srgb.shape[0], self.grid_resolution, self.valid_cell_count,
         )
-        # Build KDTree over achieved Lab (lazily; expected small cost).
-        tree = cKDTree(self.achieved_lab.astype(np.float64))
-        target_lab = rgb_to_lab(target_srgb).astype(np.float64)
+        # Build KDTree over achieved CAM16-UCS (lazily cached).
+        all_ucs = self._ensure_ucs()
+        tree = self._ensure_ucs_tree()
+        target_ucs = srgb_to_cam16_ucs(np.asarray(target_srgb, dtype=np.uint8))
         query_k = min(64, int(self.valid_cell_count))
-        _, nearest_idx = tree.query(target_lab, k=query_k)
+        _, nearest_idx = tree.query(target_ucs, k=query_k)
         nearest_idx = np.asarray(nearest_idx)
         if nearest_idx.ndim == 1:
             # cKDTree squeezes the last dim when k == 1.
             nearest_idx = nearest_idx.reshape(-1, 1)
-        candidate_lab = self.achieved_lab[nearest_idx].astype(np.float64)
-        candidate_lab = candidate_lab.reshape(target_lab.shape[0], nearest_idx.shape[1], 3)
+        candidate_ucs = all_ucs[nearest_idx].astype(np.float64, copy=False)
+        candidate_ucs = candidate_ucs.reshape(target_ucs.shape[0], nearest_idx.shape[1], 3)
         candidate_delta_e = np.linalg.norm(
-            candidate_lab - target_lab[:, None, :], axis=2
+            candidate_ucs - target_ucs[:, None, :], axis=2
         )
         # --- Merge uniform (pure-colour) recipes into candidate pool ---
         # Pure-colour recipes are always pinned so every material's identity
         # colour stays queryable even when its recipe would otherwise be
         # culled by a bucket collision.
         # 将纯色配方并入候选池，确保每种耗材的本色可被查到。
-        C_count = target_lab.shape[0]
+        C_count = target_ucs.shape[0]
         bucket_count = nearest_idx.shape[1]
         uniform_count = int(self.uniform_recipes.shape[0])
         if uniform_count > 0:
-            uniform_lab = rgb_to_lab(self.uniform_achieved_srgb).astype(np.float64)
-            uniform_lab_tiled = np.broadcast_to(
-                uniform_lab[None, :, :], (C_count, uniform_count, 3)
+            uniform_ucs = self._ensure_uniform_ucs()
+            uniform_ucs_tiled = np.broadcast_to(
+                uniform_ucs[None, :, :], (C_count, uniform_count, 3)
             )
             uniform_de = np.linalg.norm(
-                uniform_lab_tiled - target_lab[:, None, :], axis=2
+                uniform_ucs_tiled - target_ucs[:, None, :], axis=2
             )
-            candidate_lab = np.concatenate([candidate_lab, uniform_lab_tiled], axis=1)
+            candidate_ucs = np.concatenate([candidate_ucs, uniform_ucs_tiled], axis=1)
             candidate_delta_e = np.concatenate([candidate_delta_e, uniform_de], axis=1)
-        # --- Hue-aware reranking (when hue_weight > 0) ---
-        # Uses LCH weighted distance to prefer same-hue candidates,
-        # with a safety cap that falls back to CIE76-best when the
-        # hue pick causes too large a ΔE penalty.
-        # 色相保护 reranking：偏好同色相候选，但对超色域色设安全阈值。
-        if hue_weight > 0.0:
-            best_pos = _hue_aware_rerank(
-                target_lab, candidate_lab, candidate_delta_e, hue_weight,
-            )
-        else:
-            best_pos = np.argmin(candidate_delta_e, axis=1)
+        best_pos = np.argmin(candidate_delta_e, axis=1)
         row_index = np.arange(C_count, dtype=np.int64)
         best_de = candidate_delta_e[row_index, best_pos]
 
@@ -1244,39 +1289,38 @@ class MaterialSolverCache:
         user_materials: list[MaterialParams],
         *,
         hue_weight: float = 0.0,
+        chroma_gate: float = DEFAULT_CHROMA_GATE,
         neighbor_coherence: float = 0.5,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Brute-force lookup against the full M^N formula table.
         对全量 M^N 配方表做暴力 ΔE 匹配，无精度损失。
 
-        For each target colour, computes CIE76 ΔE to every stored recipe's
-        achieved Lab, then selects the minimum. Since exact-mode caches have
+        For each target colour, computes CAM16-UCS ΔE to every stored recipe's
+        achieved CAM16-UCS coordinates, then selects the minimum. Since exact-mode caches have
         at most 100K entries, this vectorised broadcast is fast (~ms for
         typical image palettes of 8-64 unique colours).
 
         When ``neighbor_coherence > 0``, a post-processing step refines the
         initial best picks to preserve gradient direction and spacing between
-        neighbouring target colours in Lab space, preventing the case where
+        neighbouring target colours in CAM16-UCS, preventing the case where
         two close input colours diverge after matching.
 
-        每个目标色与全部配方的 Lab 值做向量化 ΔE 计算后取最小值。精确模式
+        每个目标色与全部配方的 CAM16-UCS 值做向量化 ΔE 计算后取最小值。精确模式
         上限 100K 条配方，对典型 8-64 种唯一色的图像仅耗时毫秒级。
 
         当 ``neighbor_coherence > 0`` 时，在初始最优匹配之后做邻近色一致性
         修正：确保相邻源色匹配后的梯度方向和间距比例不被扭曲。
         """
-        from scipy.spatial.distance import cdist
-
         C_count = target_srgb.shape[0]
         N = self.layer_count
-        target_lab = rgb_to_lab(target_srgb).astype(np.float64)
+        target_ucs = srgb_to_cam16_ucs(np.asarray(target_srgb, dtype=np.uint8))
 
-        # achieved_lab: (K, 3) — full formula table
-        all_lab = self.achieved_lab.astype(np.float64)  # (K, 3)
-        K = all_lab.shape[0]
+        # achieved_ucs: (K, 3) — full formula table in CAM16-UCS
+        all_ucs = self._ensure_ucs()
+        K = all_ucs.shape[0]
 
         _log.info(
-            "EXACT lookup: %d targets × %d recipes (brute-force ΔE, zero loss)",
+            "EXACT lookup: %d targets × %d recipes (brute-force CAM16-UCS ΔE, zero loss)",
             C_count, K,
             extra={
                 "event": "material_solver_exact_lookup",
@@ -1285,58 +1329,16 @@ class MaterialSolverCache:
             },
         )
 
-        # Use scipy cdist for efficient pairwise distance computation.
-        # cdist uses optimised C code and is much faster than broadcast norm
-        # for the (C, K) shape. For C=256 K=100K this runs in ~50ms vs ~900ms.
-        # 使用 scipy cdist 高效计算成对距离——底层是 C 实现，远快于 broadcast norm。
-        _CHUNK_C = 2048  # chunk targets to cap memory: 2048*100K*8B = 1.6 GB max
-        best_idx = np.empty(C_count, dtype=np.int64)
-        best_de = np.empty(C_count, dtype=np.float64)
-
-        for c_start in range(0, C_count, _CHUNK_C):
-            c_end = min(c_start + _CHUNK_C, C_count)
-            chunk_target = target_lab[c_start:c_end]  # (chunk, 3)
-            # cdist returns (chunk, K) distance matrix
-            dist_matrix = cdist(chunk_target, all_lab, metric="euclidean")
-            chunk_best_idx = np.argmin(dist_matrix, axis=1)
-            chunk_best_de = dist_matrix[np.arange(c_end - c_start), chunk_best_idx]
-            best_idx[c_start:c_end] = chunk_best_idx
-            best_de[c_start:c_end] = chunk_best_de
-
-        # --- Hue-aware reranking (optional) ---
-        if hue_weight > 0.0:
-            # For hue reranking, gather top-64 candidates per target via cdist
-            top_k_for_hue = min(64, K)
-            for c_start in range(0, C_count, _CHUNK_C):
-                c_end = min(c_start + _CHUNK_C, C_count)
-                chunk_target = target_lab[c_start:c_end]
-                dist_matrix = cdist(chunk_target, all_lab, metric="euclidean")
-                # Get top-k indices per row
-                chunk_size = c_end - c_start
-                if top_k_for_hue >= K:
-                    # All recipes fit; no partial sort needed.
-                    topk_idx = np.broadcast_to(
-                        np.arange(K, dtype=np.intp)[None, :], (chunk_size, K)
-                    ).copy()
-                else:
-                    topk_idx = np.argpartition(dist_matrix, top_k_for_hue, axis=1)[:, :top_k_for_hue]
-                row_idx = np.arange(c_end - c_start)[:, None]
-                topk_lab = all_lab[topk_idx]  # (chunk, top_k, 3)
-                topk_de = dist_matrix[row_idx, topk_idx]  # (chunk, top_k)
-                reranked_pos = _hue_aware_rerank(
-                    chunk_target, topk_lab, topk_de, hue_weight
-                )
-                for i, pos in enumerate(reranked_pos):
-                    c_global = c_start + i
-                    best_idx[c_global] = topk_idx[i, pos]
-                    best_de[c_global] = topk_de[i, pos]
+        best_idx, best_de = exact_cam16_ucs_best_indices(target_ucs, all_ucs)
+        best_idx = best_idx.astype(np.int64, copy=True)
+        best_de = best_de.astype(np.float64, copy=True)
 
         # --- Also check uniform (pure-colour) recipes ---
         uniform_count = int(self.uniform_recipes.shape[0])
         if uniform_count > 0:
-            uniform_lab = rgb_to_lab(self.uniform_achieved_srgb).astype(np.float64)
+            uniform_ucs = self._ensure_uniform_ucs()
             uniform_de = np.linalg.norm(
-                target_lab[:, None, :] - uniform_lab[None, :, :], axis=2
+                target_ucs[:, None, :] - uniform_ucs[None, :, :], axis=2
             )  # (C, M)
             uniform_best_per_c = np.min(uniform_de, axis=1)  # (C,)
             uniform_best_idx_per_c = np.argmin(uniform_de, axis=1)  # (C,)
@@ -1370,21 +1372,21 @@ class MaterialSolverCache:
 
         # --- Neighbor coherence post-processing ---
         # When enabled, refine picks so that close source colours map to
-        # results that preserve relative direction and spacing in Lab.
+        # results that preserve relative direction and spacing in CAM16-UCS.
         # 邻近色一致性修正：保持相近源色匹配后的梯度方向与间距比例。
         if neighbor_coherence > 0.0 and C_count >= 2:
             matched_rgb, recipes_user_order, best_de = _neighbor_coherence_refine(
-                target_lab=target_lab,
+                target_lab=target_ucs,
                 matched_rgb=matched_rgb,
                 recipes_user_order=recipes_user_order,
                 delta_e=best_de,
-                all_lab=all_lab,
+                all_lab=all_ucs,
                 all_srgb=self.achieved_srgb,
                 all_recipes=self.recipes,
                 user_mapping=mapping,
                 coherence_weight=neighbor_coherence,
                 layer_count=N,
-                uniform_lab=rgb_to_lab(self.uniform_achieved_srgb).astype(np.float64) if uniform_count > 0 else None,
+                uniform_lab=self._ensure_uniform_ucs() if uniform_count > 0 else None,
                 uniform_srgb=self.uniform_achieved_srgb if uniform_count > 0 else None,
                 uniform_recipes=self.uniform_recipes if uniform_count > 0 else None,
             )
@@ -1399,8 +1401,8 @@ class MaterialSolverCache:
         top_k: int = DEFAULT_SUGGEST_TOP_K,
         min_spacing: float = DEFAULT_SUGGEST_MIN_SPACING,
     ) -> list[ColorSuggestion]:
-        """Return the ``top_k`` cached recipes closest in Lab to one target.
-        返回 Lab 空间中最接近单一目标色的 ``top_k`` 条缓存配方。
+        """Return the ``top_k`` cached recipes closest in CAM16-UCS to one target.
+        返回 CAM16-UCS 空间中最接近单一目标色的 ``top_k`` 条缓存配方。
 
         The cache stores one recipe per reached bucket centre, so the entire
         enumerated gamut is already deduplicated at the grid resolution. A
@@ -1412,8 +1414,8 @@ class MaterialSolverCache:
             user_materials: Caller's ordered material list (for recipe
                 rebinding). (调用方耗材顺序)
             top_k: Maximum number of suggestions to return. (返回候选数上限)
-            min_spacing: Minimum Lab ΔE between returned candidates.
-                (候选间最小 Lab ΔE)
+            min_spacing: Minimum CAM16-UCS ΔE between returned candidates.
+                (候选间最小 CAM16-UCS ΔE)
 
         Returns:
             List of :class:`ColorSuggestion` ordered by ΔE ascending. Recipe
@@ -1438,31 +1440,32 @@ class MaterialSolverCache:
         if self.lab_centers.shape[0] == 0 and self.uniform_recipes.shape[0] == 0:
             return []
 
-        target_lab = rgb_to_lab(target_srgb.reshape(1, 3))[0].astype(np.float64)
+        target_ucs = srgb_to_cam16_ucs(target_srgb.reshape(1, 3))[0].astype(np.float64)
+        all_cache_ucs = self._ensure_ucs()
         oversample = max(1, int(top_k) * 4)
-        query_k = min(oversample, int(self.achieved_lab.shape[0]))
+        query_k = min(oversample, int(all_cache_ucs.shape[0]))
 
         # --- Bucket pool ---
         bucket_k = query_k
-        bucket_lab = np.zeros((0, 3), dtype=np.float64)
+        bucket_ucs = np.zeros((0, 3), dtype=np.float64)
         bucket_srgb = np.zeros((0, 3), dtype=np.uint8)
         bucket_delta_e = np.zeros(0, dtype=np.float64)
         bucket_cache_rows = np.zeros(0, dtype=np.int64)
         is_bucket = np.zeros(0, dtype=bool)
 
-        if bucket_k > 0 and self.achieved_lab.shape[0] > 0:
-            tree = cKDTree(self.achieved_lab.astype(np.float64))
-            _, nearest_idx = tree.query(target_lab, k=bucket_k)
+        if bucket_k > 0 and all_cache_ucs.shape[0] > 0:
+            tree = self._ensure_ucs_tree()
+            _, nearest_idx = tree.query(target_ucs, k=bucket_k)
             nearest_idx = np.atleast_1d(nearest_idx).astype(np.int64)
             bucket_srgb = self.achieved_srgb[nearest_idx]
-            bucket_lab = self.achieved_lab[nearest_idx].astype(np.float64)
-            bucket_delta_e = np.linalg.norm(bucket_lab - target_lab, axis=1)
+            bucket_ucs = all_cache_ucs[nearest_idx].astype(np.float64, copy=False)
+            bucket_delta_e = np.linalg.norm(bucket_ucs - target_ucs, axis=1)
             bucket_cache_rows = nearest_idx
             is_bucket = np.ones(int(nearest_idx.shape[0]), dtype=bool)
 
         # --- Uniform (pure-colour) pool ---
         uniform_count = int(self.uniform_recipes.shape[0])
-        uniform_lab = np.zeros((0, 3), dtype=np.float64)
+        uniform_ucs = np.zeros((0, 3), dtype=np.float64)
         uniform_srgb = np.zeros((0, 3), dtype=np.uint8)
         uniform_delta_e = np.zeros(0, dtype=np.float64)
         uniform_rows = np.zeros(0, dtype=np.int64)
@@ -1470,20 +1473,20 @@ class MaterialSolverCache:
 
         if uniform_count > 0:
             uniform_srgb = self.uniform_achieved_srgb
-            uniform_lab = rgb_to_lab(uniform_srgb).astype(np.float64)
-            uniform_delta_e = np.linalg.norm(uniform_lab - target_lab, axis=1)
+            uniform_ucs = self._ensure_uniform_ucs()
+            uniform_delta_e = np.linalg.norm(uniform_ucs - target_ucs, axis=1)
             uniform_rows = np.arange(uniform_count, dtype=np.int64)
             is_uniform = np.ones(uniform_count, dtype=bool)
 
         # --- Merge pools ---
-        all_lab = np.concatenate([bucket_lab, uniform_lab], axis=0)
+        all_ucs_merged = np.concatenate([bucket_ucs, uniform_ucs], axis=0)
         all_srgb = np.concatenate([bucket_srgb, uniform_srgb], axis=0)
         all_de = np.concatenate([bucket_delta_e, uniform_delta_e], axis=0)
         all_is_uniform = np.concatenate([is_bucket, is_uniform], axis=0)
 
-        # Sort ascending by ΔE before the greedy spacing filter.
+        # Sort ascending by CAM16-UCS ΔE before the greedy spacing filter.
         sort_order = np.argsort(all_de, kind="stable")
-        sorted_lab = all_lab[sort_order]
+        sorted_lab = all_ucs_merged[sort_order]
         sorted_srgb = all_srgb[sort_order]
         sorted_de = all_de[sort_order]
         sorted_is_uniform = all_is_uniform[sort_order]
@@ -1544,9 +1547,9 @@ class MaterialSolverCache:
             Tuple of four arrays:
 
             - ``cands_rgb``: ``(C, K, 3)`` uint8 — each candidate's sRGB.
-            - ``cands_lab``: ``(C, K, 3)`` float64 — each candidate's Lab.
+            - ``cands_lab``: ``(C, K, 3)`` float64 — each candidate's CAM16-UCS coordinates.
             - ``cands_recipes``: ``(C, K, N)`` int32 — recipes in user order.
-            - ``cands_delta_e``: ``(C, K)`` float64 — CIE76 ΔE per candidate.
+            - ``cands_delta_e``: ``(C, K)`` float64 — CAM16-UCS ΔE per candidate.
 
             Where ``K = min(k, available_candidates)``.
 
@@ -1573,34 +1576,35 @@ class MaterialSolverCache:
             raise ValueError("User material descriptors do not match the cached palette")
 
         # Query more from KDTree than k to have room after merging uniform pool.
-        tree = cKDTree(self.achieved_lab.astype(np.float64))
-        target_lab = rgb_to_lab(target_srgb).astype(np.float64)
+        all_ucs = self._ensure_ucs()
+        tree = self._ensure_ucs_tree()
+        target_ucs = srgb_to_cam16_ucs(np.asarray(target_srgb, dtype=np.uint8))
         query_k = min(max(k, 64), int(self.valid_cell_count))
-        _, nearest_idx = tree.query(target_lab, k=query_k)
+        _, nearest_idx = tree.query(target_ucs, k=query_k)
         nearest_idx = np.asarray(nearest_idx)
         if nearest_idx.ndim == 1:
             nearest_idx = nearest_idx.reshape(-1, 1)
 
         bucket_count = nearest_idx.shape[1]
-        candidate_lab = self.achieved_lab[nearest_idx].astype(np.float64)
+        candidate_lab = all_ucs[nearest_idx].astype(np.float64, copy=False)
         candidate_lab = candidate_lab.reshape(C_count, bucket_count, 3)
         candidate_srgb = self.achieved_srgb[nearest_idx].reshape(C_count, bucket_count, 3)
         candidate_delta_e = np.linalg.norm(
-            candidate_lab - target_lab[:, None, :], axis=2
+            candidate_lab - target_ucs[:, None, :], axis=2
         )
 
         # Merge uniform (pure-colour) pool.
         uniform_count = int(self.uniform_recipes.shape[0])
         if uniform_count > 0:
-            uniform_lab = rgb_to_lab(self.uniform_achieved_srgb).astype(np.float64)
+            uniform_ucs = self._ensure_uniform_ucs()
             uniform_lab_tiled = np.broadcast_to(
-                uniform_lab[None, :, :], (C_count, uniform_count, 3)
+                uniform_ucs[None, :, :], (C_count, uniform_count, 3)
             )
             uniform_srgb_tiled = np.broadcast_to(
                 self.uniform_achieved_srgb[None, :, :], (C_count, uniform_count, 3)
             )
             uniform_de = np.linalg.norm(
-                uniform_lab_tiled - target_lab[:, None, :], axis=2
+                uniform_lab_tiled - target_ucs[:, None, :], axis=2
             )
             candidate_lab = np.concatenate(
                 [candidate_lab, uniform_lab_tiled], axis=1

@@ -13,6 +13,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from core.color_science import srgb_to_cam16_ucs
 from core.material_cache import build_material_solver_cache
 from core.material_color_solver import (
     DEFAULT_SUGGEST_MIN_SPACING,
@@ -242,13 +243,13 @@ class TestSuggestColorsForTargetRanking:
             target, MEDIUM_PALETTE, layer_count=5, layer_height_mm=0.08,
             top_k=20, min_spacing=5.0,
         )
-        # Every kept pair must be ΔE >= 5 apart in Lab.
-        labs = rgb_to_lab(
+        # Every kept pair must be >= 5 apart in CAM16-UCS.
+        ucs = srgb_to_cam16_ucs(
             np.stack([s.matched_rgb for s in out], axis=0)
         ).astype(np.float64)
         for i in range(len(out)):
             for j in range(i + 1, len(out)):
-                de = float(np.linalg.norm(labs[i] - labs[j]))
+                de = float(np.linalg.norm(ucs[i] - ucs[j]))
                 assert de >= 5.0 - 1e-6, (
                     f"Suggestion #{i} and #{j} are {de:.3f} apart (< 5.0)"
                 )

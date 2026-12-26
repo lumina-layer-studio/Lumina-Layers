@@ -1855,6 +1855,8 @@ async def convert_preview(
             store.put(session_id, "model_only", model_only)
             store.put(session_id, "model_threshold", model_threshold)
             store.put(session_id, "model_margin", model_margin)
+            store.put(session_id, "hue_weight", hue_weight)
+            store.put(session_id, "chroma_gate", chroma_gate)
             store.put(session_id, "material_source", material_source)
             store.put(
                 session_id,

@@ -923,6 +923,11 @@ def _run_r8_overlay_export(
         raise
 
 
+# Projected triangle edges can differ by a few binary64 ulps after 3MF
+# round-trip. Allow only sub-picometre-square remnants of polygon subtraction.
+_PROJECTION_AREA_ATOL_MM2 = 1e-24
+
+
 def _measure_3mf_occlusion_and_perforation(out_3mf_path):
     """Read exported 3MF and measure (pattern_area, front_occluded_area, through_hole_area)."""
     import shapely.geometry as sg
@@ -1241,7 +1246,7 @@ def test_r9_p1_2_steep_v_groove_blind_slot_clips_with_zero_perforation(tmp_path)
             pat_area, occluded_area, through_hole_area = _measure_3mf_occlusion_and_perforation(out_slot)
             assert pat_area > 0.0
             assert occluded_area == 0.0
-            assert through_hole_area == 0.0
+            assert through_hole_area <= _PROJECTION_AREA_ATOL_MM2
         finally:
             out_slot.unlink(missing_ok=True)
             art_slot.unlink(missing_ok=True)
@@ -1458,7 +1463,7 @@ def test_r10_p1_2_sloped_hole_wall_shared_vertices_and_controls(tmp_path):
             pat_area, occluded_area, through_hole_area = _measure_3mf_occlusion_and_perforation(out)
             assert pat_area > 0.0
             assert occluded_area == 0.0
-            assert through_hole_area == 0.0
+            assert through_hole_area <= _PROJECTION_AREA_ATOL_MM2
             objs = _read_3mf_object_meshes(out)
             base_m = objs["surface_base"]
             assert base_m.is_watertight

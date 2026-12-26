@@ -1050,13 +1050,24 @@ def test_split_keychain_is_seated_on_model_plate(framed_export, face, vector):
         model = parts("plate_1_model.3mf")
         board, = parts("plate_2_backing.3mf").values()
     assert set(model) == {"Red", "Yellow", "Outline", "Keychain_Loop"}
-    for mesh in model.values():
+    for mesh in (model["Outline"], model["Keychain_Loop"]):
         assert mesh.bounds[:, 2] == pytest.approx([0., .4])
         assert _slice_area_at_z(mesh, .04) > 0
     assert board.bounds[:, 2] == pytest.approx([0., .8])
     assert _slice_area_at_z(board, .04) > 0
+    # The yellow island can use red for its innermost layer. The two
+    # materials together must fill the same footprint down to the bed.
+    bounds = np.vstack([model[name].bounds for name in ("Red", "Yellow")])
+    assert [bounds[:, 2].min(), bounds[:, 2].max()] == pytest.approx([0., .4])
+    red, yellow = (_to_manifold(model[name]) for name in ("Red", "Yellow"))
+    footprint = red.slice(.2) + yellow.slice(.2)
+    assert footprint.area() > 0
     for i in range(5):
         z = (i + .5) * .08
+        r, y = red.slice(z), yellow.slice(z)
+        assert (r ^ y).area() < .0001
+        section = r + y
+        assert (footprint - section).area() + (section - footprint).area() < .0001
         loop = _to_manifold(model["Keychain_Loop"]).slice(z)
         ring = _to_manifold(model["Outline"]).slice(z)
         assert len(loop.to_polygons()) == 2

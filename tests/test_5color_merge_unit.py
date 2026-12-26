@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -50,6 +51,24 @@ def _save_page(tmpdir: str, page: int, rgb: np.ndarray, stacks: np.ndarray, meta
     LUTManager.save_keyed_json(
         _real_path_join(tmpdir, f"temp_5c_ext_page_{page}.json"), rgb, stacks, metadata
     )
+
+
+def test_merged_calibration_preserves_board_order(tmp_path: Path) -> None:
+    from core.calibration import merge_5color_extended
+    from core.extractor import _generate_recipes
+
+    base, extended = tmp_path / "base.npy", tmp_path / "extended.npy"
+    np.save(base, np.zeros((1024, 3), dtype=np.uint8))
+    np.save(extended, np.ones((1444, 3), dtype=np.uint8))
+    _, _, output = merge_5color_extended(base, extended, tmp_path / "merged.npz")
+    with np.load(output) as merged:
+        stacks = merged["stacks"]
+    np.testing.assert_equal(stacks[:1024, 0], -1)
+    np.testing.assert_equal(stacks[:1024, 1:], _generate_recipes("5-Color Extended", 1024, "Page 1"))
+    np.testing.assert_equal(stacks[1024:], _generate_recipes("5-Color Extended", 1444, "Page 2"))
+
+    with pytest.raises(ValueError, match="1024 base and 1444 extended"):
+        merge_5color_extended(extended, base, tmp_path / "swapped.npz")
 
 
 def _make_join_redirector(assets_dir: str):

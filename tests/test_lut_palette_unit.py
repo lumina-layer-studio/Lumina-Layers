@@ -20,6 +20,115 @@ from core.lut_merger import LUTMerger
 from utils.color_recipe_logger import ColorRecipeLogger
 
 
+@pytest.mark.parametrize(
+    "stored_mode", ["RYBWGK", "6-Color (RYBWGK 1296)", "6-Color", None]
+)
+def test_empty_rybwgk_json_rebuilds_before_palette_remap(tmp_path, stored_mode):
+    from core.calibration import smart_6color_stacks
+    from core.pipeline.processing_ops.lut_loader import load_lut
+
+    path = str(tmp_path / "neutral-name.json")
+    palette = ["White", "Red", "Yellow", "Blue", "Green", "Black"]
+    data = {
+        "color_mode": stored_mode,
+        "palette": {name: {"material": "PLA"} for name in palette},
+        "entries": [{"rgb": [1, 2, 3], "recipe": []}] * 1296,
+    }
+    with open(path, "w", encoding="utf-8") as stream:
+        json.dump(data, stream)
+    _, stacks, metadata = LUTManager.load_lut_with_metadata(path)
+    assert stacks is None
+    assert metadata.color_mode == "6-Color (RYBWGK 1296)"
+    mode, count = LUTMerger.detect_color_mode(path)
+    assert (mode, count) == ("6-Color", 1296)
+    raw = smart_6color_stacks()
+    np.testing.assert_equal(load_lut(path, mode)["ref_stacks"], raw)
+    for alias in (mode, metadata.color_mode, "RYBWGK"):
+        _, merged = LUTMerger.load_lut_with_stacks(path, alias)
+        np.testing.assert_equal(merged, np.array([0, 5, 3, 6, 7, 4])[raw])
+
+
+@pytest.mark.parametrize(
+    "count,mode",
+    [
+        (32, "BW"),
+        (1024, "4-Color"),
+        (1296, "6-Color"),
+        (2468, "5-Color Extended"),
+        (2738, "8-Color"),
+    ],
+)
+@pytest.mark.parametrize("placeholder", ["missing", "empty", "air"])
+def test_standard_npz_missing_recipes(tmp_path, count, mode, placeholder):
+    from core.extractor import _generate_recipes
+    from core.pipeline.processing_ops.lut_loader import load_lut
+
+    path = str(tmp_path / "board.npz")
+    rgb = np.random.default_rng(7).integers(256, size=(count, 3), dtype=np.uint8)
+    fields = {}
+    if placeholder != "missing":
+        width = 0 if placeholder == "empty" else 5
+        fields["stacks"] = np.full((count, width), -1, dtype=np.int32)
+    np.savez(path, rgb=rgb, **fields)
+    assert LUTMerger.detect_color_mode(path) == (mode, count)
+    loaded = load_lut(path, "Merged")
+    stacks = loaded["ref_stacks"]
+    assert stacks.shape == (count, 6 if count == 2468 else 5)
+    assert np.max(stacks) > 0
+    if count == 1296:
+        np.testing.assert_equal(stacks, _generate_recipes(mode, count))
+    if count == 2468:
+        np.testing.assert_equal(stacks[1024:], _generate_recipes(mode, 1444, "Page 2"))
+    merged_rgb, merged_stacks = LUTMerger.load_lut_with_stacks(path, "Merged")
+    np.testing.assert_equal(merged_rgb, rgb)
+    mapping = {
+        32: [0, 4],
+        1024: [0, 1, 2, 3],
+        1296: [0, 1, 2, 7, 3, 4],
+        2468: [0, 5, 3, 6, 4],
+        2738: list(range(8)),
+    }[count]
+    np.testing.assert_equal(
+        merged_stacks, np.where(stacks < 0, -1, np.array(mapping)[stacks])
+    )
+
+
+def test_air_npz_uses_stored_palette_for_merging(tmp_path):
+    from core.calibration import smart_6color_stacks
+    from core.pipeline.processing_ops.lut_loader import load_lut
+
+    path = str(tmp_path / "reordered.npz")
+    metadata = LUTMetadata(
+        color_mode="RYBWGK",
+        palette=[
+            PaletteEntry(name, "PLA")
+            for name in ["White", "Blue", "Red", "Green", "Yellow", "Black"]
+        ],
+    )
+    LUTManager.save_npz_with_metadata(
+        path,
+        np.zeros((1296, 3), dtype=np.uint8),
+        np.full((1296, 5), -1, dtype=np.int32),
+        metadata,
+    )
+    raw = smart_6color_stacks()
+    np.testing.assert_equal(load_lut(path, "Merged")["ref_stacks"], raw)
+    _, merged = LUTMerger.load_lut_with_stacks(path, "Merged")
+    np.testing.assert_equal(merged, np.array([0, 6, 5, 7, 3, 4])[raw])
+
+
+def test_standard_npz_preserves_real_recipes_including_zero(tmp_path):
+    from core.pipeline.processing_ops.lut_loader import load_lut
+
+    path = str(tmp_path / "real.npz")
+    rgb = np.zeros((1296, 3), dtype=np.uint8)
+    stacks = np.zeros((1296, 5), dtype=np.int32)
+    np.savez(path, rgb=rgb, stacks=stacks)
+    assert LUTMerger.detect_color_mode(path) == ("Merged", 1296)
+    np.testing.assert_equal(load_lut(path, "Merged")["ref_stacks"], stacks)
+    np.testing.assert_equal(LUTMerger.load_lut_with_stacks(path, "Merged")[1], stacks)
+
+
 # ============================================================
 # 9.1 数据模型单元测试 / Data Model Unit Tests
 # ============================================================
@@ -893,8 +1002,7 @@ class TestMergeAndIntegration:
         expected = np.vectorize(expected_remap.__getitem__)(
             raw[:, ::-1]
         ).astype(np.int32)
-        np.testing.assert_array_equal(loaded_stacks[0], expected[0])
-        np.testing.assert_array_equal(loaded_stacks[23], expected[23])
+        np.testing.assert_array_equal(loaded_stacks, expected)
 
     def test_save_merged_json_preserves_recipe_name_after_palette_reindex(self):
         """Merged JSON 导出时应先重建为本地 palette 索引，避免 Red 错写成 Yellow。"""

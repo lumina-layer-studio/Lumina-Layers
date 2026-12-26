@@ -6,6 +6,7 @@ Generates calibration boards for physical color testing.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import logging
@@ -36,7 +37,6 @@ from config import (
     DEFAULT_SLICER_ID,
     PrinterConfig,
     ColorSystem,
-    SmartConfig,
     MODELS_DIR,
     get_asset_path,
 )
@@ -64,28 +64,61 @@ EIGHT_COLOR_PADDING = 1
 EIGHT_COLOR_TOTAL_DIM = 39
 
 
+def _load_board_stacks(
+    name: str, shape: tuple[int, int], dtype: type, channels: int, digest: str
+) -> np.ndarray:
+    """Verify physical patch order before associating any measured RGB with recipes."""
+    path = get_asset_path(name)
+    try:
+        stacks = np.load(path, allow_pickle=False)
+    except (OSError, EOFError, ValueError) as exc:
+        raise ValueError(f"Cannot read calibration asset {name}: {exc}") from exc
+    if not isinstance(stacks, np.ndarray):
+        stacks.close()
+        raise ValueError(f"{name} must contain one NPY array")
+    if stacks.shape != shape or stacks.dtype != dtype:
+        raise ValueError(f"{name} must have shape {shape} and dtype {np.dtype(dtype)}")
+    if stacks.min() < 0 or stacks.max() >= channels:
+        raise ValueError(f"{name} material indices must be in [0, {channels - 1}]")
+    if len(np.unique(stacks, axis=0)) != len(stacks):
+        raise ValueError(f"{name} contains duplicate recipes")
+    if hashlib.sha256(stacks.tobytes()).hexdigest() != digest:
+        raise ValueError(f"{name} does not match the calibration board recipe order")
+    result = stacks.astype(np.int32)
+    result.setflags(write=False)
+    return result
+
+
 @lru_cache(maxsize=1)
 def _load_smart_6color_stacks_bottom_to_top() -> np.ndarray:
-    path = get_asset_path("smart_6color_stacks.npy")
-    stacks = np.load(path)
-    expected_shape = (SmartConfig.TOTAL_BLOCKS, PrinterConfig.COLOR_LAYERS)
-    if stacks.shape != expected_shape:
-        raise ValueError(
-            f"smart_6color_stacks.npy has shape {stacks.shape}, expected {expected_shape}"
-        )
-    if not np.issubdtype(stacks.dtype, np.integer):
-        raise ValueError(f"smart_6color_stacks.npy dtype must be integer, got {stacks.dtype}")
-    if int(stacks.min()) < 0 or int(stacks.max()) >= 6:
-        raise ValueError("smart_6color_stacks.npy material indices must be in [0, 5]")
-    _log.info(
-        "Loaded selected 6-color stacks",
-        extra={
-            "event": "selected_6color_stacks_loaded",
-            "stack_count": int(stacks.shape[0]),
-            "path": str(path),
-        },
+    return _load_board_stacks(
+        "smart_6color_stacks.npy", (1296, 5), np.int16, 6,
+        "600bda0bb60acc9f8c11ae1d92b72774d32373c98c75f75df669fea4d982d33d",
     )
-    return stacks.astype(np.int32, copy=False)
+
+
+def smart_6color_stacks() -> np.ndarray:
+    """Return an independent viewing-side-first copy for both palette variants."""
+    return _load_smart_6color_stacks_bottom_to_top()[:, ::-1].copy()
+
+
+@lru_cache(maxsize=1)
+def _load_5color_page2_stacks() -> np.ndarray:
+    return _load_board_stacks(
+        "smart_5color_page2_stacks.npy", (1444, 6), np.uint8, 5,
+        "6059c43dd6d703f3a5895eb13590b0e727baef30ff02ec58bd31af9ef4dfe450",
+    )
+
+
+def extended_5color_stacks(*, page2_only: bool = False) -> np.ndarray:
+    """Viewing-side first. Page one has air at Z=0 in the combined LUT."""
+    extended = _load_5color_page2_stacks()
+    if page2_only:
+        return extended.copy()
+    base = np.empty((1024, 6), dtype=np.int32)
+    base[:, 0] = -1
+    base[:, 1:] = np.indices((4,) * 5, dtype=np.int32).reshape(5, -1).T
+    return np.vstack((base, extended))
 
 
 def _resolve_backing_layers(backing_thickness_mm: Optional[float] = None) -> int:
@@ -303,124 +336,9 @@ def generate_calibration_board(
 # ========== Lumina Smart 1296 (6-Color System) ==========
 
 
-def get_top_1296_colors():
-    """
-    Intelligent color selection algorithm for 6-color system.
-
-    Returns 1296 most representative color combinations from 7776 possible
-    combinations (6^5) to fill a 36x36 grid without gaps.
-
-    This function is public and can be called by image_processing.py to
-    reconstruct the stacking order.
-
-    Returns:
-        List of 1296 tuples, each representing a 5-layer color stack
-    """
-    try:
-        cached_stacks = _load_smart_6color_stacks_bottom_to_top()
-        return [tuple(row) for row in cached_stacks.tolist()]
-    except (OSError, ValueError) as exc:
-        _log.warning(
-            "Failed to load selected 6-color stacks; recomputing",
-            extra={
-                "event": "selected_6color_stacks_load_failed",
-                "error_type": type(exc).__name__,
-                "error_message": str(exc),
-            },
-        )
-
-    _log.info(
-        "Simulating Smart 1296 color combinations",
-        extra={"event": "smart1296_combinations_started", "combination_count": 7776},
-    )
-
-    # Simulate all combinations in Lab color space
-    candidates = []
-    filaments = SmartConfig.FILAMENTS
-    layer_h = PrinterConfig.LAYER_HEIGHT
-    backing = np.array([255, 255, 255])
-
-    # Pre-calculate single layer alpha values
-    alphas = {}
-    for fid, props in filaments.items():
-        bd = props["td"] / 10.0
-        alphas[fid] = min(1.0, layer_h / bd) if bd > 0 else 1.0
-
-    # Generate all 6^5 combinations
-    for stack in itertools.product(range(6), repeat=5):
-        # Fast color mixing simulation
-        curr = backing.astype(float)
-        for fid in stack:
-            rgb = np.array(filaments[fid]["rgb"])
-            a = alphas[fid]
-            curr = rgb * a + curr * (1.0 - a)
-
-        final_rgb = curr.astype(np.uint8)
-
-        candidates.append({"stack": stack, "rgb": final_rgb})
-
-    _log.info(
-        "Smart 1296 candidates generated; filtering top colors",
-        extra={"event": "smart1296_candidates_generated", "candidate_count": len(candidates), "target_count": 1296},
-    )
-
-    # Greedy selection algorithm
-    selected = []
-
-    # Pre-select seed colors (6 pure colors)
-    for i in range(6):
-        stack = (i,) * 5
-        for c in candidates:
-            if c["stack"] == stack:
-                selected.append(c)
-                break
-
-    _log.info(
-        "Smart 1296 seed colors selected",
-        extra={"event": "smart1296_seed_colors_selected", "selected_count": len(selected)},
-    )
-
-    # Round 1: High quality selection (RGB distance > 8)
-    target = 1296
-    for c in candidates:
-        if len(selected) >= target:
-            break
-        if any(c["stack"] == s["stack"] for s in selected):
-            continue
-
-        is_distinct = True
-        for s in selected:
-            if np.linalg.norm(c["rgb"].astype(int) - s["rgb"].astype(int)) < 8:
-                is_distinct = False
-                break
-
-        if is_distinct:
-            selected.append(c)
-
-    _log.info(
-        "Smart 1296 high-quality selection completed",
-        extra={"event": "smart1296_high_quality_selection_done", "selected_count": len(selected)},
-    )
-
-    # Round 2: Fill remaining slots with lower threshold
-    if len(selected) < target:
-        _log.info(
-            "Filling remaining Smart 1296 color slots",
-            extra={"event": "smart1296_remaining_slots_filled", "remaining_count": target - len(selected)},
-        )
-        for c in candidates:
-            if len(selected) >= target:
-                break
-            if any(c["stack"] == s["stack"] for s in selected):
-                continue
-            selected.append(c)
-
-    _log.info(
-        "Smart 1296 color selection completed",
-        extra={"event": "smart1296_selection_done", "selected_count": len(selected)},
-    )
-
-    return [s["stack"] for s in selected[:target]]
+def get_top_1296_colors() -> list[tuple[int, ...]]:
+    """Legacy public API with bottom-to-top layer order."""
+    return [tuple(row) for row in _load_smart_6color_stacks_bottom_to_top().tolist()]
 
 
 def generate_smart_board(
@@ -465,8 +383,7 @@ def generate_smart_board(
         extra={"event": "smart1296_board_generation_started", "grid": "38x38"},
     )
 
-    # Get 1296 intelligently selected colors
-    stacks = get_top_1296_colors()
+    stacks = smart_6color_stacks()
 
     layout = resolve_lut_layout(color_conf.get("name", "6-Color") if color_conf else "6-Color", 1296)
     page = layout.pages[0]
@@ -519,10 +436,6 @@ def generate_smart_board(
             "width_px": voxel_w,
         },
     )
-
-    # 约定转换：get_top_1296_colors() 返回底到顶约定 (stack[0]=背面，stack[4]=观赏面)
-    # 转换为顶到底约定 (stack[0]=观赏面，stack[4]=背面)，与 4 色模式统一
-    stacks = [tuple(reversed(s)) for s in stacks]
 
     # Fill 1296 intelligent color blocks (with padding offset)
     for idx, stack in enumerate(stacks):
@@ -1241,268 +1154,6 @@ def generate_bw_calibration_board(
     )
 
 
-def select_extended_1444_colors(base_1024_stacks):
-    """
-    Intelligent color selection algorithm for 5-Color Extended (6-layer) system.
-
-    Selects 1444 most representative 6-layer color combinations from 3073 possible
-    combinations (3×1024 + 1 for KWWWWW) to extend the base 1024 5-layer colors.
-
-    The 6-layer structure:
-    - First 5 layers: identical to 4-color mode (RYBW combinations, 1024 total)
-    - 6th layer (outermost/viewing surface): R, Y, B (3 choices), or K (only in KWWWWW)
-    - Total theoretical: 3×1024 + 1 = 3073
-    - Actual selection: 1443 (greedy) + 1 (KWWWWW) = 1444 colors
-
-    Args:
-        base_1024_stacks: List of 1024 base 5-layer color stacks (from 4-color mode)
-
-    Returns:
-        List of 1444 tuples, each representing a 6-layer color stack
-    """
-    _log.info(
-        "Selecting 5-color extended colors",
-        extra={"event": "five_color_extended_selection_started", "candidate_count": 3073, "target_count": 1444},
-    )
-
-    LAYER_HEIGHT = PrinterConfig.LAYER_HEIGHT
-    BACKING = np.array([255, 255, 255])
-
-    FILAMENTS = {
-        0: {"name": "White", "rgb": [255, 255, 255], "td": 5.0},
-        1: {"name": "Red", "rgb": [220, 20, 60], "td": 4.0},
-        2: {"name": "Yellow", "rgb": [255, 230, 0], "td": 6.0},
-        3: {"name": "Blue", "rgb": [0, 100, 240], "td": 2.0},
-        4: {"name": "Black", "rgb": [20, 20, 20], "td": 0.6},
-    }
-
-    alphas = {}
-    for fid, props in FILAMENTS.items():
-        bd = props["td"] / 10.0
-        alphas[fid] = min(1.0, LAYER_HEIGHT / bd) if bd > 0 else 1.0
-
-    def simulate_color(stack):
-        """Simulate final color from a stack (Bottom-to-Top alpha blending)"""
-        curr = BACKING.astype(float)
-        for fid in reversed(stack):  # Iterate from Bottom to Top for correct reflection simulation
-            rgb = np.array(FILAMENTS[fid]["rgb"])
-            a = alphas[fid]
-            curr = rgb * a + curr * (1.0 - a)
-        return curr.astype(np.uint8)
-
-    candidates = []
-
-    for base_stack in base_1024_stacks:
-        for layer6 in [1, 2, 3]:  # R, Y, B (viewing surface, outermost layer)
-            # stack format: [top...bottom] where top is viewing surface
-            # layer6 should be at index 0 (viewing surface), base_stack follows
-            stack = (layer6,) + tuple(base_stack)
-            final_rgb = simulate_color(stack)
-            candidates.append({"stack": stack, "rgb": final_rgb})
-
-    kwwwww_stack = (4, 0, 0, 0, 0, 0)  # KWWWWW (K on outermost/viewing surface)
-    kwwwww_rgb = simulate_color(kwwwww_stack)
-    candidates.append({"stack": kwwwww_stack, "rgb": kwwwww_rgb, "is_special": True})
-
-    _log.info(
-        "5-color extended candidates generated",
-        extra={"event": "five_color_extended_candidates_generated", "candidate_count": len(candidates)},
-    )
-
-    selected = []
-
-    selected.append({"stack": kwwwww_stack, "rgb": kwwwww_rgb})
-    _log.info(
-        "Pre-selected KWWWWW special case",
-        extra={"event": "five_color_extended_special_case_selected", "recipe": "KWWWWW"},
-    )
-
-    target = 1444
-
-    _log.info(
-        "Starting 5-color extended greedy selection",
-        extra={"event": "five_color_extended_greedy_selection_started", "rgb_distance_threshold": 8},
-    )
-    selected_rgbs = np.array([s["rgb"] for s in selected], dtype=int)
-
-    for c in candidates:
-        if len(selected) >= target:
-            break
-
-        # Check if already selected (by stack)
-        if any(c["stack"] == s["stack"] for s in selected):
-            continue
-
-        is_distinct = True
-        if len(selected_rgbs) > 0:
-            c_rgb = c["rgb"].astype(int)
-            # Vectorized distance check
-            dists = np.linalg.norm(selected_rgbs - c_rgb, axis=1)
-            if np.any(dists < 8):
-                is_distinct = False
-
-        if is_distinct:
-            selected.append(c)
-            selected_rgbs = np.vstack([selected_rgbs, c["rgb"].astype(int)])
-
-    _log.info(
-        "5-color extended greedy selection completed",
-        extra={"event": "five_color_extended_greedy_selection_done", "selected_count": len(selected)},
-    )
-
-    if len(selected) < target:
-        _log.info(
-            "Filling remaining 5-color extended color slots",
-            extra={"event": "five_color_extended_remaining_slots_filled", "remaining_count": target - len(selected)},
-        )
-        for c in candidates:
-            if len(selected) >= target:
-                break
-            if any(c["stack"] == s["stack"] for s in selected):
-                continue
-            selected.append(c)
-
-    _log.info(
-        "5-color extended selection completed",
-        extra={"event": "five_color_extended_selection_done", "selected_count": len(selected)},
-    )
-
-    return [s["stack"] for s in selected[:target]]
-
-
-def get_top_5color_extended_page2_stacks():
-    """
-    Intelligent color selection algorithm for 5-Color Extended Page 2.
-
-    Returns 1444 most representative color combinations from 4096 possible
-    combinations (4^5 + 4^5*3) to fill a 38x38 grid.
-
-    This function reconstructs the Page 2 stacking order for extraction.
-
-    Returns:
-        List of 1444 tuples, each representing a 5 or 6-layer color stack
-    """
-    _log.info(
-        "Simulating 5-color extended page 2 combinations",
-        extra={"event": "five_color_extended_page2_combinations_started", "combination_count": 4096},
-    )
-
-    LAYER_HEIGHT = PrinterConfig.LAYER_HEIGHT
-    BACKING = np.array([255, 255, 255])
-
-    FILAMENTS = {
-        0: {"name": "White", "rgb": [255, 255, 255], "td": 5.0},
-        1: {"name": "Red", "rgb": [220, 20, 60], "td": 4.0},
-        2: {"name": "Yellow", "rgb": [255, 230, 0], "td": 6.0},
-        3: {"name": "Blue", "rgb": [0, 100, 240], "td": 2.0},
-    }
-
-    alphas = {}
-    for fid, props in FILAMENTS.items():
-        bd = props["td"] / 10.0
-        alphas[fid] = min(1.0, LAYER_HEIGHT / bd) if bd > 0 else 1.0
-
-    candidates_5layer = []
-    candidates_6layer = []
-
-    for stack in itertools.product(range(4), repeat=5):
-        curr = BACKING.astype(float)
-        for fid in stack:
-            rgb = np.array(FILAMENTS[fid]["rgb"])
-            a = alphas[fid]
-            curr = rgb * a + curr * (1.0 - a)
-        final_rgb = curr.astype(np.uint8)
-        candidates_5layer.append({"stack": stack, "layers": 5, "rgb": final_rgb})
-
-    for stack_5 in itertools.product(range(4), repeat=5):
-        for layer6 in range(1, 4):  # R, Y, B (not White)
-            stack = stack_5 + (layer6,)
-            curr = BACKING.astype(float)
-            for fid in stack:
-                rgb = np.array(FILAMENTS[fid]["rgb"])
-                a = alphas[fid]
-                curr = rgb * a + curr * (1.0 - a)
-            final_rgb = curr.astype(np.uint8)
-            candidates_6layer.append({"stack": stack, "layers": 6, "rgb": final_rgb})
-
-    _log.info(
-        "5-color extended page 2 candidates generated",
-        extra={
-            "event": "five_color_extended_page2_candidates_generated",
-            "five_layer_candidate_count": len(candidates_5layer),
-            "six_layer_candidate_count": len(candidates_6layer),
-        },
-    )
-
-    all_candidates = candidates_5layer + candidates_6layer
-
-    selected = []
-
-    _log.info(
-        "Pre-selecting 5-color extended page 2 seed colors",
-        extra={"event": "five_color_extended_page2_seed_selection_started"},
-    )
-    for i in range(4):
-        stack = (i,) * 5
-        for c in candidates_5layer:
-            if c["stack"] == stack:
-                selected.append(c)
-                break
-
-    _log.info(
-        "5-color extended page 2 seed colors selected",
-        extra={"event": "five_color_extended_page2_seed_selection_done", "selected_count": len(selected)},
-    )
-
-    target = 1444
-
-    _log.info(
-        "Starting 5-color extended page 2 high-quality selection",
-        extra={"event": "five_color_extended_page2_high_quality_selection_started", "rgb_distance_threshold": 8},
-    )
-    for c in all_candidates:
-        if len(selected) >= target:
-            break
-        if any(c["stack"] == s["stack"] for s in selected):
-            continue
-
-        is_distinct = True
-        for s in selected:
-            if np.linalg.norm(c["rgb"].astype(int) - s["rgb"].astype(int)) < 8:
-                is_distinct = False
-                break
-
-        if is_distinct:
-            selected.append(c)
-
-    _log.info(
-        "5-color extended page 2 high-quality selection completed",
-        extra={"event": "five_color_extended_page2_high_quality_selection_done", "selected_count": len(selected)},
-    )
-
-    if len(selected) < target:
-        _log.info(
-            "Filling remaining 5-color extended page 2 color slots",
-            extra={
-                "event": "five_color_extended_page2_remaining_slots_filled",
-                "remaining_count": target - len(selected),
-            },
-        )
-        for c in all_candidates:
-            if len(selected) >= target:
-                break
-            if any(c["stack"] == s["stack"] for s in selected):
-                continue
-            selected.append(c)
-
-    _log.info(
-        "5-color extended page 2 selection completed",
-        extra={"event": "five_color_extended_page2_selection_done", "selected_count": len(selected)},
-    )
-
-    return [s["stack"] for s in selected[:target]]
-
-
 def merge_5color_extended(base_lut_path, extended_lut_path, output_path=None):
     """
     Merge 4-Color base LUT (1024) and 5-Color Extended LUT (1444) into a single 2468-color LUT.
@@ -1530,34 +1181,10 @@ def merge_5color_extended(base_lut_path, extended_lut_path, output_path=None):
     extended_rgb = np.load(extended_lut_path).reshape(-1, 3)
     _log.info(f"    Extended RGB: {len(extended_rgb)} colors")
 
-    # Merge RGB arrays
-    merged_rgb = np.vstack([base_rgb, extended_rgb])
-    _log.info(f"  Merged RGB: {len(merged_rgb)} colors")
-
-    # Generate stacks
-    # Base 1024: 5-layer stacks, pad with air(-1) at top for 6-layer uniformity.
-    # Air at position 0 keeps base/extended viewing surfaces on separate Z levels.
-    base_stacks = []
-    for i in range(len(base_rgb)):
-        digits = []
-        temp = i
-        for _ in range(5):
-            digits.append(temp % 4)
-            temp //= 4
-        stack = (-1,) + tuple(reversed(digits))
-        base_stacks.append(stack)
-
-    # Extended 1444: 6-layer stacks
-    base_5layer = [tuple(reversed([i // 4**j % 4 for j in range(5)])) for i in range(1024)]
-    extended_stacks = select_extended_1444_colors(base_5layer)
-
-    # Merge stacks
-    merged_stacks = base_stacks + extended_stacks
-    _log.info(f"  Merged stacks: {len(merged_stacks)} stacks")
-
-    # Convert to numpy arrays
-    rgb_array = np.array(merged_rgb, dtype=np.uint8)
-    stacks_array = np.array(merged_stacks, dtype=np.int32)
+    if len(base_rgb) != 1024 or len(extended_rgb) != 1444:
+        raise ValueError("5-color calibration requires 1024 base and 1444 extended patches")
+    stacks_array = extended_5color_stacks()
+    rgb_array = np.vstack([base_rgb, extended_rgb]).astype(np.uint8, copy=False)
 
     # Save to .npz file
     if output_path is None:
@@ -1823,19 +1450,7 @@ def _generate_5color_extended_page(
         extra={"event": "five_color_extended_page_generation_started", "color_count": 1444, "layer_count": 6},
     )
 
-    # Get base 1024 stacks for extended color selection
-    base_stacks = []
-    for i in range(1024):
-        digits = []
-        temp = i
-        for _ in range(5):
-            digits.append(temp % 4)
-            temp //= 4
-        stack = tuple(reversed(digits))
-        base_stacks.append(stack)
-
-    # Get extended 1444 stacks (6-layer)
-    extended_stacks = select_extended_1444_colors(base_stacks)
+    extended_stacks = extended_5color_stacks(page2_only=True)
 
     page_layout = resolve_extraction_page_layout(
         "5-Color Extended",

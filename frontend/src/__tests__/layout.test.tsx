@@ -35,6 +35,7 @@ describe("Widget Workspace Layout", () => {
       data: { status: "ok", version: "2.0", uptime_seconds: 100 },
     });
     useWidgetStore.getState().resetLayout();
+    useWidgetStore.getState().setActiveTab("converter");
     useSettingsStore.setState({ headerNavAlignment: "center" });
   });
 
@@ -50,11 +51,11 @@ describe("Widget Workspace Layout", () => {
     expect(screen.getByTestId("scene3d-mock")).toBeInTheDocument();
   });
 
-  it("renders panel controls toggle button in header", async () => {
+  it("renders the Studio toolbar instead of legacy panel controls", async () => {
     render(<App />);
     await screen.findByTestId("tab-converter");
-    // Widget toggles are now inside a dropdown menu
-    expect(screen.getByTestId("panel-controls-toggle")).toBeInTheDocument();
+    expect(screen.getByTestId("project-toolbar-import-btn")).toBeVisible();
+    expect(screen.queryByTestId("panel-controls-toggle")).not.toBeInTheDocument();
   });
 
   it("renders the full main-app top-level navigation", async () => {
@@ -102,7 +103,8 @@ describe("Widget Workspace Layout", () => {
     // Centering spacers flank both strips so the rows share one centre line.
     expect(nav?.previousElementSibling).toHaveAttribute("aria-hidden", "true");
     expect(nav?.nextElementSibling).toHaveAttribute("aria-hidden", "true");
-    const subTabs = screen.getByTestId("subtab-converter-core").closest("nav");
+    fireEvent.click(screen.getByTestId("tab-lut-management"));
+    const subTabs = screen.getByTestId("subtab-lut-library").closest("nav");
     expect(subTabs?.previousElementSibling).toHaveAttribute("aria-hidden", "true");
     expect(subTabs?.nextElementSibling).toHaveAttribute("aria-hidden", "true");
     expect(screen.getByTestId("sub-tab-row")).toHaveClass("justify-center");
@@ -121,6 +123,7 @@ describe("Widget Workspace Layout", () => {
     expect(tabWrapper).toHaveClass("col-start-2", "row-start-1", "justify-start");
     expect(nav?.previousElementSibling).toHaveStyle({ display: "none" });
     expect(nav?.nextElementSibling).toHaveStyle({ display: "none" });
+    fireEvent.click(screen.getByTestId("tab-lut-management"));
     expect(screen.getByTestId("sub-tab-row")).toHaveClass("justify-start");
   });
 
@@ -128,19 +131,20 @@ describe("Widget Workspace Layout", () => {
     render(<App />);
     await screen.findByTestId("tab-converter");
     const primaryTabs = screen.getByTestId("tab-converter").closest("nav");
-    const subTabs = screen.getByTestId("subtab-converter-core").closest("nav");
+    fireEvent.click(screen.getByTestId("tab-lut-management"));
+    const subTabs = screen.getByTestId("subtab-lut-library").closest("nav");
 
     act(() => useSettingsStore.getState().setHeaderNavAlignment("left"));
     expect(screen.getByTestId("sub-tab-row")).toHaveClass("justify-start");
-    expect(screen.getByTestId("subtab-converter-core")).toBeVisible();
+    expect(screen.getByTestId("subtab-lut-library")).toBeVisible();
 
     act(() => useSettingsStore.getState().setHeaderNavAlignment("center"));
     expect(screen.getByTestId("sub-tab-row")).toHaveClass("justify-center");
-    expect(screen.getByTestId("subtab-converter-core")).toBeVisible();
+    expect(screen.getByTestId("subtab-lut-library")).toBeVisible();
 
     // The same strips stay mounted, keeping their scroll position and focus.
     expect(screen.getByTestId("tab-converter").closest("nav")).toBe(primaryTabs);
-    expect(screen.getByTestId("subtab-converter-core").closest("nav")).toBe(subTabs);
+    expect(screen.getByTestId("subtab-lut-library").closest("nav")).toBe(subTabs);
   });
 
   it("applies the stored dark theme to the page", async () => {

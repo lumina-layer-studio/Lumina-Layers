@@ -65,7 +65,7 @@ function isInsideLocalFileDropZone(target: EventTarget | null): boolean {
  * drag intent for the floating hint banner.
  * 路由转换页的窗口级拖放，并返回当前拖拽意图供浮动提示条展示。
  */
-export function useConverterDropRouting(): { dropImportIntent: ConverterDropImportIntent | null } {
+export function useConverterDropRouting(importPlateImages?: (files: File[]) => Promise<unknown>): { dropImportIntent: ConverterDropImportIntent | null } {
   const [dropImportIntent, setDropImportIntent] = useState<ConverterDropImportIntent | null>(null);
   const handleFilesSelect = useConverterStore((s) => s.handleFilesSelect);
   const uploadModelSurfaceFile = useConverterStore((s) => s.uploadModelSurfaceFile);
@@ -80,14 +80,15 @@ export function useConverterDropRouting(): { dropImportIntent: ConverterDropImpo
       }
 
       if (imageFiles.length > 0) {
-        handleFilesSelect(imageFiles);
+        if (importPlateImages) void importPlateImages(imageFiles);
+        else handleFilesSelect(imageFiles);
       }
       if (modelFile) {
         void uploadModelSurfaceFile(modelFile);
       }
       return true;
     },
-    [handleFilesSelect, uploadModelSurfaceFile],
+    [handleFilesSelect, importPlateImages, uploadModelSurfaceFile],
   );
 
   const handleDroppedFiles = useCallback(

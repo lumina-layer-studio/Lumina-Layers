@@ -2278,6 +2278,8 @@ def _run_vector_branch(ctx: dict) -> dict:
                 if str(ctx.get("material_source") or "lut") == "material_archive"
                 else None
             ),
+            **({"plate_z_boundaries_um": ctx["plate_z_boundaries_um"]}
+               if ctx.get("plate_z_boundaries_um") is not None else {}),
         )
         if plan.split_backing:
             out_path = exported_path

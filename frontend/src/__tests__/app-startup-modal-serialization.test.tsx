@@ -82,13 +82,13 @@ vi.mock("../components/widget/TabNavBar", () => ({
 }));
 vi.mock("../components/widget/SubTabBar", () => ({ default: () => null }));
 
-// Render a real MaterialPickerDialog launcher inside WidgetWorkspace so the test
+// Render a real MaterialPickerDialog launcher inside StudioWorkspacePage so the test
 // exercises the actual App tree, real useAnnouncement, real useModalOpen,
 // real AnnouncementDialog, real MaterialPickerDialog, and real TutorialHost.
-vi.mock("../components/widget/WidgetWorkspace", async () => {
+vi.mock("../studio/StudioWorkspacePage", async () => {
   const { default: MaterialPickerDialog } = await import("../components/ui/MaterialPickerDialog");
   return {
-    WidgetWorkspace: ({ children }: { children: ReactNode }) => {
+    default: function StudioWorkspaceMock({ children }: { children: ReactNode }) {
       const [pickerOpen, setPickerOpen] = useState(false);
       const [selectedMaterials, setSelectedMaterials] = useState<string[]>([
         "jayo/white-pla",

@@ -263,6 +263,8 @@ def run(ctx: dict) -> dict:
                 if str(ctx.get("material_source") or "lut") == "material_archive"
                 else None
             ),
+            **({"plate_z_boundaries_um": ctx["plate_z_boundaries_um"]}
+               if ctx.get("plate_z_boundaries_um") is not None else {}),
         )
         if _bench_enabled and _export_t0 is not None:
             _export_elapsed = time.perf_counter() - _export_t0

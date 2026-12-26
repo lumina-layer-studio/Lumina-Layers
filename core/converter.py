@@ -379,6 +379,7 @@ def convert_image_to_3d(
     materials_dir: Optional[str] = None,
     cached_raster_pixel_scale: float | None = None,
     managed_download: dict[str, str] | None = None,
+    plate_z_boundaries_um: Optional[List[int]] = None,
     material_backing_material_dir_name: str | None = None,
     workshop_form_plan: dict | None = None,
     selected_material_revisions: Optional[List[Dict[str, object]]] = None,
@@ -603,6 +604,7 @@ def convert_image_to_3d(
         "svg_hole_max_area_mm2": svg_hole_max_area_mm2,
         "svg_hole_max_width_mm": svg_hole_max_width_mm,
         "batch_preview": batch_preview,
+        "plate_z_boundaries_um": plate_z_boundaries_um,
     }
     ctx = build_image_model_context(progress=progress, **ctx)
     _raise_dynamic_material_pipeline_error(ctx)
@@ -888,6 +890,7 @@ def generate_final_model(
     materials_dir: Optional[str] = None,
     cached_raster_pixel_scale: float | None = None,
     managed_download: dict[str, str] | None = None,
+    plate_z_boundaries_um: Optional[List[int]] = None,
     material_backing_material_dir_name: str | None = None,
     workshop_form_plan: dict | None = None,
     selected_material_revisions: Optional[List[Dict[str, object]]] = None,
@@ -1144,6 +1147,7 @@ def generate_final_model(
         export_transform_metadata=export_transform_metadata,
         export_only_3mf_path=export_only_3mf_path,
         managed_download=managed_download,
+        plate_z_boundaries_um=plate_z_boundaries_um,
     )
 
 

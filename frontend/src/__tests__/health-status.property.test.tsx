@@ -91,8 +91,8 @@ vi.mock("../components/ThemeToggle", () => ({ ThemeToggle: () => null }));
 vi.mock("../components/BugReportButton", () => ({ BugReportButton: () => null }));
 vi.mock("../components/BugReportModal", () => ({ BugReportModal: () => null }));
 vi.mock("../components/ui/AnnouncementDialog", () => ({ default: () => null }));
-vi.mock("../components/widget/WidgetWorkspace", () => ({
-  WidgetWorkspace: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+vi.mock("../studio/StudioWorkspacePage", () => ({
+  default: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));
 vi.mock("../components/widget/TabNavBar", () => ({
   default: () => null,

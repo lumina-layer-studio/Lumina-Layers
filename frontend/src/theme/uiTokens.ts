@@ -53,3 +53,20 @@ export const MODEL_SURFACE_3D_TOKENS = {
   },
 } as const
 
+
+/** Stable preview palette for plate silhouettes and empty/failure states. These
+ * are rendering colors, not selected filament colors. */
+export const PLATE_PREVIEW_TOKENS = {
+  mask: "#f2f1f0",
+  slabReady: "#f4f3f2",
+  slabPending: "#e5e1e0",
+  coat: "#ffffff",
+  placeholderError: "#e6b8b3",
+  placeholder: "#e4e0df",
+  frameActive: "#c73320",
+  frameHover: "#c96f78",
+  frameIdle: "#9a9594",
+  layerPerimeter: "rgba(148, 163, 184, 0.35)",
+  backgroundPickerDefault: "#f5f5f5",
+  unknownMaterialSwatch: "#9E9E9E",
+} as const

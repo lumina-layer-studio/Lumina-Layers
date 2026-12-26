@@ -18,7 +18,6 @@ from api.schemas.calibration import BackingColor, CalibrationGenerateRequest
 from api.schemas.single_stage import SingleStageKitGenerateRequest, StageAFitRequest
 from api.schemas.converter import (
     AutoHeightMode,
-    ColorMergePreviewRequest,
     ColorMode,
     ColorReplaceRequest,
     ColorReplacementItem,
@@ -81,7 +80,6 @@ from api.schemas.responses import (
     HealthResponse,
     LUTListResponse,
     ManualFixResponse,
-    MergePreviewResponse,
     PerformanceTimingResponse,
     PreviewResponse,
     SingleStageExtractResponse,
@@ -102,7 +100,6 @@ __all__ = [
     "LargeFormatConvertGenerateRequest",
     "ConvertBatchRequest",
     "ColorReplaceRequest",
-    "ColorMergePreviewRequest",
     "FridgeMagnetItem",
     "RecipeOverrideItem",
     "VirtualMaterial",
@@ -155,7 +152,6 @@ __all__ = [
     "PerformanceTimingResponse",
     "PreviewResponse",
     "ColorReplaceResponse",
-    "MergePreviewResponse",
     "GenerateResponse",
     "BatchItemResult",
     "BatchResponse",

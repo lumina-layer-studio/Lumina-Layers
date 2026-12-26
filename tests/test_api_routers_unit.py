@@ -137,13 +137,6 @@ class TestConverterEndpoints:
         assert resp.status_code == 409
         assert resp.json()["detail"]["code"] == "preview_session_expired"
 
-    def test_post_merge_colors(self, client: TestClient) -> None:
-        """POST /api/convert/merge-colors with unknown session returns 409."""
-        payload = {"session_id": "abc123"}
-        resp = client.post("/api/convert/merge-colors", json=payload)
-        assert resp.status_code == 409
-        assert resp.json()["detail"]["code"] == "preview_session_expired"
-
 
 class TestExtractorEndpoints:
     """Unit tests for Extractor domain endpoints.

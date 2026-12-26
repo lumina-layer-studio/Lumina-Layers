@@ -26,7 +26,6 @@ from api.schemas import (
     AutoHeightMode,
     # Models
     CalibrationGenerateRequest,
-    ColorMergePreviewRequest,
     ColorReplaceRequest,
     ColorReplacementItem,
     ConvertBatchRequest,
@@ -202,17 +201,6 @@ def st_color_replace_request(draw: st.DrawFn) -> ColorReplaceRequest:
 
 
 @st.composite
-def st_color_merge_preview_request(draw: st.DrawFn) -> ColorMergePreviewRequest:
-    """Generate a valid ColorMergePreviewRequest instance."""
-    return ColorMergePreviewRequest(
-        session_id=draw(st_non_empty_str),
-        merge_enable=draw(st.booleans()),
-        merge_threshold=draw(st.floats(min_value=0.1, max_value=5.0, allow_nan=False)),
-        merge_max_distance=draw(st.integers(min_value=5, max_value=50)),
-    )
-
-
-@st.composite
 def st_extractor_extract_request(draw: st.DrawFn) -> ExtractorExtractRequest:
     """Generate a valid ExtractorExtractRequest instance."""
     corner_points = [
@@ -268,7 +256,6 @@ st_any_schema = (
     | st_convert_generate_request()
     | st_convert_batch_request()
     | st_color_replace_request()
-    | st_color_merge_preview_request()
     | st_extractor_extract_request()
     | st_extractor_manual_fix_request()
     | st_calibration_generate_request()
@@ -321,8 +308,6 @@ CONSTRAINED_FIELDS: List[Tuple[Type[BaseModel], str, float, float]] = [
     (ConvertGenerateRequest, "wire_width_mm", 0.2, 1.2),
     (ConvertGenerateRequest, "wire_height_mm", 0.04, 1.0),
     (ConvertGenerateRequest, "coating_height_mm", MIN_COATING_HEIGHT_MM, MAX_COATING_HEIGHT_MM),
-    (ColorMergePreviewRequest, "merge_threshold", 0.1, 5.0),
-    (ColorMergePreviewRequest, "merge_max_distance", 5, 50),
     (ExtractorExtractRequest, "zoom", 0.8, 1.2),
     (ExtractorExtractRequest, "distortion", -0.2, 0.2),
     (ExtractorExtractRequest, "offset_x", -30, 30),
@@ -359,8 +344,6 @@ def _build_minimal_valid_data(model_cls: Type[BaseModel]) -> Dict[str, Any]:
         return {"lut_name": "test_lut"}
     elif model_cls is ConvertGenerateRequest:
         return {"lut_name": "test_lut"}
-    elif model_cls is ColorMergePreviewRequest:
-        return {"session_id": "test_session"}
     elif model_cls is ExtractorExtractRequest:
         return {"corner_points": [(0, 0), (100, 0), (100, 100), (0, 100)]}
     elif model_cls is CalibrationGenerateRequest:
@@ -527,10 +510,6 @@ OPTIONAL_DEFAULTS: List[Tuple[Type[BaseModel], Dict[str, Any], str, Any]] = [
     (ConvertGenerateRequest, {"lut_name": "x"}, "coating_height_mm", 0.08),
     (ConvertGenerateRequest, {"lut_name": "x"}, "replacement_regions", None),
     (ConvertGenerateRequest, {"lut_name": "x"}, "free_color_set", None),
-    # ColorMergePreviewRequest
-    (ColorMergePreviewRequest, {"session_id": "s"}, "merge_enable", True),
-    (ColorMergePreviewRequest, {"session_id": "s"}, "merge_threshold", 0.5),
-    (ColorMergePreviewRequest, {"session_id": "s"}, "merge_max_distance", 20),
     # CalibrationGenerateRequest
     (CalibrationGenerateRequest, {}, "block_size", 5),
     (CalibrationGenerateRequest, {}, "gap", 0.84),

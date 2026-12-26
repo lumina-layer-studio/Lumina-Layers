@@ -1823,3 +1823,41 @@ def test_pr1_multi_decal_sequential_partition_contract():
     assert min(art_z_mins) == pytest.approx(0.0, abs=1e-4)
     assert max(art_z_maxs) == pytest.approx(2.0, abs=1e-4)
 
+
+def test_prune_micro_dust_and_component_filter_preserve_hollow_cavity_and_remove_dust():
+    import manifold3d as m3d
+
+    from core.model_surface.solid_clip import (
+        _filter_surface_connected_components,
+        _prune_micro_dust,
+    )
+
+    outer = m3d.Manifold.cube((20.0, 10.0, 4.0), center=True)
+    cavity = m3d.Manifold.cube((18.0, 8.0, 2.0), center=True)
+    hollow = outer - cavity
+    assert float(hollow.volume()) == pytest.approx(512.0, abs=1e-3)
+
+    # Add stray positive micro-dust (8e-6 mm^3 < 1e-4 mm^3) away from the hollow shell.
+    dust = m3d.Manifold.cube((0.02, 0.02, 0.02), center=True).translate((30.0, 0.0, 0.0))
+    hollow_with_dust = hollow + dust
+    pruned = _prune_micro_dust(m3d, hollow_with_dust)
+    assert pruned is not None
+    assert float(pruned.volume()) == pytest.approx(512.0, abs=1e-3)
+    # Confirm positive dust far at x=30 was actually removed.
+    verts = np.asarray(pruned.to_mesh64().vert_properties)[:, :3]
+    assert float(np.max(verts[:, 0])) == pytest.approx(10.0, abs=1e-4)
+
+    # Add a disconnected solid island far below the selected top plane (z = +2.0).
+    disconnected = m3d.Manifold.cube((2.0, 2.0, 1.0), center=True).translate((0.0, 0.0, -10.0))
+    filtered = _filter_surface_connected_components(
+        m3d,
+        hollow + disconnected + dust,
+        origin=np.array([0.0, 0.0, 2.0]),
+        normal=np.array([0.0, 0.0, 1.0]),
+        w_min_sel=0.0,
+    )
+    assert filtered is not None
+    assert float(filtered.volume()) == pytest.approx(512.0, abs=1e-3)
+    f_verts = np.asarray(filtered.to_mesh64().vert_properties)[:, :3]
+    assert float(np.min(f_verts[:, 2])) == pytest.approx(-2.0, abs=1e-4)
+    assert float(np.max(f_verts[:, 0])) == pytest.approx(10.0, abs=1e-4)

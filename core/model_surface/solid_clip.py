@@ -821,12 +821,17 @@ def _filter_surface_connected_components(
     normal: np.ndarray,
     w_min_sel: float,
 ) -> Any | None:
-    parts = [
-        comp for comp in solid.decompose()
-        if not comp.is_empty() and float(comp.volume()) > _MIN_SOLID_VOLUME_MM3
-    ]
+    if solid.is_empty():
+        return None
+    raw_parts = [comp for comp in solid.decompose() if not comp.is_empty()]
+    if not raw_parts:
+        return None
+    vols = [float(comp.volume()) for comp in raw_parts]
+    has_cavity = any(vol < -_MIN_SOLID_VOLUME_MM3 for vol in vols)
+    positive_parts = [comp for comp, vol in zip(raw_parts, vols) if vol > _MIN_SOLID_VOLUME_MM3]
     kept = []
-    for comp in parts:
+    dropped_positive = []
+    for comp in positive_parts:
         mesh_data = comp.to_mesh64()
         verts = np.asarray(mesh_data.vert_properties)[:, :3]
         if len(verts) == 0:
@@ -834,16 +839,41 @@ def _filter_surface_connected_components(
         w_max_comp = float(np.max((verts - origin) @ normal))
         if w_max_comp >= w_min_sel - 1e-3:
             kept.append(comp)
+        else:
+            dropped_positive.append(comp)
     if not kept:
         return None
+    if has_cavity:
+        dust = [comp for comp, vol in zip(raw_parts, vols) if 0.0 < vol <= _MIN_SOLID_VOLUME_MM3]
+        to_subtract = dropped_positive + dust
+        cleaned = solid
+        if to_subtract:
+            sub_union = to_subtract[0] if len(to_subtract) == 1 else compose_manifolds(m3d, to_subtract)
+            candidate = solid - sub_union
+            if candidate.status() == m3d.Error.NoError:
+                cleaned = candidate
+        return None if cleaned.is_empty() or float(cleaned.volume()) <= _MIN_SOLID_VOLUME_MM3 else cleaned
     return kept[0] if len(kept) == 1 else compose_manifolds(m3d, kept)
 
 
 def _prune_micro_dust(m3d: Any, solid: Any) -> Any | None:
-    parts = [
-        comp for comp in solid.decompose()
-        if not comp.is_empty() and float(comp.volume()) > _MIN_SOLID_VOLUME_MM3
-    ]
+    if solid.is_empty():
+        return None
+    raw_parts = [comp for comp in solid.decompose() if not comp.is_empty()]
+    if not raw_parts:
+        return None
+    vols = [float(comp.volume()) for comp in raw_parts]
+    has_cavity = any(vol < -_MIN_SOLID_VOLUME_MM3 for vol in vols)
+    if has_cavity:
+        dust = [comp for comp, vol in zip(raw_parts, vols) if 0.0 < vol <= _MIN_SOLID_VOLUME_MM3]
+        cleaned = solid
+        if dust:
+            dust_union = dust[0] if len(dust) == 1 else compose_manifolds(m3d, dust)
+            candidate = solid - dust_union
+            if candidate.status() == m3d.Error.NoError:
+                cleaned = candidate
+        return None if cleaned.is_empty() or float(cleaned.volume()) <= _MIN_SOLID_VOLUME_MM3 else cleaned
+    parts = [comp for comp, vol in zip(raw_parts, vols) if vol > _MIN_SOLID_VOLUME_MM3]
     if not parts:
         return None
     return parts[0] if len(parts) == 1 else compose_manifolds(m3d, parts)

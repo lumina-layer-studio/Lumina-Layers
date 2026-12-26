@@ -172,7 +172,7 @@ def test_masked_large_quantization_does_not_alias_periodic_colors(
 
     np.testing.assert_array_equal(
         np.unique(result[mask], axis=0),
-        [[127, 127, 0]],
+        [[0, 255, 0]],
     )
     np.testing.assert_array_equal(recomputed, result)
     np.testing.assert_array_equal(result[~mask], image[~mask])
@@ -279,7 +279,7 @@ def test_partial_mask_large_quantization_cache_keeps_current_air(
 
     np.testing.assert_array_equal(
         np.unique(first_result[mask], axis=0),
-        [[127, 127, 0]],
+        [[0, 255, 0]],
     )
     np.testing.assert_array_equal(second_result[mask], first_result[mask])
     np.testing.assert_array_equal(first_result[~mask], first[~mask])
@@ -332,6 +332,7 @@ def test_masked_quantization_cache_hashes_every_selected_pixel() -> None:
 @pytest.mark.parametrize("masked", [False, True])
 def test_tiled_center_mapping_preserves_tree_ties_and_unselected_rgb(monkeypatch, masked):
     from scipy.spatial import KDTree
+    from core.color_science import srgb_to_cam16_ucs
     from core.pipeline.processing_ops import kmeans_quantizer as quantizer
 
     centers = np.array([[1, 0, 0], [3, 0, 0], [0, 3, 1]], dtype=np.float32)
@@ -340,7 +341,15 @@ def test_tiled_center_mapping_preserves_tree_ties_and_unselected_rgb(monkeypatch
     mask = np.indices(image.shape[:2]).sum(axis=0) % 3 != 0 if masked else None
     selected = image[mask] if masked else image.reshape(-1, 3)
     expected = image.copy()
-    mapped = centers.astype(np.uint8)[KDTree(centers).query(selected.astype(np.float32))[1]]
+    centers = srgb_to_cam16_ucs(centers.astype(np.uint8))
+    points = srgb_to_cam16_ucs(selected)
+    labels = KDTree(centers).query(points)[1]
+    mapped = selected.copy()
+    for label in np.unique(labels):
+        members, counts = np.unique(selected[labels == label], axis=0, return_counts=True)
+        coords = srgb_to_cam16_ucs(members)
+        centroid = np.average(coords, axis=0, weights=counts)
+        mapped[labels == label] = members[np.argmin(np.linalg.norm(coords - centroid, axis=1))]
     if masked:
         expected[mask] = mapped
     else:

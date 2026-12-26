@@ -294,9 +294,12 @@ class LuminaImageProcessor:
         rgb_arr, mask_transparent = self._extract_rgba_arrays(img)
         rgb_arr = self._maybe_apply_auto_dynamic_range(rgb_arr)
         matched_rgb, material_matrix, debug_data = self._run_mode_pipeline(
-            modeling_mode, rgb_arr, target_h, target_w, quantize_colors, blur_kernel, smooth_sigma
+            modeling_mode, rgb_arr, target_h, target_w, quantize_colors, blur_kernel, smooth_sigma,
+            mask=~mask_transparent,
         )
-        matched_rgb, material_matrix = self._apply_cleanup(modeling_mode, matched_rgb, material_matrix)
+        matched_rgb, material_matrix = self._apply_cleanup(
+            modeling_mode, matched_rgb, material_matrix, mask=~mask_transparent
+        )
         # Result contract keys: 'matched_rgb', 'material_matrix', 'mask_solid',
         # 'dimensions', 'pixel_scale', 'mode_info', 'quantized_image'.
         result = self._finalize_process_result(
@@ -422,14 +425,15 @@ class LuminaImageProcessor:
         return rgb_arr, mask_transparent
 
     def _run_mode_pipeline(
-        self, modeling_mode, rgb_arr, target_h, target_w, quantize_colors, blur_kernel, smooth_sigma
+        self, modeling_mode, rgb_arr, target_h, target_w, quantize_colors, blur_kernel, smooth_sigma,
+        *, mask: np.ndarray | None = None,
     ):
         """Run processing pipeline for current modeling mode.
         运行当前建模模式的处理流程。
         """
         if modeling_mode == ModelingMode.HIGH_FIDELITY:
             return self._process_high_fidelity_mode(
-                rgb_arr, target_h, target_w, quantize_colors, blur_kernel, smooth_sigma
+                rgb_arr, target_h, target_w, quantize_colors, blur_kernel, smooth_sigma, mask=mask
             )
         matched_rgb, material_matrix = self._process_pixel_mode(rgb_arr, target_h, target_w)
         return matched_rgb, material_matrix, None
@@ -466,7 +470,7 @@ class LuminaImageProcessor:
             result["debug_data"] = debug_data
         return result
 
-    def _apply_cleanup(self, modeling_mode, matched_rgb, material_matrix):
+    def _apply_cleanup(self, modeling_mode, matched_rgb, material_matrix, *, mask: np.ndarray | None = None):
         """Apply isolated pixel cleanup if enabled.
         如果启用，则应用孤立像素清理。
 
@@ -484,7 +488,7 @@ class LuminaImageProcessor:
             try:
                 from core.isolated_pixel_cleanup import cleanup_isolated_pixels
 
-                return cleanup_isolated_pixels(material_matrix, matched_rgb)
+                return cleanup_isolated_pixels(material_matrix, matched_rgb, mask=mask)
             except ImportError:
                 log.debug(
                     "Isolated pixel cleanup module unavailable",
@@ -608,7 +612,10 @@ class LuminaImageProcessor:
         )
         return target_w, target_h, pixel_scale
 
-    def _process_high_fidelity_mode(self, rgb_arr, target_h, target_w, quantize_colors, blur_kernel, smooth_sigma):
+    def _process_high_fidelity_mode(
+        self, rgb_arr, target_h, target_w, quantize_colors, blur_kernel, smooth_sigma,
+        *, mask: np.ndarray | None = None,
+    ):
         """高保真模式处理流程：bilateral -> median -> kmeans -> lut match。
         High-fidelity mode image processing with filtering, quantization and LUT matching.
 
@@ -616,7 +623,7 @@ class LuminaImageProcessor:
             tuple: (matched_rgb, material_matrix, debug_data)
         """
         quantized_image, unique_colors, rgb_processed = self._prepare_high_fidelity_images(
-            rgb_arr, quantize_colors, blur_kernel, smooth_sigma
+            rgb_arr, quantize_colors, blur_kernel, smooth_sigma, mask=mask
         )
         unique_indices = self._match_high_fidelity_unique_colors(unique_colors)
         matched_rgb, material_matrix = map_pixels_to_lut(
@@ -634,7 +641,9 @@ class LuminaImageProcessor:
         )
         return matched_rgb, material_matrix, debug_data
 
-    def _prepare_high_fidelity_images(self, rgb_arr, quantize_colors, blur_kernel, smooth_sigma):
+    def _prepare_high_fidelity_images(
+        self, rgb_arr, quantize_colors, blur_kernel, smooth_sigma, *, mask: np.ndarray | None = None
+    ):
         """Run filtering + quantization and compute unique colors."""
         log.debug(
             "Edge-preserving processing started",
@@ -647,13 +656,16 @@ class LuminaImageProcessor:
             extra={"event": "image_sharpening_skipped", "reason": "reduce_noise"},
         )
         quantized_image = kmeans_quantize(
-            rgb_processed, quantize_colors,
-            lut_lab=self.lut_lab if self.use_lut_constrained else None,
+            rgb_processed, quantize_colors, mask=mask,
+            lut_ucs=self.lut_ucs if self.use_lut_constrained else None,
             lut_rgb=self.lut_rgb if self.use_lut_constrained else None,
-            lut_tree=self.kdtree if self.use_lut_constrained else None,
+            lut_tree=self.ucs_tree if self.use_lut_constrained else None,
             use_lut_constrained=self.use_lut_constrained,
         )
         t0 = time.perf_counter()
+        if mask is not None and not mask.all():
+            # Air is discarded at finalization. Keep it out of the LUT query palette.
+            quantized_image[~mask] = quantized_image.reshape(-1, 3)[mask.argmax()] if mask.any() else 0
         unique_colors = _unique_rgb_rows_fast(quantized_image.reshape(-1, 3))
         self._last_unique_colors = int(len(unique_colors))
         log.debug(

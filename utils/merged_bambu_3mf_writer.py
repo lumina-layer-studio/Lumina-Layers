@@ -41,6 +41,9 @@ from utils.fatcat_metadata import (
     patch_wipe_tower,
     read_project_layout,
     has_machine_layer_minimum,
+    attach_prusa_orca_compat_project_part,
+    preserve_cross_slicer_project_compatibility,
+    preserve_flashstudio_machine_overrides,
     register_machine_layer_minimum,
 )
 from utils.slicer_3mf_support import (
@@ -1292,6 +1295,8 @@ class MergedSlicer3MFWriter:
         apply_p3c_hotend_mapping(metadata_request, project.settings)
         metadata_result = compose_model_metadata(project.settings, metadata_request)
         complete_native_metadata(metadata_result, metadata_request, resource_bytes, output_path=str(output_path))
+        if metadata_target.slicer_id == "PrusaSlicer":
+            attach_prusa_orca_compat_project_part(metadata_result, project.settings)
         if assembly_transforms is not None:
             # Keep the original artwork coordinates in the slicer's assembly view.
             by_id = {str(geometry.assembly_ids[i]): transform
@@ -1369,6 +1374,8 @@ class MergedSlicer3MFWriter:
         from core.machine_process_overlay import disable_bambu_mixed_color_sublayer
 
         disable_bambu_mixed_color_sublayer(final_project, resolved_slicer)
+        preserve_flashstudio_machine_overrides(final_project, slicer_id=resolved_slicer)
+        preserve_cross_slicer_project_compatibility(final_project, slicer_id=resolved_slicer)
         complete_anycubic_purge_volumes(final_project, resolved_slicer)
         layout_settings = {**DEFAULT_EXPORT_SETTINGS, **final_project}
         if build_transforms is not None and resolved_slicer == "OrcaSlicer":

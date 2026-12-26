@@ -1591,7 +1591,7 @@ def run(ctx: dict) -> dict:
         )
     elif replacement_regions:
 
-        def _resolve_lut_index_for_rgb(replacement_rgb):
+        def _resolve_lut_index_for_rgb(replacement_rgb: tuple[int, int, int]) -> int | np.integer:
             repl_ucs = srgb_to_cam16_ucs(np.array([replacement_rgb], dtype=np.uint8))
             _, lut_idx = processor.ucs_tree.query(repl_ucs)
             return lut_idx[0]

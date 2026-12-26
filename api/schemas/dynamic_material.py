@@ -2,7 +2,7 @@
 动态耗材层数结果的强类型公开 Schema。
 """
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -24,7 +24,7 @@ class _DynamicMaterialResponseModel(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _normalize_legacy_distance_fields(cls, value):
+    def _normalize_legacy_distance_fields(cls, value: Any) -> Any:
         return normalize_top_level_aliases(value, DYNAMIC_MATERIAL_CAM16_UCS_ALIASES)
 
 

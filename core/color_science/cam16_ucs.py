@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Callable
 
 import numpy as np
 
@@ -38,7 +39,7 @@ except ImportError:  # pragma: no cover - exercised when Numba is unavailable
     _NUMBA_AVAILABLE = False
     NumbaError = RuntimeError  # type: ignore[misc, assignment]
 
-    def njit(*args, **_kwargs):
+    def njit(*args: object, **_kwargs: object) -> Callable[..., Any]:
         """Return a no-op decorator when Numba is not installed."""
         if args and callable(args[0]):
             return args[0]

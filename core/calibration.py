@@ -1154,7 +1154,11 @@ def generate_bw_calibration_board(
     )
 
 
-def merge_5color_extended(base_lut_path, extended_lut_path, output_path=None):
+def merge_5color_extended(
+    base_lut_path: str,
+    extended_lut_path: str,
+    output_path: str | None = None,
+) -> tuple[np.ndarray, np.ndarray, str]:
     """
     Merge 4-Color base LUT (1024) and 5-Color Extended LUT (1444) into a single 2468-color LUT.
 

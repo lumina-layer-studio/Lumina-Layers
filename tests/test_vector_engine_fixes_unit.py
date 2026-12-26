@@ -1976,15 +1976,9 @@ class TestHueAwareVectorColorMatching:
             def __init__(self, hue_matcher):
                 self.hue_matcher = hue_matcher
                 self.ucs_tree = _FallbackKdtree()
-                self.lut_rgb = np.array(
-                    [[0, 0, 0], [80, 70, 140]],
-                    dtype=np.uint8,
-                )
+                self.lut_rgb = np.array([[0, 0, 0], [80, 70, 140]], dtype=np.uint8)
                 self.lut_ucs = self.lut_rgb.astype(np.float64)
-                self.ref_stacks = np.array(
-                    [[0, 0, 0, 0, 0], [1, 1, 1, 1, 1]],
-                    dtype=np.int32,
-                )
+                self.ref_stacks = np.array([[0, 0, 0, 0, 0], [1, 1, 1, 1, 1]], dtype=np.int32)
 
             @staticmethod
             def _rgb_to_lab(arr):
@@ -2022,10 +2016,7 @@ class TestHueAwareVectorColorMatching:
 
             def query(self, lab):
                 values = np.asarray(lab, dtype=np.float64).reshape(-1, 3)
-                palette = np.asarray(
-                    [[255, 0, 0], [0, 0, 255]],
-                    dtype=np.float64,
-                )
+                palette = np.asarray([[255, 0, 0], [0, 0, 255]], dtype=np.float64)
                 distances = np.linalg.norm(
                     values[:, None, :] - srgb_to_cam16_ucs(palette.astype(np.uint8))[None, :, :],
                     axis=2,
@@ -2039,16 +2030,11 @@ class TestHueAwareVectorColorMatching:
             ucs_tree=_NearestKdtree(),
             lut_rgb=np.asarray([[255, 0, 0], [0, 0, 255]], dtype=np.uint8),
             lut_ucs=np.asarray([[255, 0, 0], [0, 0, 255]], dtype=np.float64),
-            ref_stacks=np.asarray(
-                [[0, 0, 0, 0, 0], [1, 1, 1, 1, 1]],
-                dtype=np.int16,
-            ),
+            ref_stacks=np.asarray([[0, 0, 0, 0, 0], [1, 1, 1, 1, 1]], dtype=np.int16),
             _rgb_to_lab=lambda rgb: np.asarray(rgb, dtype=np.float64),
         )
         vector_processor = VectorProcessor.from_img_processor(processor, "Unit")
-        replacement_manager = ColorReplacementManager.from_dict(
-            {"#ff0000": "#0101fe"}
-        )
+        replacement_manager = ColorReplacementManager.from_dict({"#ff0000": "#0101fe"})
 
         matched = vector_processor._match_colors(
             [

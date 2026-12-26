@@ -93,13 +93,13 @@ def _find_neighbor_mode_with_source(
 
 
 def cleanup_isolated_pixels(
-    material_matrix,
-    matched_rgb,
-    lut_rgb=None,  # Deprecated no-op; kept for backward compatibility.
-    ref_stacks=None,  # Deprecated no-op; kept for backward compatibility.
+    material_matrix: np.ndarray,
+    matched_rgb: np.ndarray,
+    lut_rgb: np.ndarray | None = None,  # Deprecated no-op; kept for backward compatibility.
+    ref_stacks: np.ndarray | None = None,  # Deprecated no-op; kept for backward compatibility.
     *,
     mask: np.ndarray | None = None,
-):
+) -> tuple[np.ndarray, np.ndarray]:
     """孤立像素清理：与所有 8 邻域均不同的像素，直接复制邻居众数所在的
     材料堆叠与 RGB，因此则不会凭空造调色板外的新值。
     Replace strict 1-pixel isolates by copying the material stack and RGB

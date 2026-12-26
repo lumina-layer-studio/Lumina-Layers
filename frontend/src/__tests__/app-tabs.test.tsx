@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import type { TabId } from "../types/widget";
 import App from "../App";
@@ -67,7 +67,7 @@ describe("App Widget Toggles", () => {
     expect(screen.queryByTestId("scene3d-mock")).toBeNull();
     fireEvent.click(screen.getByTestId("tab-converter"));
     expect(await screen.findByTestId("scene3d-mock")).toHaveAttribute("data-deferred", "true");
-    expect(screen.getByTestId("panel-controls-toggle")).toBeInTheDocument();
+    expect(screen.getByTestId("studio-workspace")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("tab-converter"));
     expect(screen.getByTestId("scene3d-mock")).toHaveAttribute("data-deferred", "true");
     act(() => indicatorCompletions.at(-1)!("converter"));
@@ -105,20 +105,15 @@ describe("App Widget Toggles", () => {
     fireEvent.click(screen.getByTestId("panel-controls-toggle"));
   }
 
-  it("renders widget toggle buttons only for current tab (converter by default)", async () => {
+  it("renders the Studio inspector and project toolbar instead of the legacy converter widget menu", async () => {
     render(<App />);
     await screen.findByTestId("tab-converter");
-    openWidgetMenu();
-
-    // Converter page widgets (default active tab) should be visible
-    expect(screen.getByTestId("widget-toggle-basic-settings")).toBeInTheDocument();
-    expect(screen.getByTestId("widget-toggle-advanced-settings")).toBeInTheDocument();
-    expect(screen.getByTestId("widget-toggle-action-bar")).toBeInTheDocument();
-    // Other page widgets should NOT be visible on converter tab
-    expect(screen.queryByTestId("widget-toggle-calibration")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("widget-toggle-extractor")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("widget-toggle-lut-manager")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("widget-toggle-five-color")).not.toBeInTheDocument();
+    expect(screen.getByTestId("studio-workspace")).toBeInTheDocument();
+    expect(screen.getByTestId("project-toolbar-import-btn")).toBeVisible();
+    expect(screen.getByTestId("inspector-scope-switch")).toBeVisible();
+    expect(screen.getByTestId("inspector-tab-preview")).toBeVisible();
+    expect(screen.queryByTestId("panel-controls-toggle")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("widget-toggle-basic-settings")).not.toBeInTheDocument();
   });
 
   it("shows the model texture panel toggle only under the Creative Center sub-tab", async () => {
@@ -176,57 +171,48 @@ describe("App Widget Toggles", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("converter tab widgets are visible by default", async () => {
+  it("defaults to the core inspector with all five tabs and layout canvas", async () => {
     render(<App />);
     await screen.findByTestId("tab-converter");
-    openWidgetMenu();
-
-    const basicToggle = screen.getByTestId("widget-toggle-basic-settings");
-    const actionBarToggle = screen.getByTestId("widget-toggle-action-bar");
-
-    expect(basicToggle.className).toContain("bg-blue-50");
-    expect(actionBarToggle.className).toContain("bg-blue-50");
+    const core = screen.getByTestId("inspector-tab-object");
+    expect(core).toHaveAttribute("aria-selected", "true");
+    for (const id of ["advanced", "color", "stack", "preview"]) {
+      expect(screen.getByTestId(`inspector-tab-${id}`)).toHaveAttribute("aria-selected", "false");
+    }
+    expect(screen.getByTestId("studio-layout-stage")).toBeInTheDocument();
   });
 
-  it("toggles widget visibility when toggle button is clicked", async () => {
+  it("switches inspector panels when a tab is clicked", async () => {
     render(<App />);
     await screen.findByTestId("tab-converter");
-    openWidgetMenu();
-
-    const basicToggle = screen.getByTestId("widget-toggle-basic-settings");
-
-    expect(basicToggle.className).toContain("bg-blue-50");
-
-    // Click to hide
-    fireEvent.click(basicToggle);
-
-    expect(basicToggle.className).not.toContain("bg-blue-50");
-    expect(basicToggle.className).toContain("bg-transparent");
+    const core = screen.getByTestId("inspector-tab-object");
+    const advanced = screen.getByTestId("inspector-tab-advanced");
+    fireEvent.click(advanced);
+    expect(core).toHaveAttribute("aria-selected", "false");
+    expect(advanced).toHaveAttribute("aria-selected", "true");
+    expect(document.getElementById(advanced.getAttribute("aria-controls")!)).toBeVisible();
+    expect(document.getElementById(core.getAttribute("aria-controls")!)).not.toBeVisible();
   });
 
-  it("toggles widget back to visible when clicked again", async () => {
+  it("returns to the core inspector on a second tab selection", async () => {
     render(<App />);
     await screen.findByTestId("tab-converter");
-    openWidgetMenu();
-
-    const basicToggle = screen.getByTestId("widget-toggle-basic-settings");
-
-    // Click to hide
-    fireEvent.click(basicToggle);
-    expect(basicToggle.className).toContain("bg-transparent");
-
-    // Click to show again
-    fireEvent.click(basicToggle);
-    expect(basicToggle.className).toContain("bg-blue-50");
+    const core = screen.getByTestId("inspector-tab-object");
+    const advanced = screen.getByTestId("inspector-tab-advanced");
+    fireEvent.click(advanced);
+    fireEvent.click(core);
+    expect(advanced).toHaveAttribute("aria-selected", "false");
+    expect(core).toHaveAttribute("aria-selected", "true");
+    expect(document.getElementById(core.getAttribute("aria-controls")!)).toBeVisible();
   });
 
-  it("renders reset layout button", async () => {
+  it("exposes project undo and redo controls rather than the legacy widget-layout reset", async () => {
     render(<App />);
     await screen.findByTestId("tab-converter");
-    openWidgetMenu();
-
-    const resetButton = screen.getByTestId("widget-reset-layout");
-    expect(resetButton).toBeInTheDocument();
-    expect(resetButton.textContent).toContain("重置布局");
+    expect(screen.getByTestId("project-toolbar-import-btn")).toBeVisible();
+    const toolbar = screen.getByTestId("project-toolbar-import-btn").closest(".studio-toolbar-actions") as HTMLElement;
+    expect(within(toolbar).getByRole("button", { name: "撤销" })).toBeDisabled();
+    expect(within(toolbar).getByRole("button", { name: "重做" })).toBeDisabled();
+    expect(screen.queryByTestId("widget-reset-layout")).not.toBeInTheDocument();
   });
 });

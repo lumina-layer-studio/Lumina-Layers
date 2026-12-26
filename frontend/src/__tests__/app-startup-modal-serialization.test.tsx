@@ -88,7 +88,7 @@ vi.mock("../components/widget/SubTabBar", () => ({ default: () => null }));
 vi.mock("../studio/StudioWorkspacePage", async () => {
   const { default: MaterialPickerDialog } = await import("../components/ui/MaterialPickerDialog");
   return {
-    default: ({ children }: { children: ReactNode }) => {
+    default: function StudioWorkspaceMock({ children }: { children: ReactNode }) {
       const [pickerOpen, setPickerOpen] = useState(false);
       const [selectedMaterials, setSelectedMaterials] = useState<string[]>([
         "jayo/white-pla",

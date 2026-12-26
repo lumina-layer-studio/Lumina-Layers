@@ -55,9 +55,8 @@ def _assert_public_lut_path(path: str) -> None:
     assert not PureWindowsPath(path).is_absolute()
     assert "/Users/" not in path
     assert "C:/Users/" not in path.replace("\\", "/")
+    assert "/example/" not in path
     assert "private" not in path
-    assert "lut-secret" not in path
-    assert "native-secret" not in path
 
 
 def _records_for_event(
@@ -592,14 +591,25 @@ def test_public_lut_path_reference_keeps_known_roots_relative(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     preset_root = tmp_path / "lut-preset"
+    custom_root = tmp_path / "user-custom-luts"
+    cloud_root = tmp_path / "user-cloud-luts"
     preset_path = preset_root / "Brand" / "Visible.json"
+    custom_path = custom_root / "MyCustom.json"
+    cloud_path = cloud_root / "Shared" / "CloudLut.json"
     monkeypatch.setattr(lut_router.LUTManager, "LUT_PRESET_DIR", str(preset_root))
+    monkeypatch.setenv("LUMINA_CUSTOM_LUT_DIR", str(custom_root))
+    monkeypatch.setenv("LUMINA_CLOUD_LUT_DIR", str(cloud_root))
 
     reference_path = get_reference_db_root() / "PLA" / "BambuLab" / "CMYW_008_5L.json"
 
     assert public_lut_path_reference(preset_path) == "lut-preset/Brand/Visible.json"
+    assert public_lut_path_reference(custom_path) == "lut-preset/Custom/MyCustom.json"
+    assert public_lut_path_reference(cloud_path) == "lut-preset/Cloud/Shared/CloudLut.json"
     assert public_lut_path_reference(reference_path).startswith("reference-db/")
     assert not public_lut_path_reference(reference_path).startswith("/")
+    assert public_lut_path_reference(_PRIVATE_ERROR_PATH) == "lut-ref/lut-secret.json"
+    assert public_lut_path_reference(_PRIVATE_ERROR_PATH) == public_lut_path_reference(_PRIVATE_ERROR_PATH)
+    assert public_lut_path_reference(_PRIVATE_WINDOWS_LUT_PATH) == "lut-ref/native-secret.json"
 
 
 def _axis_range() -> SimpleNamespace:
@@ -759,7 +769,10 @@ def test_public_lut_listing_and_catalog_responses_hide_local_paths(
     native_path = catalog_response.json()["native_brand_groups"][0]["db_options"][0]["path"]
     details_catalog_path = details_catalog_response.json()["groups"][0]["items"][0]["path"]
     detail_path = detail_response.json()["path"]
-    assert {listed_path, legacy_path, details_catalog_path, detail_path} == {listed_path}
+    assert {listed_path, legacy_path, details_catalog_path, detail_path} == {
+        "lut-ref/lut-secret.json"
+    }
+    assert native_path == "lut-ref/native-secret.json"
     _assert_public_lut_path(listed_path)
     _assert_public_lut_path(native_path)
 

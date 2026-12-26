@@ -1202,32 +1202,6 @@ class RegionRecipeRequest(BaseModel):
     )
 
 
-class ColorMergePreviewRequest(BaseModel):
-    """Request model for previewing color merge results.
-    预览颜色合并结果的请求模型。
-
-    Used by ``POST /api/convert/merge-colors`` to preview the effect of
-    merging similar colors based on CIELAB distance thresholds.
-    用于 ``POST /api/convert/merge-colors``，预览基于 CIELAB 色差阈值
-    合并相似颜色的效果。
-
-    Attributes:
-        session_id: Active session identifier.
-            Session ID。
-        merge_enable: Whether color merging is enabled.
-            是否启用颜色合并。
-        merge_threshold: CIELAB color difference threshold for merging.
-            CIELAB 色差阈值。
-        merge_max_distance: Maximum pixel distance for merge candidates.
-            最大合并距离 (px)。
-    """
-
-    session_id: str = Field(..., description="Session ID")
-    merge_enable: bool = Field(True, description="启用颜色合并")
-    merge_threshold: float = Field(0.5, ge=0.1, le=5.0, description="CIELAB 色差阈值")
-    merge_max_distance: int = Field(20, ge=5, le=50, description="最大合并距离 (px)")
-
-
 class ColorHighlightRequest(BaseModel):
     """Request model for highlighting all pixels of given colors in the preview.
     高亮预览图中指定颜色所有像素的请求模型。

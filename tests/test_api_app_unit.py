@@ -31,7 +31,6 @@ EXPECTED_PATHS: List[str] = [
     "/api/convert/generate",
     "/api/convert/batch",
     "/api/convert/replace-color",
-    "/api/convert/merge-colors",
 ]
 
 # Material/LUT endpoints are part of the main development baseline again.

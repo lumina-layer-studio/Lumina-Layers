@@ -987,7 +987,7 @@ def generate_8color_board(
     nozzle_size: Optional[str | float] = None,
     device_profile_id: Optional[str] = None,
     build_plate_id: Optional[str] = None,
-):
+) -> tuple[Optional[str], Optional[object], str]:
     """Generate 8-color calibration board page as 3MF.
     生成 8 色校准板单页 3MF 模型。
 
@@ -1007,7 +1007,7 @@ def generate_8color_board(
             "Failed to load 8-color stack data",
             extra={"event": "selected_8color_stack_load_failed", "error_type": type(e).__name__, "error_message": str(e)},
         )
-        return None, None, "[ERROR] Data not found. Run analyze_colors.py first."
+        return None, None, "[ERROR] Selected 8-color stack data not found."
     start = page_index * EIGHT_COLOR_PAGE_CAPACITY
     stacks = all_stacks[start : start + EIGHT_COLOR_PAGE_CAPACITY]
     out_path, _, preview = _generate_8color_board_artifacts(

@@ -1139,18 +1139,6 @@ class ColorReplaceResponse(DynamicMaterialResultResponse):
     selection: SelectionDocumentResponse | None = None
 
 
-class MergePreviewResponse(BaseModel):
-    """颜色合并预览响应。"""
-
-    status: str
-    message: str
-    preview_url: str
-    merge_map: dict[str, str]
-    quality_metric: float
-    colors_before: int
-    colors_after: int
-
-
 class GenerateResponse(BaseModel):
     """3MF 生成响应。"""
 

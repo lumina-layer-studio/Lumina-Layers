@@ -35,7 +35,6 @@ from api.file_registry import FileRegistry
 from api.schemas.converter import (
     ColorHighlightRequest,
     ColorHighlightResponse,
-    ColorMergePreviewRequest,
     ColorReplaceBatchRequest,
     ColorReplaceRequest,
     FreeColorMutationRequest,
@@ -61,7 +60,6 @@ from api.schemas.converter import (
 )
 from api.schemas.responses import (
     ColorReplaceResponse,
-    MergePreviewResponse,
     RecipeOverrideApplyResponse,
     RecipePredictResponse,
     RegionRecipeEntry,
@@ -84,7 +82,6 @@ from api.visible_region_cache import (
     store_visible_region_component_cache,
 )
 from config import LUTMetadata, OUTPUT_DIR, PaletteEntry
-from core.color_merger import ColorMerger
 from core.color_replacement import ColorReplacementManager
 from core.gradient_group_analyzer import REGION_ID_ENCODING_MULTIPLIER
 from core.gradient_region_requantize import requantize_gradient_regions
@@ -6119,117 +6116,6 @@ def _rgb_to_lab(rgb_array: np.ndarray) -> np.ndarray:
     rgb_2d = rgb_array.reshape(1, -1, 3).astype(np.uint8)
     lab_2d = cv2.cvtColor(rgb_2d, cv2.COLOR_RGB2LAB)
     return lab_2d.reshape(-1, 3).astype(np.float64)
-
-
-@router.post("/merge-colors")
-def merge_colors(
-    request: ColorMergePreviewRequest,
-    store: SessionStore = Depends(get_session_store),
-    registry: FileRegistry = Depends(get_file_registry),
-) -> MergePreviewResponse:
-    """Preview the effect of merging similar colors (synchronous).
-    预览合并相似颜色的效果（同步执行）。
-
-    This endpoint is intentionally kept synchronous (no process pool offload)
-    because the computation is lightweight: it operates on the cached palette
-    (typically 3-64 colors) and the cached matched_rgb array from the /preview
-    step. Delta-E calculations involve small NumPy arrays (palette-sized, not
-    image-sized), and pixel replacement uses simple mask operations.
-    The heavy image processing was already completed in the /preview step.
-    此端点有意保持同步执行（不卸载到进程池），因为计算量很小：
-    仅对缓存的调色板（通常 3-64 色）和 /preview 步骤缓存的 matched_rgb 数组操作。
-    Delta-E 计算涉及小型 NumPy 数组（调色板级别，非图像级别），
-    像素替换使用简单的掩码操作。
-    繁重的图像处理已在 /preview 步骤中完成。
-
-    Args:
-        request (ColorMergePreviewRequest): Merge parameters. (合并参数)
-        store (SessionStore): Session store dependency. (会话存储依赖)
-        registry (FileRegistry): File registry dependency. (文件注册表依赖)
-
-    Returns:
-        MergePreviewResponse: Merge result with preview URL and quality metric.
-                              (合并结果及预览 URL 和质量指标)
-
-    Raises:
-        HTTPException(404): Session not found. (会话不存在)
-        HTTPException(409): No preview cache available. (无预览缓存)
-        HTTPException(500): Internal processing error. (内部处理错误)
-    """
-    session_data = _require_session(store, request.session_id)
-    cache = _require_preview_cache_fields(
-        session_data,
-        fields={"matched_rgb", "mask_solid"},
-    )
-
-    try:
-        # Extract palette from preview cache
-        palette = extract_color_palette(cache)
-        colors_before = len(palette)
-        matched_rgb: np.ndarray = cache["matched_rgb"]
-        merged_rgb = matched_rgb
-        merge_map = {}
-        quality = 100.0
-        colors_after = colors_before
-        message = "Color merging disabled"
-
-        if request.merge_enable:
-            # Build merge map using ColorMerger
-            merger = ColorMerger(rgb_to_lab_func=_rgb_to_lab)
-            merge_map = merger.build_merge_map(
-                palette,
-                threshold_percent=request.merge_threshold,
-                max_distance=float(request.merge_max_distance),
-            )
-
-            # Apply merging to matched_rgb
-            merged_rgb = merger.apply_color_merging(matched_rgb, merge_map)
-
-            # Calculate quality metric
-            merged_palette = extract_color_palette(
-                {
-                    "matched_rgb": merged_rgb,
-                    "mask_solid": cache["mask_solid"],
-                }
-            )
-            quality = merger.calculate_quality_metric(palette, merged_palette, merge_map)
-            colors_after = len(merged_palette)
-            message = f"Merged {len(merge_map)} colors"
-
-        # Generate preview PNG
-        preview_bytes = _image_to_png_bytes(merged_rgb)
-        preview_id = registry.register_bytes(request.session_id, preview_bytes, "preview_merged.png")
-
-        # Store merge_map in session
-        store.put(request.session_id, "merge_map", merge_map)
-
-    except HTTPException:
-        raise
-    except REPLACE_HANDLED_ERRORS as e:
-        _handle_core_error(e, "Color merging")
-
-    quality_metric = round(quality, 2)
-    log.info(
-        "merge-colors completed",
-        extra={
-            "event": "converter_merge_colors_done",
-            "session_id": request.session_id,
-            "merge_enabled": request.merge_enable,
-            "colors_before": colors_before,
-            "colors_after": colors_after,
-            "merge_map_count": len(merge_map),
-            "quality_metric": quality_metric,
-        },
-    )
-    return MergePreviewResponse(
-        status="ok",
-        message=message,
-        preview_url=f"/api/files/{preview_id}",
-        merge_map=merge_map,
-        quality_metric=quality_metric,
-        colors_before=colors_before,
-        colors_after=colors_after,
-    )
 
 
 # ---------------------------------------------------------------------------

@@ -13,7 +13,9 @@ export const lutStack: readonly CardFootprint[] = [
   { x: 3, y: 13, width: 64, height: 64, light: true },
 ];
 const stepLayers = [...Array.from({ length: 17 }, (_, i) => i), 25];
+export const MAX_TEXTURE_CACHE_ENTRIES = 2048;
 const textureCache = new Map<string, string>();
+export function calibrationTextureCacheSize(): number { return textureCache.size; }
 
 function boardFace(preview: CalibrationPreview, side: 0 | 1): string {
   const colors = side === 0 ? preview.black : preview.white;
@@ -47,7 +49,7 @@ export function calibrationCardTexture(preview: CalibrationPreview): string {
 function saveTexture(key: string, content: string): string {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80">${content}</svg>`;
   const url = "data:image/svg+xml," + encodeURIComponent(svg);
-  if (textureCache.size >= 512) textureCache.delete(textureCache.keys().next().value!);
+  if (textureCache.size >= MAX_TEXTURE_CACHE_ENTRIES) textureCache.delete(textureCache.keys().next().value!);
   textureCache.set(key, url);
   return url;
 }

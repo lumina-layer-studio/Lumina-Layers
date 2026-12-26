@@ -31,6 +31,7 @@ export function SceneTransitionBridge({
   snapshotKey, getCurrentKey, snapshot, ready, captureRef, onFrameReady,
 }: SceneTransitionBridgeProps) {
   const gl = useThree((state) => state.gl);
+  const scene = useThree((state) => state.scene);
   const camera = useThree((state) => state.camera);
   const controls = useThree((state) => state.controls) as unknown as SnapshotOrbitControls | null;
   const invalidate = useThree((state) => state.invalidate);
@@ -70,13 +71,16 @@ export function SceneTransitionBridge({
         getSceneTransitionSnapshot(getCurrentKey());
         return;
       }
+      if (typeof gl.render === "function") {
+        gl.render(scene, camera);
+      }
       captureSceneTransitionSnapshot(snapshotKey, gl.domElement, camera as THREE.PerspectiveCamera, controls);
     };
     captureRef.current = capture;
     return () => {
       if (captureRef.current === capture) captureRef.current = null;
     };
-  }, [camera, controls, gl, captureRef, getCurrentKey, ready, snapshotKey]);
+  }, [camera, controls, gl, scene, captureRef, getCurrentKey, ready, snapshotKey]);
 
   return null;
 }

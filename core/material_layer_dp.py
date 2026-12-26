@@ -49,7 +49,11 @@ from typing import Any
 import cv2
 import numpy as np
 
-from core.material_color_solver import MaterialParams, linear_to_srgb_float
+from core.material_color_solver import (
+    MAX_OPTICAL_REFLECTANCE,
+    MaterialParams,
+    linear_to_srgb_float,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -113,7 +117,7 @@ class _LayerDpState:
     def result(self) -> LayerDpResult:
         return LayerDpResult(
             recipes=self.recipes,
-            linear_rgb=np.clip(self.colors, 0.0, 1.0),
+            linear_rgb=np.clip(self.colors, 0.0, MAX_OPTICAL_REFLECTANCE),
             switch_counts=self.switches,
             state_cell_lab=self.cell,
             states_per_layer=self.states_per_layer,

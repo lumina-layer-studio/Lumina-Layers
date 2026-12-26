@@ -459,7 +459,12 @@ export default function ColorPreview2D({
   const hoverDelayTimerRef = useRef<number | null>(null);
   const hoverResourceReleaseTimerRef = useRef<number | null>(null);
   const magnifierCanvasRef = useRef<HTMLCanvasElement>(null);
-  const selectionBlinkCanvasRef = useRef<HTMLCanvasElement>(null);
+  const selectionBlinkCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [blinkCanvasEl, setBlinkCanvasEl] = useState<HTMLCanvasElement | null>(null);
+  const handleBlinkCanvasRef = useCallback((node: HTMLCanvasElement | null) => {
+    selectionBlinkCanvasRef.current = node;
+    setBlinkCanvasEl(node);
+  }, []);
   const brushDraftCanvasRef = useRef<HTMLCanvasElement>(null);
   // 多笔累积：每一笔是一条点列。brushStrokesRef 存已抬笔的历史笔，
   // brushPointsRef 存正在画的当前笔；应用时把两者一起提交。
@@ -484,6 +489,7 @@ export default function ColorPreview2D({
   // restart the animation — only the contour data is swapped.
   const blinkTargetsRef = useRef<readonly BlinkRenderTarget[]>([]);
   const blinkTargetsVersionRef = useRef(0);
+  const wakeBlinkLoopRef = useRef<(() => void) | null>(null);
   // 乐观轮廓：点击瞬间用本地 colorContours 立即高亮，待 region-detect 返回
   // 精确连通块轮廓后由 svgContours 的 regionData 分支接管。仅作即时视觉反馈，
   // 不写入 store，不干扰选中/替换逻辑。
@@ -1460,6 +1466,7 @@ export default function ColorPreview2D({
     ) {
       blinkTargetsRef.current = [];
       blinkTargetsVersionRef.current += 1;
+      wakeBlinkLoopRef.current?.();
       return;
     }
 
@@ -1495,6 +1502,7 @@ export default function ColorPreview2D({
         ? []
         : renderTargets;
     blinkTargetsVersionRef.current += 1;
+    wakeBlinkLoopRef.current?.();
   }, [
     selectionBlinkEnabled,
     svgContours,
@@ -1507,7 +1515,7 @@ export default function ColorPreview2D({
   // 只挂一次（依赖不含任何选区状态），每帧从 blinkTargetsRef 读最新轮廓，
   // 版本号变化时才重描轮廓，opacity 每帧照算 → 选区变化不打断周期/相位/频率。
   useEffect(() => {
-    const canvas = selectionBlinkCanvasRef.current;
+    const canvas = blinkCanvasEl;
     if (!canvas || !selectionBlinkEnabled || !previewPixelWidth || !previewPixelHeight) {
       if (canvas) {
         canvas.style.opacity = '0';
@@ -1558,35 +1566,76 @@ export default function ColorPreview2D({
 
     let lastDrawnVersion = -1;
     let animationFrame = 0;
+    let restTimer = 0;
     const blinkPeriodMs = SELECTION_BLINK_ACTIVE_MS + SELECTION_BLINK_REST_MS;
 
+    const cancelScheduled = () => {
+      if (animationFrame) {
+        window.cancelAnimationFrame(animationFrame);
+        animationFrame = 0;
+      }
+      if (restTimer) {
+        window.clearTimeout(restTimer);
+        restTimer = 0;
+      }
+    };
+
     const drawFrame = () => {
+      animationFrame = 0;
+      restTimer = 0;
       const version = blinkTargetsVersionRef.current;
       if (version !== lastDrawnVersion) {
         lastDrawnVersion = version;
         redrawTargets();
       }
-      const hasTargets = blinkTargetsRef.current.length > 0;
-      const phaseMs = performance.now() % blinkPeriodMs;
-      if (!hasTargets || phaseMs >= SELECTION_BLINK_ACTIVE_MS) {
+      if (blinkTargetsRef.current.length === 0) {
         canvas.style.opacity = '0';
-      } else {
-        const progress = phaseMs / SELECTION_BLINK_ACTIVE_MS;
-        const pulse = Math.sin(progress * Math.PI);
-        canvas.style.opacity =
-          pulse < SELECTION_BLINK_MIN_DRAW_ALPHA ? '0' : String(pulse);
+        return;
+      }
+      const phaseMs = performance.now() % blinkPeriodMs;
+      if (phaseMs >= SELECTION_BLINK_ACTIVE_MS) {
+        canvas.style.opacity = '0';
+        restTimer = window.setTimeout(
+          () => {
+            restTimer = 0;
+            animationFrame = window.requestAnimationFrame(drawFrame);
+          },
+          Math.max(1, Math.ceil(blinkPeriodMs - phaseMs)),
+        );
+        return;
+      }
+      const progress = phaseMs / SELECTION_BLINK_ACTIVE_MS;
+      const pulse = Math.sin(progress * Math.PI);
+      canvas.style.opacity =
+        pulse < SELECTION_BLINK_MIN_DRAW_ALPHA ? '0' : String(pulse);
+      animationFrame = window.requestAnimationFrame(drawFrame);
+    };
+
+    const wake = () => {
+      cancelScheduled();
+      if (blinkTargetsRef.current.length === 0) {
+        if (blinkTargetsVersionRef.current !== lastDrawnVersion) {
+          lastDrawnVersion = blinkTargetsVersionRef.current;
+          redrawTargets();
+        }
+        canvas.style.opacity = '0';
+        return;
       }
       animationFrame = window.requestAnimationFrame(drawFrame);
     };
 
-    animationFrame = window.requestAnimationFrame(drawFrame);
+    wakeBlinkLoopRef.current = wake;
+    wake();
     return () => {
-      window.cancelAnimationFrame(animationFrame);
+      if (wakeBlinkLoopRef.current === wake) {
+        wakeBlinkLoopRef.current = null;
+      }
+      cancelScheduled();
       canvas.style.opacity = '0';
       context.clearRect(0, 0, canvas.width, canvas.height);
     };
-    // 仅在开关/画布尺寸变化时重建循环；选区状态（svgContours 等）刻意不在依赖里。
-  }, [selectionBlinkEnabled, previewPixelWidth, previewPixelHeight]);
+    // 仅在画布挂载/开关/尺寸变化时重建循环；选区状态（svgContours 等）刻意不在依赖里。
+  }, [blinkCanvasEl, selectionBlinkEnabled, previewPixelWidth, previewPixelHeight]);
 
   const executeBrushDraft = useCallback(() => {
     const strokes = [...brushStrokesRef.current, brushPointsRef.current]
@@ -1873,7 +1922,7 @@ export default function ColorPreview2D({
     previewPixelWidth && previewPixelHeight ? (
       <>
         <canvas
-          ref={selectionBlinkCanvasRef}
+          ref={handleBlinkCanvasRef}
           data-testid="selection-blink-canvas"
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 h-full w-full"

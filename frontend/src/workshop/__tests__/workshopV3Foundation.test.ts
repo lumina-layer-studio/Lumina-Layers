@@ -365,6 +365,12 @@ describe("Workshop v3 runtime concurrency, revoke-first teardown, no auto option
       reflectance: [0.1, 1.35, 0.8],
     });
     expect(saved.backupKey).toBeNull();
+    await expect(
+      capturedHost!.materials.saveWithBackup("mat-too-high", {
+        name: "Invalid Reflectance",
+        reflectance: [1.3, 2.6, 1.0],
+      }),
+    ).rejects.toThrow(/\[0, 2\.5\]/);
     await capturedHost!.storage.set("k1", { v: 1 });
     const predicted = await capturedHost!.optical.predictBatch([{ r: 4.2, g: 55, b: 200 }]);
     expect(predicted[0].r).toBeCloseTo(12.5, 2);

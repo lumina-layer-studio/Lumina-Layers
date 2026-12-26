@@ -6,7 +6,8 @@ export const HELLO_BAUD_RATE = 115200 as const;
 export const MAX_HELLO_FRAME_BYTES = 1024;
 export const MAX_HELLO_TOTAL_BYTES = 8192;
 export const MAX_HANDOFF_BUFFER_BYTES = 256 * 1024;
-export const HELLO_TIMEOUT_MS = 500;
+export const HELLO_TIMEOUT_MS = 2500;
+export const HELLO_RETRY_DELAY_MS = 1100;
 export const MAX_HELLO_JSON_DEPTH = 4;
 
 // Strict lowercase ASCII namespaced identifiers (no wildcards, regexes, URLs, or scripts).
@@ -233,6 +234,24 @@ export function parseHelloResponseLine(lineBytes: Uint8Array, expectedChallenge:
   };
 }
 
+function decodePreHandshakeLine(
+  lineBytes: Uint8Array,
+  expectedChallenge: string,
+): ParseHelloLineResult {
+  if (lineBytes.byteLength === 0) return { status: "ignore" };
+  if (lineBytes.byteLength > MAX_HELLO_FRAME_BYTES) return { status: "invalid" };
+  const direct = parseHelloResponseLine(lineBytes, expectedChallenge);
+  if (direct.status !== "invalid") return direct;
+  for (let idx = 1; idx < lineBytes.byteLength; idx += 1) {
+    if (lineBytes[idx] === 0x7b) {
+      const candidate = parseHelloResponseLine(lineBytes.subarray(idx), expectedChallenge);
+      if (candidate.status !== "invalid") return candidate;
+    }
+  }
+  const lossyText = new TextDecoder("utf-8", { fatal: false }).decode(lineBytes);
+  return lossyText.includes(HELLO_PROTOCOL) ? { status: "invalid" } : { status: "ignore" };
+}
+
 export type HelloStreamStep =
   | { status: "pending" }
   | { status: "identified"; identity: HelloIdentity; trailingBytes: Uint8Array }
@@ -306,7 +325,9 @@ export class HelloStreamDecoder {
         }
         const lineBytes = new Uint8Array(this.lineBuffer);
         this.lineBuffer = [];
-        const result = parseHelloResponseLine(lineBytes, this.expectedChallenge);
+        const result = this.matchedIdentity === null
+          ? decodePreHandshakeLine(lineBytes, this.expectedChallenge)
+          : parseHelloResponseLine(lineBytes, this.expectedChallenge);
         if (result.status === "invalid") {
           // Once a valid hello_ack has already been matched, non-hello business data
           // (including binary payloads) MUST NOT be misclassified as invalid_protocol;

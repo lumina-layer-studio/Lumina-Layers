@@ -1,7 +1,11 @@
 import ButtonContent from "../ui/ButtonContent";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useSlicerStore, type SlicerLaunchContext } from "../../stores/slicerStore";
+import {
+  pickFallbackInstalledSlicer,
+  useSlicerStore,
+  type SlicerLaunchContext,
+} from "../../stores/slicerStore";
 import { useConverterStore } from "../../stores/converter";
 import { useProjectUi } from "../../project/controller";
 import type { GeneratedArtifactHandler } from "../../stores/converter/types";
@@ -126,6 +130,9 @@ export function getSlicerLinkHint(
   }
 
   if (!preferredInstalled) {
+    if (preferredSlicerId === "bambu_studio" && selectedSlicerId && selectedSlicerName) {
+      return null;
+    }
     return t("slicer_preferred_missing").replace("{name}", preferredSlicerName);
   }
 
@@ -150,8 +157,14 @@ function resolveActiveSlicer(
   const preferredInstalledSlicer = preferredDetectedSlicerId
     ? slicers.find((slicer) => slicer.id === preferredDetectedSlicerId) ?? null
     : null;
-  if (preferredDetectedSlicerId) {
+  if (preferredInstalledSlicer) {
     return preferredInstalledSlicer;
+  }
+  if (preferredDetectedSlicerId === "bambu_studio") {
+    return pickFallbackInstalledSlicer(slicers, selectedSlicerId);
+  }
+  if (preferredDetectedSlicerId) {
+    return null;
   }
 
   const selectedSlicer = selectedSlicerId
@@ -301,6 +314,14 @@ export default function SlicerSelector({
 
   useEffect(() => {
     if (!preferredInstalledSlicer) {
+      if (
+        preferredDetectedSlicerId === "bambu_studio" &&
+        activeSlicer &&
+        selectedSlicerId !== activeSlicer.id
+      ) {
+        setSelectedSlicerId(activeSlicer.id);
+        return;
+      }
       if (syncedSlicerSoftwareRef.current === slicerSoftware) {
         syncedSlicerSoftwareRef.current = null;
       }

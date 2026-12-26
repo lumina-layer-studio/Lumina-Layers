@@ -154,6 +154,20 @@ describe("detectSlicers", () => {
     expect(useSlicerStore.getState().selectedSlicerId).toBeNull();
   });
 
+  it("默认 Bambu Studio 未安装但本机装有 OrcaSlicer 等切片软件时自动选中首选已装软件", async () => {
+    mockDetect.mockResolvedValue({
+      slicers: [
+        { id: "anycubic_slicer_next", display_name: "Anycubic Slicer Next", exe_path: null },
+        { id: "orca_slicer", display_name: "OrcaSlicer", exe_path: null },
+      ],
+    });
+
+    await useSlicerStore.getState().detectSlicers();
+
+    expect(useSlicerStore.getState().selectedSlicerId).toBe("orca_slicer");
+    expect(useSettingsStore.getState().slicerSoftware).toBe("OrcaSlicer");
+  });
+
   it("合并已保存的手动切片软件路径", async () => {
     useSettingsStore.setState({
       ...DEFAULT_SETTINGS,

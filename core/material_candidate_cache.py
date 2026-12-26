@@ -53,6 +53,7 @@ from core.material_candidate_sampling import (
 )
 from core.material_color_solver import (
     ColorSuggestion,
+    MAX_OPTICAL_REFLECTANCE,
     MaterialParams,
     _greedy_lab_spacing_dedup,
     _compute_material_affines,
@@ -373,7 +374,7 @@ def _predict_candidate_linear(
         output[start:end] = colors
         start = end
 
-    return np.clip(output, 0.0, 1.0)
+    return np.clip(output, 0.0, MAX_OPTICAL_REFLECTANCE)
 
 
 def _predict_candidate_srgb_lab(

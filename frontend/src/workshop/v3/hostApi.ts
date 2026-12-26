@@ -222,6 +222,8 @@ export interface ManagedV3HostApi {
   revokeAndCleanup(): Promise<void>;
 }
 
+export const MAX_OPTICAL_REFLECTANCE = 2.5;
+
 function validateMaterialPayload(payload: Record<string, unknown>): void {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     throw new Error("Material payload must be a JSON object");
@@ -234,10 +236,10 @@ function validateMaterialPayload(payload: Record<string, unknown>): void {
       throw new Error("Material reflectance must be an array");
     }
     for (const val of payload.reflectance) {
-      if (typeof val !== "number" || !Number.isFinite(val) || val < 0) {
-        throw new Error("Material reflectance entries must be finite non-negative numbers");
+      if (typeof val !== "number" || !Number.isFinite(val) || val < 0 || val > MAX_OPTICAL_REFLECTANCE) {
+        throw new Error(`Material reflectance entries must be finite numbers in [0, ${MAX_OPTICAL_REFLECTANCE}]`);
       }
-      // Values > 1.0 (fluorescence) are explicitly preserved and NEVER clamped.
+      // Values in (1.0, 2.5] (fluorescence / super-white) are preserved and never clamped.
     }
   }
 }

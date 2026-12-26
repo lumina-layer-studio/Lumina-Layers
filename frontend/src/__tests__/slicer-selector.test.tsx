@@ -540,6 +540,53 @@ describe("SlicerSelector settings linkage", () => {
     expect(screen.getByRole("button", { name: "下载 3MF" })).toBeInTheDocument();
   });
 
+  it("auto-selects installed OrcaSlicer instead of graying out when default Bambu Studio is absent", async () => {
+    useSettingsStore.setState({
+      ...DEFAULT_SETTINGS,
+      slicerSoftware: "BambuStudio",
+      lastSlicerId: null,
+    });
+    useSlicerStore.setState({
+      slicers: [
+        {
+          id: "orca_slicer",
+          display_name: "OrcaSlicer",
+          exe_path: "/Applications/OrcaSlicer.app",
+        },
+      ],
+      selectedSlicerId: null,
+    });
+
+    render(
+      <I18nProvider>
+        <SlicerSelector
+          threemfDiskPath="/tmp/calibration.3mf"
+          downloadUrl="/api/files/calibration"
+          canSubmit
+          onAutoGenerate={async () => "/tmp/calibration.3mf"}
+        />
+      </I18nProvider>,
+    );
+
+    const openButton = screen.getByRole("button", {
+      name: "在 OrcaSlicer 中打开",
+    });
+    expect(openButton).toBeEnabled();
+    expect(openButton.className).not.toContain("bg-slate-600");
+    expect(
+      screen.queryByText(/未检测到 Bambu Studio/),
+    ).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(useSlicerStore.getState().selectedSlicerId).toBe("orca_slicer");
+    });
+    fireEvent.click(openButton);
+    await waitFor(() => {
+      expect(launchSlicer).toHaveBeenCalledWith(
+        expect.objectContaining({ slicer_id: "orca_slicer" }),
+      );
+    });
+  });
+
   it.each([
     { isDetecting: false, largeFormat: false, hintCount: 1 },
     { isDetecting: true, largeFormat: false, hintCount: 0 },

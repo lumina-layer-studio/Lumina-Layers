@@ -1,5 +1,6 @@
 import {
   HELLO_BAUD_RATE,
+  HELLO_RETRY_DELAY_MS,
   HELLO_TIMEOUT_MS,
   MAX_HANDOFF_BUFFER_BYTES,
   HelloStreamDecoder,
@@ -414,6 +415,7 @@ export class WorkshopSerialCoordinator {
     return new Promise<HelloProbeOutcome>((resolve) => {
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | null = null;
+      let retryTimer: ReturnType<typeof setTimeout> | null = null;
       let conflictTimer: ReturnType<typeof setTimeout> | null = null;
       let unsub: (() => void) | null = null;
       let matchedIdentity: { deviceModel: string; pluginIdHint: string | null } | null = null;
@@ -445,6 +447,7 @@ export class WorkshopSerialCoordinator {
         if (settled) return;
         settled = true;
         if (timer) clearTimeout(timer);
+        if (retryTimer) clearTimeout(retryTimer);
         if (conflictTimer) clearTimeout(conflictTimer);
         probeAbort.abort();
         unsub?.();
@@ -462,6 +465,7 @@ export class WorkshopSerialCoordinator {
         if (settled || !matchedIdentity) return;
         settled = true;
         if (timer) clearTimeout(timer);
+        if (retryTimer) clearTimeout(retryTimer);
         if (conflictTimer) clearTimeout(conflictTimer);
         unsub?.();
         options.signal?.removeEventListener("abort", onAbort);
@@ -574,6 +578,10 @@ export class WorkshopSerialCoordinator {
                 clearTimeout(timer);
                 timer = null;
               }
+              if (retryTimer) {
+                clearTimeout(retryTimer);
+                retryTimer = null;
+              }
               // Keep listening briefly to catch cross-chunk conflicting hello_ack frames
               // before committing and unsubscribing; if a second hello has started,
               // extend up to bounded `partialFrameMaxWaitMs` so it finishes before commit.
@@ -587,20 +595,31 @@ export class WorkshopSerialCoordinator {
         }
       });
 
+      const sendHelloFrame = () => {
+        void lease.write(frameBytes, probeAbort.signal).catch((err) => {
+          if (settled) return;
+          const code = err instanceof Error ? (err.message as SerialErrorCode) : "serial_write_failed";
+          if (code === "serial_operation_timeout") {
+            finishAndClose({ status: "unidentified", reason: "no_response" });
+          } else {
+            finishAndClose({ status: "error", error: code });
+          }
+        });
+      };
+
       timer = setTimeout(() => {
         finishAndClose({ status: "unidentified", reason: "no_response" });
       }, timeoutMs);
 
-      // Send ONE single UTF-8 JSONL hello frame, no retries; bound by probeAbort.signal.
-      void lease.write(frameBytes, probeAbort.signal).catch((err) => {
-        if (settled) return;
-        const code = err instanceof Error ? (err.message as SerialErrorCode) : "serial_write_failed";
-        if (code === "serial_operation_timeout") {
-          finishAndClose({ status: "unidentified", reason: "no_response" });
-        } else {
-          finishAndClose({ status: "error", error: code });
-        }
-      });
+      if (timeoutMs > HELLO_RETRY_DELAY_MS) {
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          if (settled || matchedIdentity !== null || decoder.hasPendingPartialProtocolFrame()) return;
+          sendHelloFrame();
+        }, HELLO_RETRY_DELAY_MS);
+      }
+
+      sendHelloFrame();
     });
   }
 

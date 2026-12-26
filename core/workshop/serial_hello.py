@@ -145,6 +145,28 @@ def parse_hello_response_line(
     return HelloIdentity(device_model=device_model, plugin_id_hint=plugin_id_hint)
 
 
+def _decode_pre_handshake_line(
+    line_bytes: bytes,
+    expected_challenge: str,
+) -> HelloIdentity | None:
+    if not line_bytes:
+        return None
+    try:
+        return parse_hello_response_line(line_bytes, expected_challenge)
+    except HelloProtocolError as exc:
+        if exc.code != "invalid_protocol":
+            raise
+        for idx in range(1, len(line_bytes)):
+            if line_bytes[idx] == 0x7B:
+                try:
+                    return parse_hello_response_line(line_bytes[idx:], expected_challenge)
+                except HelloProtocolError:
+                    continue
+        if HELLO_PROTOCOL in line_bytes.decode("utf-8", errors="ignore"):
+            raise
+        return None
+
+
 class HelloStreamDecoder:
     """Bounded streaming JSONL decoder for single-shot hardware hello probing."""
 
@@ -177,7 +199,11 @@ class HelloStreamDecoder:
                 line = bytes(self._buffer)
                 self._buffer.clear()
                 try:
-                    identity = parse_hello_response_line(line, self._expected_challenge)
+                    identity = (
+                        _decode_pre_handshake_line(line, self._expected_challenge)
+                        if self._matched is None
+                        else parse_hello_response_line(line, self._expected_challenge)
+                    )
                 except HelloProtocolError as exc:
                     return HelloParseOutcome(status="error", error_code=exc.code)
                 if identity is not None:

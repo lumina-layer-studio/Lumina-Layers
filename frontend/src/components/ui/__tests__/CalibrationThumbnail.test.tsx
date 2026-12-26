@@ -3,6 +3,11 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import CalibrationThumbnail from "../CalibrationThumbnail";
 import { LibraryIdentity } from "../LibraryDetails";
+import {
+  MAX_TEXTURE_CACHE_ENTRIES,
+  calibrationCardTexture,
+  calibrationTextureCacheSize,
+} from "../../../utils/calibrationCardArtwork";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -216,5 +221,18 @@ describe("calibration card interaction", () => {
     expect(queued.size).toBe(1);
     unmount();
     expect(queued.size).toBe(0);
+  });
+
+  it("retains 800 distinct material card textures without cache eviction thrash", () => {
+    expect(MAX_TEXTURE_CACHE_ENTRIES).toBeGreaterThanOrEqual(2048);
+    for (let i = 0; i < 800; i += 1) {
+      const hex = `#${i.toString(16).padStart(6, "0")}`;
+      calibrationCardTexture({
+        kind: "measured",
+        black: ["#101010", hex],
+        white: ["#f4f4f4", hex],
+      });
+    }
+    expect(calibrationTextureCacheSize()).toBeGreaterThanOrEqual(800);
   });
 });

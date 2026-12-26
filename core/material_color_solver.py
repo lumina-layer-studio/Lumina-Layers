@@ -92,6 +92,9 @@ class MaterialParams:
     material_id: str | None = None
     revision_id: str | None = None
     content_hash: str | None = None
+    # Optional fitted cross-channel coupling.  Older archives omit it and
+    # retain the diagonal Beer--Lambert model.
+    coupling: np.ndarray | None = None
 
 
 # ---------------------------------------------------------------------------

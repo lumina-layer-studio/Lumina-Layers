@@ -23,6 +23,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from config import MODELS_DIR, PrinterConfig
+from core.print_layers import planar_calibration_export_settings
 
 _log = logging.getLogger(__name__)
 
@@ -459,6 +460,7 @@ def generate_material_recipe_swatch(
     output_filename = f"MaterialRecipeSwatch_{n}x_{timestamp}.3mf"
     output_path = os.path.join(MODELS_DIR, output_filename)
 
+    face = "double" if is_double else ("up" if face_up else "down")
     try:
         # 无原图，封面走静默占位（不发 WARNING）
         export_scene_with_bambu_metadata(
@@ -467,20 +469,13 @@ def generate_material_recipe_swatch(
             slot_names=valid_slot_names,
             material_types={name: material_types[name] for name in valid_slot_names},
             preview_colors=preview_colors,
-            settings={
-                "layer_height": str(layer_h),
-                "initial_layer_height": str(layer_h),
-                "wall_loops": "1",
-                "top_shell_layers": "1" if face_up else "0",
-                **({"top_surface_pattern": "monotonicline"} if face_up else {}),
-                "bottom_shell_layers": "1",
-                "bottom_surface_pattern": "monotonicline",
-                "elefant_foot_compensation": "0",
-                "sparse_infill_density": "100%",
-                "sparse_infill_pattern": "zig-zag",
-            },
+            settings=planar_calibration_export_settings(
+                layer_height_mm=layer_h,
+                optical_layers=max_layers,
+                face=face,
+            ),
             color_mode="Merged",
-            face_orientation="double" if is_double else ("up" if face_up else "down"),
+            face_orientation=face,
             printer_id=printer_id,
             slicer=slicer,
             nozzle_size=nozzle_size,

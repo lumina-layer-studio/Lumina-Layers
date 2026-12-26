@@ -457,3 +457,35 @@ def test_read_export_warnings_isolates_invalid_utf8_plate_from_valid_plates(tmp_
     assert writer_module.read_export_warnings(single_mixed) == [
         writer_module.ANYCUBIC_FINE_LAYER_NOTICE
     ]
+
+
+def test_surface_export_plan_always_emits_initial_layer_and_only_uses_coating_face_down() -> None:
+    from core.print_layers import resolve_export_plan
+
+    uncoated = resolve_export_plan({
+        "surface_overlay_enabled": True,
+        "layer_height_mm": 0.04,
+    })
+    assert uncoated.layer_settings() == {
+        "layer_height": "0.04",
+        "initial_layer_height": "0.04",
+    }
+
+    coated_down = resolve_export_plan({
+        "surface_overlay_enabled": True,
+        "layer_height_mm": 0.08,
+        "enable_coating": True,
+        "coating_height_mm": 0.16,
+        "bambu_face_orientation": "down",
+    })
+    assert coated_down.layer_settings()["initial_layer_height"] == "0.16"
+
+    coated_up = resolve_export_plan({
+        "surface_overlay_enabled": True,
+        "layer_height_mm": 0.08,
+        "enable_coating": True,
+        "coating_height_mm": 0.16,
+        "bambu_face_orientation": "up",
+    })
+    assert coated_up.layer_settings()["initial_layer_height"] == "0.08"
+

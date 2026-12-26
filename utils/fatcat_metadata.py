@@ -1044,12 +1044,25 @@ def template_projection_error(
 
 def _machine_difference_index(project: Mapping[str, Any], slicer_id: str | None) -> int | None:
     scopes = project.get("different_settings_to_system")
-    if slicer_id == "AnycubicSlicerNext":
-        # PresetBundle reads process at 0, one scope per filament colour,
+    if slicer_id in {"AnycubicSlicerNext", "FlashStudio"}:
+        # PresetBundle reads process at 0, one scope per filament slot,
         # then the printer. Native templates may omit trailing empty scopes.
-        colors = project.get("filament_colour")
-        return len(colors) + 1 if isinstance(colors, list) and colors else None
+        slots = project.get("filament_colour") or project.get("filament_settings_id")
+        if isinstance(slots, list) and slots:
+            return len(slots) + 1
     return len(scopes) - 1 if isinstance(scopes, list) and len(scopes) >= 2 else None
+
+
+def preserve_flashstudio_machine_overrides(project: dict[str, Any], *, slicer_id: str | None = None) -> None:
+    """Keep multi-extruder FlashForge flags intact when opened in OrcaSlicer."""
+    if (
+        slicer_id == "FlashStudio"
+        and str(project.get("ooze_prevention")) == "1"
+        and str(project.get("single_extruder_multi_material")) == "0"
+    ):
+        index = _machine_difference_index(project, slicer_id)
+        if index is not None:
+            _register_difference(project, index, "single_extruder_multi_material")
 
 
 def has_machine_layer_minimum(project: Mapping[str, Any], *, slicer_id: str) -> bool:

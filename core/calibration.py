@@ -10,7 +10,7 @@ import json
 import os
 import logging
 import math
-from typing import Optional
+from typing import Any, Optional
 import itertools
 import zipfile
 from functools import lru_cache
@@ -52,6 +52,7 @@ from core.lut_card_layout import (
     resolve_lut_layout,
 )
 from core.naming import generate_calibration_filename
+from core.print_layers import planar_calibration_export_settings
 from utils import Stats
 from utils.bambu_3mf_writer import export_scene_with_bambu_metadata
 
@@ -187,7 +188,7 @@ def generate_calibration_board(
     nozzle_size: Optional[str | float] = None,
     device_profile_id: Optional[str] = None,
     build_plate_id: Optional[str] = None,
-):
+) -> tuple[str, list[Image.Image], str]:
     """
     Generate a 1024-color calibration board as 3MF.
 
@@ -283,17 +284,9 @@ def generate_calibration_board(
         slot_names=slot_names,
         preview_colors=preview_colors,
         material_types={name: "PLA Basic" for name in slot_names},
-        settings={
-            "layer_height": "0.08",
-            "initial_layer_height": "0.08",
-            "wall_loops": "1",
-            "top_shell_layers": "0",
-            "bottom_shell_layers": "1",
-            "bottom_surface_pattern": "monotonicline",
-            "elefant_foot_compensation": "0",
-            "sparse_infill_density": "100%",
-            "sparse_infill_pattern": "zig-zag",
-        },
+        settings=planar_calibration_export_settings(
+            optical_layers=PrinterConfig.COLOR_LAYERS,
+        ),
         color_mode=color_mode,
         cover_source=None,
         **_export_device_kwargs(printer_id, slicer, nozzle_size, device_profile_id, build_plate_id),
@@ -435,18 +428,18 @@ def get_top_1296_colors():
 
 
 def generate_smart_board(
-    block_size_mm=5.0,
-    gap_mm=0.8,
+    block_size_mm: float = 5.0,
+    gap_mm: float = 0.8,
     *,
-    color_conf=None,
-    corner_colors=None,
+    color_conf: Optional[dict[str, Any]] = None,
+    corner_colors: Optional[tuple[int, int, int, int]] = None,
     backing_thickness_mm: Optional[float] = None,
     printer_id: str = DEFAULT_PRINTER_ID,
     slicer: str = DEFAULT_SLICER_ID,
     nozzle_size: Optional[str | float] = None,
     device_profile_id: Optional[str] = None,
     build_plate_id: Optional[str] = None,
-):
+) -> tuple[str, list[Image.Image], str]:
     """Generate Lumina Smart 1296 (6-Color) calibration board with 38x38 border layout.
     生成 Lumina Smart 1296（6色）校准板（38×38 边框布局）。
 
@@ -595,17 +588,9 @@ def generate_smart_board(
         slot_names=slot_names,
         preview_colors=preview_colors,
         material_types={name: "PLA Basic" for name in slot_names},
-        settings={
-            "layer_height": "0.08",
-            "initial_layer_height": "0.08",
-            "wall_loops": "1",
-            "top_shell_layers": "0",
-            "bottom_shell_layers": "1",
-            "bottom_surface_pattern": "monotonicline",
-            "elefant_foot_compensation": "0",
-            "sparse_infill_density": "100%",
-            "sparse_infill_pattern": "zig-zag",
-        },
+        settings=planar_calibration_export_settings(
+            optical_layers=color_layers,
+        ),
         color_mode=color_mode_label,
         cover_source=None,
         **_export_device_kwargs(printer_id, slicer, nozzle_size, device_profile_id, build_plate_id),
@@ -892,17 +877,9 @@ def _generate_8color_board_artifacts(
         slot_names=conf["slots"],
         preview_colors=conf["preview"],
         material_types={name: "PLA Basic" for name in conf["slots"]},
-        settings={
-            "layer_height": "0.08",
-            "initial_layer_height": "0.08",
-            "wall_loops": "1",
-            "top_shell_layers": "0",
-            "bottom_shell_layers": "1",
-            "bottom_surface_pattern": "monotonicline",
-            "elefant_foot_compensation": "0",
-            "sparse_infill_density": "100%",
-            "sparse_infill_pattern": "zig-zag",
-        },
+        settings=planar_calibration_export_settings(
+            optical_layers=PrinterConfig.COLOR_LAYERS,
+        ),
         color_mode="8-Color",
         cover_source=None,
         **_export_device_kwargs(printer_id, slicer, nozzle_size, device_profile_id, build_plate_id),
@@ -1090,16 +1067,16 @@ def generate_8color_batch_zip(
 
 
 def generate_bw_calibration_board(
-    block_size_mm=5.0,
-    gap_mm=0.8,
-    backing_color="White",
+    block_size_mm: float = 5.0,
+    gap_mm: float = 0.8,
+    backing_color: str = "White",
     backing_thickness_mm: Optional[float] = None,
     printer_id: str = DEFAULT_PRINTER_ID,
     slicer: str = DEFAULT_SLICER_ID,
     nozzle_size: Optional[str | float] = None,
     device_profile_id: Optional[str] = None,
     build_plate_id: Optional[str] = None,
-):
+) -> tuple[str, list[Image.Image], str]:
     """
     Generate Black & White (2-Color) calibration board with 8x8 border layout.
 
@@ -1243,17 +1220,9 @@ def generate_bw_calibration_board(
         slot_names=slot_names,
         preview_colors=preview_colors,
         material_types={name: "PLA Basic" for name in slot_names},
-        settings={
-            "layer_height": "0.08",
-            "initial_layer_height": "0.08",
-            "wall_loops": "1",
-            "top_shell_layers": "0",
-            "bottom_shell_layers": "1",
-            "bottom_surface_pattern": "monotonicline",
-            "elefant_foot_compensation": "0",
-            "sparse_infill_density": "100%",
-            "sparse_infill_pattern": "zig-zag",
-        },
+        settings=planar_calibration_export_settings(
+            optical_layers=color_layers,
+        ),
         color_mode="BW",
         cover_source=None,
         **_export_device_kwargs(printer_id, slicer, nozzle_size, device_profile_id, build_plate_id),
@@ -1813,17 +1782,9 @@ def _generate_5color_base_page(
         slot_names=slot_names[:4],
         preview_colors=preview_colors,
         material_types={name: "PLA Basic" for name in slot_names[:4]},
-        settings={
-            "layer_height": "0.08",
-            "initial_layer_height": "0.08",
-            "wall_loops": "1",
-            "top_shell_layers": "0",
-            "bottom_shell_layers": "1",
-            "bottom_surface_pattern": "monotonicline",
-            "elefant_foot_compensation": "0",
-            "sparse_infill_density": "100%",
-            "sparse_infill_pattern": "zig-zag",
-        },
+        settings=planar_calibration_export_settings(
+            optical_layers=PrinterConfig.COLOR_LAYERS,
+        ),
         color_mode="5-Color Extended",
         cover_source=None,
         **_export_device_kwargs(printer_id, slicer, nozzle_size, device_profile_id, build_plate_id),
@@ -1842,17 +1803,17 @@ def _generate_5color_base_page(
 
 
 def _generate_5color_extended_page(
-    block_size_mm,
-    gap_mm,
-    preview_colors,
-    slot_names,
+    block_size_mm: float,
+    gap_mm: float,
+    preview_colors: dict[int, list[int]],
+    slot_names: list[str],
     backing_thickness_mm: Optional[float] = None,
     printer_id: str = DEFAULT_PRINTER_ID,
     slicer: str = DEFAULT_SLICER_ID,
     nozzle_size: Optional[str | float] = None,
     device_profile_id: Optional[str] = None,
     build_plate_id: Optional[str] = None,
-):
+) -> tuple[str, list[Image.Image], str]:
     """Generate Page 2: Extended 1444 colors (6-layer with Black).
 
     Features:
@@ -1953,17 +1914,9 @@ def _generate_5color_extended_page(
         slot_names=slot_names,
         preview_colors=preview_colors,
         material_types={name: "PLA Basic" for name in slot_names},
-        settings={
-            "layer_height": "0.08",
-            "initial_layer_height": "0.08",
-            "wall_loops": "1",
-            "top_shell_layers": "0",
-            "bottom_shell_layers": "1",
-            "bottom_surface_pattern": "monotonicline",
-            "elefant_foot_compensation": "0",
-            "sparse_infill_density": "100%",
-            "sparse_infill_pattern": "zig-zag",
-        },
+        settings=planar_calibration_export_settings(
+            optical_layers=color_layers,
+        ),
         color_mode="5-Color Extended",
         cover_source=None,
         **_export_device_kwargs(printer_id, slicer, nozzle_size, device_profile_id, build_plate_id),

@@ -174,3 +174,56 @@ def test_native_svg_project_uses_nozzle_first_layer_infill_width(
     assert project["print_settings_id"] == project["default_print_profile"]
     assert _INFILL in project["different_settings_to_system"][0].split(";")
     assert project["prime_tower_line_width"] == factory_tower_width
+
+
+@pytest.mark.parametrize(
+    ("nozzle", "expected_vector", "expected_line", "expected_initial"),
+    [
+        ("0.2", "0.22", "0.22", "0.25"),
+        ("0.25", "0.27", "0.27", "0.27"),
+        ("0.4", "0.42", "0.42", "0.42"),
+        ("0.6", "0.62", "0.62", "0.62"),
+        ("0.8", "0.82", "0.82", "0.82"),
+        ("-0.4", "0.42", "0.42", "0.42"),
+        ("nan", "0.42", "0.42", "0.42"),
+    ],
+)
+def test_all_nozzle_diameters_resolve_consistent_line_and_initial_widths(
+    nozzle: str,
+    expected_vector: str,
+    expected_line: str,
+    expected_initial: str,
+) -> None:
+    from core.machine_process_overlay import build_lumina_process_settings
+    from core.print_layers import resolve_vector_line_width_mm
+
+    assert resolve_vector_line_width_mm(nozzle) == expected_vector
+    process = build_lumina_process_settings({}, nozzle_size=nozzle, slicer_id="BambuStudio")
+    assert process["line_width"] == expected_line
+    assert process["initial_layer_line_width"] == expected_initial
+
+
+def test_align_native_initial_layer_infill_width_handles_quarter_and_large_nozzles() -> None:
+    from core.machine_process_overlay import align_native_initial_layer_infill_width
+
+    quarter = {"initial_layer_infill_line_width": "0.25", "different_settings_to_system": ["layer_height"]}
+    align_native_initial_layer_infill_width(quarter, "0.25", "FlashStudio")
+    assert quarter["initial_layer_infill_line_width"] == "0.27"
+    assert _INFILL in quarter["different_settings_to_system"][0].split(";")
+
+    large = {"initial_layer_infill_line_width": "0.62", "different_settings_to_system": ["layer_height"]}
+    align_native_initial_layer_infill_width(large, "0.6", "BambuStudio")
+    assert large["initial_layer_infill_line_width"] == "0.62"
+    assert _INFILL not in large["different_settings_to_system"][0].split(";")
+
+    mismatch_large = {"initial_layer_infill_line_width": "0.75", "different_settings_to_system": ["layer_height"]}
+    align_native_initial_layer_infill_width(mismatch_large, "0.8", "OrcaSlicer")
+    assert mismatch_large["initial_layer_infill_line_width"] == "0.82"
+    assert _INFILL in mismatch_large["different_settings_to_system"][0].split(";")
+
+    untouched = {"initial_layer_infill_line_width": "0.42", "different_settings_to_system": ["layer_height"]}
+    for invalid in ("0", "-0.2", float("nan"), float("inf")):
+        align_native_initial_layer_infill_width(untouched, invalid, "BambuStudio")
+    assert untouched["initial_layer_infill_line_width"] == "0.42"
+    assert _INFILL not in untouched["different_settings_to_system"][0].split(";")
+

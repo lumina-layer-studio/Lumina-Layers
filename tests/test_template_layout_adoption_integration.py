@@ -216,9 +216,7 @@ def test_preflight_uses_the_writer_projection_for_each_print_project(tmp_path, m
     resolve_export_material_selection(params, source_context=source)
     assert len(captured) == 1
 
-    native_settings = {"layer_height": "0.04"}
-    if route != "surface":
-        native_settings["initial_layer_height"] = "0.04"
+    native_settings = {"layer_height": "0.04", "initial_layer_height": "0.04"}
     if route == "vector":
         native_settings.update(line_width="0.42", initial_layer_line_width="0.42")
     expected_indices = [0] if route == "separate_backing" else list(range(9))

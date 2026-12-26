@@ -46,7 +46,7 @@ def rebuild_dynamic_material_after_replacement(
     substrate: str,
     min_layer_count: int,
     max_layer_count: int,
-    delta_e00_tolerance: float,
+    cam16_ucs_tolerance: float,
     region_masks: dict[str, np.ndarray] | None = None,
     recipe_overrides: list[dict] | None = None,
     existing_solver_info: dict | None = None,
@@ -67,7 +67,7 @@ def rebuild_dynamic_material_after_replacement(
         substrate: Optical substrate identifier. 光学基底标识。
         min_layer_count: Minimum effective layer count. 最小有效层数。
         max_layer_count: Maximum and printed layer count. 最大及打印层数。
-        delta_e00_tolerance: Allowed exact-match sacrifice. 允许的精确色差牺牲。
+        cam16_ucs_tolerance: Allowed exact-match sacrifice. 允许的精确色差牺牲。
         region_masks: Manual-region masks keyed by region id. 按区域 ID 保存的手动掩码。
         recipe_overrides: Stored manual recipe overrides. 已保存的手动配方覆盖。
         existing_solver_info: Solver metadata to preserve. 需要保留的求解元数据。
@@ -127,7 +127,7 @@ def rebuild_dynamic_material_after_replacement(
         substrate=substrate,
         min_layer_count=min_layer_count,
         max_layer_count=max_layer_count,
-        delta_e00_tolerance=delta_e00_tolerance,
+        cam16_ucs_tolerance=cam16_ucs_tolerance,
     )
     entries_by_target: dict[tuple[int, int, int], dict] = {}
     new_colors = new_info.get("colors") if isinstance(new_info, dict) else None

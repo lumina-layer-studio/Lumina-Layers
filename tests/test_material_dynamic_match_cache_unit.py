@@ -168,7 +168,7 @@ def test_cached_raw_frontiers_are_bitwise_equal_to_direct_exact_search(
         **arguments, searcher=lambda _rows: pytest.fail("every target should have been persisted"),
     )
     for field in (
-        "cumulative_best_candidate_indices", "cumulative_best_delta_e00", "fixed_max_delta_e00",
+        "cumulative_best_candidate_indices", "cumulative_best_cam16_ucs_distance", "fixed_max_cam16_ucs_distance",
     ):
         np.testing.assert_array_equal(getattr(cold, field), getattr(direct, field))
         np.testing.assert_array_equal(getattr(warm, field), getattr(direct, field))
@@ -299,9 +299,9 @@ def test_invalid_exact_search_is_not_published(
 
     def broken_search(*args, **kwargs):
         result = original_search(*args, **kwargs)
-        values = result.cumulative_best_delta_e00.copy()
+        values = result.cumulative_best_cam16_ucs_distance.copy()
         values[0, 0] = np.nan
-        return replace(result, cumulative_best_delta_e00=values)
+        return replace(result, cumulative_best_cam16_ucs_distance=values)
 
     monkeypatch.setattr(solver, "search_dynamic_catalog_exact", broken_search)
     with pytest.raises(solver.DynamicMaterialCandidateError):
@@ -318,11 +318,11 @@ def test_search_results_cannot_be_reopened_for_writing_or_alias_inputs() -> None
     values[:] = 0
     fixed[:] = 0
     np.testing.assert_array_equal(result.cumulative_best_candidate_indices, [[1, 1]])
-    np.testing.assert_array_equal(result.cumulative_best_delta_e00, [[2.0, 2.0]])
-    np.testing.assert_array_equal(result.fixed_max_delta_e00, [3.0])
+    np.testing.assert_array_equal(result.cumulative_best_cam16_ucs_distance, [[2.0, 2.0]])
+    np.testing.assert_array_equal(result.fixed_max_cam16_ucs_distance, [3.0])
     for array in (
         result.cumulative_best_candidate_indices,
-        result.cumulative_best_delta_e00, result.fixed_max_delta_e00,
+        result.cumulative_best_cam16_ucs_distance, result.fixed_max_cam16_ucs_distance,
     ):
         with pytest.raises(ValueError):
             array.setflags(write=True)
@@ -366,9 +366,9 @@ def test_corrupt_artifact_is_rebuilt_without_changing_exact_results(
         with np.load(path, allow_pickle=False) as archive:
             payload = {name: archive[name] for name in archive.files}
         if damage == "changed_float":
-            payload["delta_e00"][0, 0] += 1.0
+            payload["cam16_ucs_distance"][0, 0] += 1.0
         elif damage == "nan":
-            payload["fixed_max_delta_e00"][0] = np.nan
+            payload["fixed_max_cam16_ucs_distance"][0] = np.nan
         elif damage == "duplicate_rgb":
             payload["target_srgb"][0] = payload["target_srgb"][1]
         else:
@@ -652,7 +652,7 @@ def test_cached_matches_reweight_current_pipeline_area_and_do_not_share_ui_dicts
     arguments = dict(
         unique_colors=np.asarray([[75, 85, 180], [205, 70, 55]], dtype=np.uint8),
         materials=_materials(), backing_material_index=0, layer_height_mm=0.08,
-        substrate="white", min_layer_count=5, max_layer_count=7, delta_e00_tolerance=0.5,
+        substrate="white", min_layer_count=5, max_layer_count=7, cam16_ucs_tolerance=0.5,
     )
     first = solve_dynamic_material_targets(pixel_counts=np.asarray([1, 9]), **arguments)
     original_colors = deepcopy(first[3]["colors"])
@@ -666,9 +666,9 @@ def test_cached_matches_reweight_current_pipeline_area_and_do_not_share_ui_dicts
     assert second[3]["colors"] == original_colors
     assert second[3]["benefit_curve"] != first[3]["benefit_curve"]
     for offset, point in enumerate(second[3]["benefit_curve"]):
-        expected_mean = sum(weight * color["layer_cap_options"][offset]["delta_e00"]
+        expected_mean = sum(weight * color["layer_cap_options"][offset]["cam16_ucs_distance"]
                             for weight, color in zip((9, 1), original_colors)) / 10
-        assert point["weighted_mean_delta_e00"] == expected_mean
+        assert point["weighted_mean_cam16_ucs_distance"] == expected_mean
 
 
 def test_signature_churn_does_not_accumulate_per_signature_lock_files(

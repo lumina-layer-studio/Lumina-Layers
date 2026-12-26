@@ -16,7 +16,7 @@ MIN_DYNAMIC_MATERIAL_LAYER_COUNT = 5
 # 必须与 core.material_dynamic_solver.MAX_DYNAMIC_LAYER_COUNT 一致（用字面量避免
 # 引入求解器，由单测保证同步）。界面中的动态范围无需解锁。
 MAX_DYNAMIC_MATERIAL_LAYER_COUNT = 30
-DEFAULT_DYNAMIC_MATERIAL_DELTA_E00_TOLERANCE = 0.5
+DEFAULT_DYNAMIC_MATERIAL_CAM16_UCS_TOLERANCE = 0.5
 _HUE_WEIGHT_EPSILON = 1e-12
 
 
@@ -45,7 +45,7 @@ def normalize_dynamic_material_settings(
     enabled: Any,
     min_layer_count: Any,
     max_layer_count: Any,
-    delta_e00_tolerance: Any,
+    cam16_ucs_tolerance: Any,
     hue_weight: Any,
     native_svg_vector: bool = False,
 ) -> tuple[bool, int, int, float]:
@@ -59,7 +59,7 @@ def normalize_dynamic_material_settings(
             有效层数。
         min_layer_count: Minimum effective layer count. 最小有效层数。
         max_layer_count: Maximum effective layer count. 最大有效层数。
-        delta_e00_tolerance: Allowed CIEDE2000 sacrifice. 允许的 CIEDE2000
+        cam16_ucs_tolerance: Allowed CAM16-UCS sacrifice. 允许的 CAM16-UCS
             损失。
         hue_weight: Effective hue-protection weight. 实际色相保护权重。
         native_svg_vector: Whether native SVG vector processing would be used.
@@ -84,16 +84,16 @@ def normalize_dynamic_material_settings(
         raise ValueError(
             "material_min_layer_count must not exceed material_max_layer_count"
         )
-    if isinstance(delta_e00_tolerance, bool):
-        raise TypeError("material_delta_e00_tolerance must be a real number")
+    if isinstance(cam16_ucs_tolerance, bool):
+        raise TypeError("material_cam16_ucs_tolerance must be a real number")
     try:
-        tolerance = float(delta_e00_tolerance)
+        tolerance = float(cam16_ucs_tolerance)
     except (TypeError, ValueError) as exc:
         raise TypeError(
-            "material_delta_e00_tolerance must be a real number"
+            "material_cam16_ucs_tolerance must be a real number"
         ) from exc
     if not math.isfinite(tolerance) or not 0.0 <= tolerance <= 5.0:
-        raise ValueError("material_delta_e00_tolerance must be between 0 and 5")
+        raise ValueError("material_cam16_ucs_tolerance must be between 0 and 5")
 
     if normalized_enabled:
         if material_source != "material_archive":

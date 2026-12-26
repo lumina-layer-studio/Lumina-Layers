@@ -606,7 +606,7 @@ class TestGenerateParameterCompleteness:
         _test_store.put(sid, "material_dynamic_layer_count_enabled", True)
         _test_store.put(sid, "material_min_layer_count", 5)
         _test_store.put(sid, "material_max_layer_count", 8)
-        _test_store.put(sid, "material_delta_e00_tolerance", 0.5)
+        _test_store.put(sid, "material_cam16_ucs_tolerance", 0.5)
         _test_store.put(
             sid,
             "preview_cache",
@@ -653,7 +653,7 @@ class TestGenerateParameterCompleteness:
         _test_store.put(sid, "material_dynamic_layer_count_enabled", True)
         _test_store.put(sid, "material_min_layer_count", 5)
         _test_store.put(sid, "material_max_layer_count", 8)
-        _test_store.put(sid, "material_delta_e00_tolerance", 0.5)
+        _test_store.put(sid, "material_cam16_ucs_tolerance", 0.5)
         _test_store.put(
             sid,
             "preview_cache",

@@ -6,6 +6,11 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from api.dynamic_material_compatibility import (
+    DYNAMIC_MATERIAL_CAM16_UCS_ALIASES,
+    normalize_top_level_aliases,
+)
+
 
 RgbChannel = Annotated[int, Field(ge=0, le=255)]
 MaterialIndex = Annotated[int, Field(ge=0)]
@@ -16,6 +21,11 @@ DynamicBenefitScope = Literal["all_printable_pixels", "automatic_pixels"]
 
 class _DynamicMaterialResponseModel(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_legacy_distance_fields(cls, value):
+        return normalize_top_level_aliases(value, DYNAMIC_MATERIAL_CAM16_UCS_ALIASES)
 
 
 class DynamicMaterialLayerCapOptionResponse(_DynamicMaterialResponseModel):
@@ -28,7 +38,7 @@ class DynamicMaterialLayerCapOptionResponse(_DynamicMaterialResponseModel):
     matched_srgb: tuple[RgbChannel, RgbChannel, RgbChannel]
     actual_recipe_top_to_bottom: list[MaterialIndex]
     print_recipe_top_to_bottom: list[MaterialIndex]
-    delta_e00: NonNegativeFloat
+    cam16_ucs_distance: NonNegativeFloat
 
     @model_validator(mode="after")
     def _validate_recipe_lengths(self) -> "DynamicMaterialLayerCapOptionResponse":
@@ -60,10 +70,10 @@ class DynamicMaterialRecipeResponse(_DynamicMaterialResponseModel):
     padding_layer_count: Annotated[int, Field(ge=0)]
     actual_recipe_top_to_bottom: list[MaterialIndex]
     print_recipe_top_to_bottom: list[MaterialIndex]
-    selected_delta_e00: NonNegativeFloat
-    best_range_delta_e00: NonNegativeFloat
-    fixed_max_delta_e00: NonNegativeFloat
-    delta_e00_sacrifice: NonNegativeFloat
+    selected_cam16_ucs_distance: NonNegativeFloat
+    best_range_cam16_ucs_distance: NonNegativeFloat
+    fixed_max_cam16_ucs_distance: NonNegativeFloat
+    cam16_ucs_distance_sacrifice: NonNegativeFloat
     layer_cap_options: list[DynamicMaterialLayerCapOptionResponse]
 
     @model_validator(mode="after")
@@ -113,7 +123,7 @@ class DynamicMaterialRecipeResponse(_DynamicMaterialResponseModel):
             and option.matched_srgb == self.matched_srgb
             and option.actual_recipe_top_to_bottom
             == self.actual_recipe_top_to_bottom
-            and option.delta_e00 == self.selected_delta_e00
+            and option.cam16_ucs_distance == self.selected_cam16_ucs_distance
             for option in self.layer_cap_options
         ):
             raise ValueError("selected recipe must match one layer-cap option")
@@ -126,8 +136,8 @@ class MaterialLayerBenefitPointResponse(_DynamicMaterialResponseModel):
     """
 
     max_effective_layer_count: LayerCount
-    weighted_mean_delta_e00: NonNegativeFloat
-    marginal_delta_e00_reduction: NonNegativeFloat
+    weighted_mean_cam16_ucs_distance: NonNegativeFloat
+    marginal_cam16_ucs_distance_reduction: NonNegativeFloat
 
 
 class DynamicMaterialResultResponse(_DynamicMaterialResponseModel):

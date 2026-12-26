@@ -594,7 +594,7 @@ class TestMaterialVectorMatcherDynamicGeometry:
             dynamic_layer_count_enabled=True,
             dynamic_min_layer_count=5,
             dynamic_max_layer_count=7,
-            dynamic_delta_e00_tolerance=0.5,
+            dynamic_cam16_ucs_tolerance=0.5,
             backing_material_index=0,
         )
 

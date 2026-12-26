@@ -13,6 +13,15 @@ from core import material_dynamic_solver as dynamic_solver
 from scripts import profile_dynamic_material_layers as profile
 
 
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [([], 0.5), (["--cam16-ucs-tolerance", "0"], 0.0), (["--delta-e00-tolerance", "0.8"], 0.8)],
+)
+def test_profile_tolerance_options(options: list[str], expected: float) -> None:
+    args = profile._parse_args(["--materials-root", ".", "--material-dir", "red", *options])
+    assert args.cam16_ucs_tolerance == expected
+
+
 def test_target_counts_parser_is_explicit_and_deterministic() -> None:
     assert profile._parse_target_counts("48, 256,8192") == (48, 256, 8192)
 

@@ -3,7 +3,9 @@
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, StrictBool
+from pydantic import BaseModel, Field, StrictBool, model_validator
+
+from api.dynamic_material_compatibility import normalize_material_tolerance_request
 
 
 class DeviceProfileInfo(BaseModel):
@@ -114,11 +116,16 @@ class UserSettings(BaseModel):
     enable_solver_cache_grid_selection: StrictBool = False
     solver_cache_grid_resolution: Literal[64, 128, 256, 512, 1024, 2048] = 64
     svg_pixels_per_mm: float = Field(default=10.0, ge=2.0, le=50.0)
-    material_delta_e00_tolerance: float = Field(default=0.5, ge=0.0, le=5.0)
+    material_cam16_ucs_tolerance: float = Field(default=0.5, ge=0.0, le=5.0)
     auto_replace_gradient_banding: StrictBool = False
     generated_file_directory: str = Field(default="", max_length=1024)
     header_nav_alignment: Literal["center", "left"] = "center"
     conversion_preferences: dict[str, Any] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_legacy_tolerance(cls, value: Any) -> Any:
+        return normalize_material_tolerance_request(value)
 
 
 class UserSettingsResponse(BaseModel):

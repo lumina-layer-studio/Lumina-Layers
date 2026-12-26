@@ -164,7 +164,7 @@ def test_sanitizer_preserves_complete_generation_with_wipe_tower_warning() -> No
         "material_min_layer_count": None,
         "material_max_layer_count": None,
         "material_backing_material_dir_name": None,
-        "material_delta_e00_tolerance": None,
+        "material_cam16_ucs_tolerance": None,
         "enable_wipe_tower_auto_placement": False,
         "wipe_tower_warning_codes": [
             "wipe_tower_manual_adjustment_required"

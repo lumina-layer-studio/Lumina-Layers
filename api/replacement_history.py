@@ -14,8 +14,13 @@ from typing import Any, Literal
 
 import numpy as np
 
+from api.dynamic_material_compatibility import (
+    DYNAMIC_MATERIAL_CAM16_UCS_ALIASES,
+    normalize_dynamic_material_request,
+)
 from api.preview_cache_artifacts import (
     is_preview_cache_artifact_ref,
+    merge_preview_cache_metadata,
     refresh_preview_cache_revision,
 )
 from api.selection_state import (
@@ -32,10 +37,12 @@ REPLACEMENT_REDO_STACK_KEY = "replacement_redo_stack"
 _DEFAULT_MAX_DEPTH = 20
 _DEFAULT_MAX_BYTES = 512 * 1024 * 1024
 
-REPLACEMENT_CACHE_METADATA_FIELDS = frozenset({
-    "color_palette", "color_layers", "layer_height_mm",
+_DYNAMIC_CACHE_FIELDS = (
     "material_dynamic_layer_info", "original_material_dynamic_layer_info",
     "material_solver_info", "original_material_solver_info",
+)
+REPLACEMENT_CACHE_METADATA_FIELDS = frozenset({
+    "color_palette", "color_layers", "layer_height_mm", *_DYNAMIC_CACHE_FIELDS,
 })
 
 REPLACEMENT_SESSION_FIELDS: tuple[str, ...] = (
@@ -250,6 +257,38 @@ def collect_checkpoint_artifact_paths(session_data: dict[str, Any] | None) -> se
     return paths
 
 
+def _contains_legacy_field(value: Any) -> bool:
+    if isinstance(value, list):
+        return any(_contains_legacy_field(item) for item in value)
+    if isinstance(value, dict):
+        return any(
+            key in DYNAMIC_MATERIAL_CAM16_UCS_ALIASES or _contains_legacy_field(item)
+            for key, item in value.items()
+        )
+    return False
+
+
+def legacy_dynamic_cache_fields(cache: dict[str, Any]) -> dict[str, Any]:
+    """Inspect only dynamic metadata without copying arrays or loading artifacts."""
+    metadata = cache.get("metadata", {}) if is_preview_cache_artifact_ref(cache) else cache
+    return {
+        key: metadata[key]
+        for key in _DYNAMIC_CACHE_FIELDS
+        if _contains_legacy_field(metadata.get(key))
+    }
+
+
+def migrate_dynamic_cache_metadata(cache: dict[str, Any]) -> dict[str, Any]:
+    """Upgrade active and reset snapshots with one fresh publication revision."""
+    fields = legacy_dynamic_cache_fields(cache)
+    if not fields:
+        return cache
+    normalized = normalize_dynamic_material_request(fields)
+    if is_preview_cache_artifact_ref(cache):
+        return merge_preview_cache_metadata(cache, normalized)
+    return refresh_preview_cache_revision({**cache, **normalized})
+
+
 def restore_replacement_checkpoint(
     session_id: str,
     store: SessionStore,
@@ -269,7 +308,10 @@ def restore_replacement_checkpoint(
     else:
         preview_cache = None
     if preview_cache is not None:
-        preview_cache = refresh_preview_cache_revision(preview_cache)
+        migrated = migrate_dynamic_cache_metadata(preview_cache)
+        preview_cache = (
+            refresh_preview_cache_revision(preview_cache) if migrated is preview_cache else migrated
+        )
         session_data["preview_cache"] = preview_cache
         store.put(session_id, "preview_cache", preview_cache)
 

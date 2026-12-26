@@ -83,11 +83,11 @@ def _assert_dynamic_quality_contract(
         # Top-to-Bottom stores the viewing surface first, so backing padding
         # belongs only at the tail (the non-viewing side).
         assert printable[actual_count:] == [backing_index] * padding_count
-        assert float(item["selected_delta_e00"]) <= (
-            float(item["best_range_delta_e00"]) + tolerance + 1e-12
+        assert float(item["selected_cam16_ucs_distance"]) <= (
+            float(item["best_range_cam16_ucs_distance"]) + tolerance + 1e-12
         )
-        assert float(item["selected_delta_e00"]) <= (
-            float(item["fixed_max_delta_e00"]) + tolerance + 1e-12
+        assert float(item["selected_cam16_ucs_distance"]) <= (
+            float(item["fixed_max_cam16_ucs_distance"]) + tolerance + 1e-12
         )
 
 
@@ -143,7 +143,7 @@ def test_real_preview_replace_manual_generate_and_close_download_lifecycle(monke
                     "material_dynamic_layer_count_enabled": "true",
                     "material_min_layer_count": "5",
                     "material_max_layer_count": "7",
-                    "material_delta_e00_tolerance": "0.5",
+                    "material_cam16_ucs_tolerance": "0.5",
                     "hue_weight": "0",
                 },
             )
@@ -174,8 +174,8 @@ def test_real_preview_replace_manual_generate_and_close_download_lifecycle(monke
             for item in recipes:
                 target = np.asarray(item["target_srgb"], dtype=np.uint8)
                 count = int(np.count_nonzero(np.all(target_map == target, axis=-1) & solid))
-                weighted_selected += count * float(item["selected_delta_e00"])
-                weighted_fixed += count * float(item["fixed_max_delta_e00"])
+                weighted_selected += count * float(item["selected_cam16_ucs_distance"])
+                weighted_fixed += count * float(item["fixed_max_cam16_ucs_distance"])
                 weighted_pixels += count
             assert weighted_pixels == int(np.count_nonzero(solid))
             assert weighted_selected / weighted_pixels <= (
@@ -343,7 +343,7 @@ def test_real_preview_replace_manual_generate_and_close_download_lifecycle(monke
                         "material_dynamic_layer_count_enabled": True,
                         "material_min_layer_count": 5,
                         "material_max_layer_count": 7,
-                        "material_delta_e00_tolerance": 0.5,
+                        "material_cam16_ucs_tolerance": 0.5,
                         "hue_weight": 0,
                     },
                 },

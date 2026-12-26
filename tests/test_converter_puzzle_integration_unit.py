@@ -160,7 +160,7 @@ def _seed_dynamic_puzzle_generate_session(store: SessionStore, tmp_path) -> str:
     store.put(session_id, "material_dynamic_layer_count_enabled", True)
     store.put(session_id, "material_min_layer_count", 5)
     store.put(session_id, "material_max_layer_count", max_layers)
-    store.put(session_id, "material_delta_e00_tolerance", 0.5)
+    store.put(session_id, "material_cam16_ucs_tolerance", 0.5)
     return session_id
 
 

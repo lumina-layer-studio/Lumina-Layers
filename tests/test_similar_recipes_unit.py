@@ -91,7 +91,7 @@ def _patch_runtime(monkeypatch: pytest.MonkeyPatch, runtime: dict | None) -> lis
     return calls
 
 
-def test_similar_recipes_ranks_lut_entries_by_delta_e(_iso, monkeypatch) -> None:
+def test_similar_recipes_ranks_lut_entries_by_cam16_ucs(_iso, monkeypatch) -> None:
     sid = _seed_lut_session(_iso)
     calls = _patch_runtime(monkeypatch, _fake_lut_runtime())
     resp = client.post(
@@ -107,6 +107,9 @@ def test_similar_recipes_ranks_lut_entries_by_delta_e(_iso, monkeypatch) -> None
     assert body["items"][0]["recipe"] == [1, 1, 0]
     assert all(item["source"] == "lut" for item in body["items"])
     assert len(body["items"]) == 3
+    distances = [item["cam16_ucs_distance"] for item in body["items"]]
+    assert distances == sorted(distances)
+    assert all("delta_e00" not in item for item in body["items"])
     assert calls == [{"color_layers": 3, "layer_height_mm": 0.08}]
 
 

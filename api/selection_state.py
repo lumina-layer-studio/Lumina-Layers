@@ -21,7 +21,7 @@ from api.visible_region_cache import (
     get_component_at,
     union_mask_contours,
 )
-from core.color_similarity import colors_within_delta_e, parse_hex_color
+from core.color_similarity import colors_within_cam16_ucs, parse_hex_color
 
 SELECTION_MASK_KEY = "editor_selection_mask"
 SELECTION_REVISION_KEY = "editor_selection_revision"
@@ -433,10 +433,10 @@ def mutate_colors_set(
     return component_union_mask(component_cache, labels)
 
 
-def _labels_within_delta_e(
+def _labels_within_cam16_ucs(
     component_cache: dict[str, Any],
     reference_hex: str,
-    max_delta_e00: float,
+    max_cam16_ucs_distance: float,
 ) -> list[int]:
     """Labels of visible blocks whose colour is within the CAM16-UCS tolerance."""
     labels_by_hex: dict[str, list[int]] = {}
@@ -446,7 +446,7 @@ def _labels_within_delta_e(
     if not hexes:
         return []
     candidate_rgb = np.asarray([parse_hex_color(value) for value in hexes], dtype=np.uint8)
-    within = colors_within_delta_e(parse_hex_color(reference_hex), candidate_rgb, max_delta_e00)
+    within = colors_within_cam16_ucs(parse_hex_color(reference_hex), candidate_rgb, max_cam16_ucs_distance)
     return [label for value, hit in zip(hexes, within, strict=True) if hit for label in labels_by_hex[value]]
 
 
@@ -459,8 +459,8 @@ def mutate_color_range_toggle(
     color_hex: str | None,
     tolerance: float,
 ) -> np.ndarray:
-    """Toggle every visible block whose colour is within ``tolerance`` ΔE00.
-    切换所有与参考色色差（ΔE00）不超过容差的可见色块；容差 0 等同同色选择。
+    """Toggle every visible block whose colour is within ``tolerance`` CAM16-UCS.
+    切换所有与参考色色差（CAM16-UCS）不超过容差的可见色块；容差 0 等同同色选择。
 
     Args:
         component_cache: Visible-region component cache. (可见区域连通块缓存)
@@ -468,7 +468,7 @@ def mutate_color_range_toggle(
         x: Clicked pixel X, used when ``color_hex`` is absent. (点击 X)
         y: Clicked pixel Y, used when ``color_hex`` is absent. (点击 Y)
         color_hex: Optional explicit reference colour. (显式参考色)
-        tolerance: Inclusive CIEDE2000 tolerance. (ΔE00 容差)
+        tolerance: Inclusive CAM16-UCS tolerance. (CAM16-UCS 容差)
 
     Returns:
         np.ndarray: Next selection mask. (新的选区掩码)
@@ -478,7 +478,7 @@ def mutate_color_range_toggle(
         KeyError: No visible block matches. (没有命中的可见色块)
     """
     reference_hex = _reference_color_hex(component_cache, x, y, color_hex)
-    labels = _labels_within_delta_e(component_cache, reference_hex, tolerance)
+    labels = _labels_within_cam16_ucs(component_cache, reference_hex, tolerance)
     return _toggle_component_group(component_cache, current, labels, reference_hex)
 
 

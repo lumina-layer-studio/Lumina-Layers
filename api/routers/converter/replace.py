@@ -1177,7 +1177,7 @@ def _sync_material_archive_matrix_for_diff(
             session_data.get("material_backing_material_index"),
         )
         min_layer_count = int(session_data.get("material_min_layer_count") or 5)
-        tolerance = float(session_data.get("material_delta_e00_tolerance", 0.5))
+        tolerance = float(session_data.get("material_cam16_ucs_tolerance", 0.5))
         try:
             resolved_recipe_masks = resolve_recipe_override_masks(
                 session_data,
@@ -1202,7 +1202,7 @@ def _sync_material_archive_matrix_for_diff(
             substrate=substrate,
             min_layer_count=min_layer_count,
             max_layer_count=max_layer_count,
-            delta_e00_tolerance=tolerance,
+            cam16_ucs_tolerance=tolerance,
             region_masks=resolved_recipe_masks,
             recipe_overrides=session_data.get("recipe_overrides"),
             existing_solver_info=cache.get("material_solver_info"),

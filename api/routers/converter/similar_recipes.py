@@ -252,7 +252,7 @@ def similar_recipes(
         store (SessionStore): Session store dependency. (会话存储依赖)
 
     Returns:
-        SimilarRecipesResponse: Suggestions sorted by ascending ΔE00. (按 ΔE00 升序的推荐)
+        SimilarRecipesResponse: Suggestions sorted by ascending CAM16-UCS. (按 CAM16-UCS 升序的推荐)
 
     Raises:
         HTTPException(404): Session not found. (会话不存在)
@@ -288,7 +288,7 @@ def similar_recipes(
             SimilarRecipeItem(
                 hex=candidate.hex,
                 rgb=list(candidate.rgb),
-                delta_e00=round(candidate.delta_e00, 3),
+                cam16_ucs_distance=round(candidate.cam16_ucs_distance, 3),
                 # Image stacks come from the Top2Bottom material matrix; LUT and
                 # predictive recipes carry their own source order.
                 recipe=convert_recipe_between_orders(

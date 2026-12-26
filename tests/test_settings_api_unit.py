@@ -236,6 +236,51 @@ class TestGetSettings:
         assert settings["last_modeling_mode"] == "high-fidelity"
         assert settings["device_profile_id"] == "BambuStudio:bbl:bambu-lab-h2d:0.4"
 
+    @pytest.mark.parametrize("legacy_tolerance", [0.0, 0.8])
+    def test_get_settings_migrates_legacy_tolerance_preserving_zero(
+        self,
+        tmp_path: Path,
+        legacy_tolerance: float,
+    ) -> None:
+        settings_file = tmp_path / "user_settings.json"
+        settings_file.write_text(
+            json.dumps({"material_delta_e00_tolerance": legacy_tolerance}),
+            encoding="utf-8",
+        )
+        with patch("api.routers.system.SETTINGS_FILE", settings_file):
+            response = client.get("/api/system/settings")
+
+        assert response.status_code == 200
+        assert (
+            response.json()["settings"]["material_cam16_ucs_tolerance"]
+            == legacy_tolerance
+        )
+        assert "material_delta_e00_tolerance" not in response.json()["settings"]
+
+    def test_get_settings_prefers_canonical_tolerance_on_disk(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        settings_file = tmp_path / "user_settings.json"
+        settings_file.write_text(
+            json.dumps(
+                {
+                    "material_delta_e00_tolerance": 0.3,
+                    "material_cam16_ucs_tolerance": 0.9,
+                    "language": "en",
+                }
+            ),
+            encoding="utf-8",
+        )
+        with patch("api.routers.system.SETTINGS_FILE", settings_file):
+            response = client.get("/api/system/settings")
+
+        assert response.status_code == 200
+        settings = response.json()["settings"]
+        assert settings["material_cam16_ucs_tolerance"] == 0.9
+        assert "material_delta_e00_tolerance" not in settings
+        assert settings["language"] == "en"
+
 
 # =========================================================================
 # 2. POST /api/system/settings — Requirements 5.3, 5.5
@@ -298,6 +343,34 @@ class TestPostSettings:
         assert json.loads(settings_file.read_text(encoding="utf-8"))[
             "header_nav_alignment"
         ] == alignment
+
+    def test_post_settings_single_writes_canonical_tolerance_and_rejects_conflict(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        settings_file = tmp_path / "user_settings.json"
+        settings_file.write_text(
+            json.dumps({"material_delta_e00_tolerance": 0.8}),
+            encoding="utf-8",
+        )
+        with patch("api.routers.system.SETTINGS_FILE", settings_file):
+            conflict = client.post(
+                "/api/system/settings",
+                json={
+                    "material_delta_e00_tolerance": 0.2,
+                    "material_cam16_ucs_tolerance": 0.9,
+                },
+            )
+            saved = client.post(
+                "/api/system/settings",
+                json={"material_cam16_ucs_tolerance": 0.0},
+            )
+
+        assert conflict.status_code == 409
+        assert saved.status_code == 200
+        on_disk = json.loads(settings_file.read_text(encoding="utf-8"))
+        assert on_disk["material_cam16_ucs_tolerance"] == 0.0
+        assert "material_delta_e00_tolerance" not in on_disk
 
     @pytest.mark.parametrize("alignment", ["right", "", 1, None])
     def test_post_settings_rejects_unknown_header_nav_alignment(

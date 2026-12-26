@@ -126,33 +126,33 @@ class DynamicMaterialSolveConfig:
     Attributes:
         min_layer_count: Smallest allowed effective layer count. 最小有效层数。
         max_layer_count: Largest allowed effective layer count. 最大有效层数。
-        delta_e00_tolerance: Allowed CAM16-UCS loss when selecting a shorter
+        cam16_ucs_tolerance: Allowed CAM16-UCS loss when selecting a shorter
             recipe. 选择更短配方时允许的 CAM16-UCS 损失。
     """
 
     min_layer_count: int
     max_layer_count: int
-    delta_e00_tolerance: float
+    cam16_ucs_tolerance: float
 
     def __post_init__(self) -> None:
         minimum = _validate_layer_bound(self.min_layer_count, "min_layer_count")
         maximum = _validate_layer_bound(self.max_layer_count, "max_layer_count")
         if minimum > maximum:
             raise ValueError("min_layer_count must not exceed max_layer_count")
-        tolerance = self.delta_e00_tolerance
+        tolerance = self.cam16_ucs_tolerance
         if isinstance(tolerance, (bool, np.bool_)) or not isinstance(
             tolerance,
             (int, float, np.integer, np.floating),
         ):
-            raise TypeError("delta_e00_tolerance must be a real number")
+            raise TypeError("cam16_ucs_tolerance must be a real number")
         normalized_tolerance = float(tolerance)
         if not math.isfinite(normalized_tolerance):
-            raise ValueError("delta_e00_tolerance must be finite")
+            raise ValueError("cam16_ucs_tolerance must be finite")
         if not 0.0 <= normalized_tolerance <= 5.0:
-            raise ValueError("delta_e00_tolerance must be between 0 and 5")
+            raise ValueError("cam16_ucs_tolerance must be between 0 and 5")
         object.__setattr__(self, "min_layer_count", minimum)
         object.__setattr__(self, "max_layer_count", maximum)
-        object.__setattr__(self, "delta_e00_tolerance", normalized_tolerance)
+        object.__setattr__(self, "cam16_ucs_tolerance", normalized_tolerance)
 
 
 @dataclass(frozen=True)
@@ -171,7 +171,7 @@ class DynamicMaterialSolveSignature:
     min_layer_count: int
     max_layer_count: int
     candidate_budget: int
-    delta_e00_tolerance: float
+    cam16_ucs_tolerance: float
     algorithm_version: str
     catalog_algorithm_version: str
     candidate_source_version: str
@@ -194,7 +194,7 @@ class DynamicMaterialLayerOption:
             自底向上实际配方。
         print_recipe_bottom_to_top: Maximum-width Bottom-to-Top print recipe.
             最大宽度的自底向上打印配方。
-        delta_e00: Exact CAM16-UCS distance to the target. 与目标色的精确
+        cam16_ucs_distance: Exact CAM16-UCS distance to the target. 与目标色的精确
             CAM16-UCS 色差。
     """
 
@@ -203,7 +203,7 @@ class DynamicMaterialLayerOption:
     matched_srgb: tuple[int, int, int]
     actual_recipe_bottom_to_top: tuple[int, ...]
     print_recipe_bottom_to_top: tuple[int, ...]
-    delta_e00: float
+    cam16_ucs_distance: float
 
 
 @dataclass(frozen=True)
@@ -217,9 +217,9 @@ class DynamicMaterialColorMatch:
         selected: Earliest option within tolerance. 容差内最短的选项。
         best_range: Exact best option across the full range. 整个范围内的精确
             最佳选项。
-        fixed_max_delta_e00: Exact fixed-maximum-layer baseline. 固定最大层数的
+        fixed_max_cam16_ucs_distance: Exact fixed-maximum-layer baseline. 固定最大层数的
             精确基线色差。
-        delta_e00_sacrifice: Selected distance minus range-best distance.
+        cam16_ucs_distance_sacrifice: Selected distance minus range-best distance.
             所选方案相对范围最佳方案的色差损失。
         layer_cap_options: Exact cumulative option for every allowed cap.
             每个允许层数上限的精确累计选项。
@@ -228,8 +228,8 @@ class DynamicMaterialColorMatch:
     target_srgb: tuple[int, int, int]
     selected: DynamicMaterialLayerOption
     best_range: DynamicMaterialLayerOption
-    fixed_max_delta_e00: float
-    delta_e00_sacrifice: float
+    fixed_max_cam16_ucs_distance: float
+    cam16_ucs_distance_sacrifice: float
     layer_cap_options: tuple[DynamicMaterialLayerOption, ...]
 
 
@@ -264,15 +264,15 @@ class MaterialLayerBenefitPoint:
 
     Attributes:
         max_effective_layer_count: Effective-layer cap. 有效层数上限。
-        weighted_mean_delta_e00: Pixel-weighted mean exact CAM16-UCS.
+        weighted_mean_cam16_ucs_distance: Pixel-weighted mean exact CAM16-UCS.
             按像素加权的精确 CAM16-UCS 均值。
-        marginal_delta_e00_reduction: Reduction from the preceding cap, or
+        marginal_cam16_ucs_distance_reduction: Reduction from the preceding cap, or
             zero for the first point. 相对前一层数上限的色差降低量；首点为零。
     """
 
     max_effective_layer_count: int
-    weighted_mean_delta_e00: float
-    marginal_delta_e00_reduction: float
+    weighted_mean_cam16_ucs_distance: float
+    marginal_cam16_ucs_distance_reduction: float
 
 
 @dataclass(frozen=True)
@@ -372,16 +372,16 @@ class ExactDynamicSearchResult:
     Attributes:
         cumulative_best_candidate_indices: Best catalog index for every target
             and allowed layer cap. 每个目标颜色、每个允许层数上限对应的最佳目录索引。
-        cumulative_best_delta_e00: Exact CAM16-UCS value paired with every best
+        cumulative_best_cam16_ucs_distance: Exact CAM16-UCS value paired with every best
             candidate index. 与每个最佳候选索引对应的精确 CAM16-UCS 值。
-        fixed_max_delta_e00: Exact fixed-maximum baseline for every target.
+        fixed_max_cam16_ucs_distance: Exact fixed-maximum baseline for every target.
             每个目标颜色对应的精确固定最大层数基线。
         engine: Exact search backend (native, numba or numpy). 精确搜索引擎。
     """
 
     cumulative_best_candidate_indices: np.ndarray
-    cumulative_best_delta_e00: np.ndarray
-    fixed_max_delta_e00: np.ndarray
+    cumulative_best_cam16_ucs_distance: np.ndarray
+    fixed_max_cam16_ucs_distance: np.ndarray
     engine: str
 
     def __post_init__(self) -> None:
@@ -392,13 +392,13 @@ class ExactDynamicSearchResult:
             copy=True,
         )
         values = np.array(
-            self.cumulative_best_delta_e00,
+            self.cumulative_best_cam16_ucs_distance,
             dtype=np.float64,
             order="C",
             copy=True,
         )
         fixed = np.array(
-            self.fixed_max_delta_e00,
+            self.fixed_max_cam16_ucs_distance,
             dtype=np.float64,
             order="C",
             copy=True,
@@ -406,15 +406,15 @@ class ExactDynamicSearchResult:
         if indices.ndim != 2:
             raise ValueError("cumulative_best_candidate_indices must be two-dimensional")
         if values.shape != indices.shape:
-            raise ValueError("cumulative Delta-E00 values must match candidate indices")
+            raise ValueError("cumulative CAM16-UCS values must match candidate indices")
         if fixed.shape != (indices.shape[0],):
-            raise ValueError("fixed_max_delta_e00 must have shape (T,)")
+            raise ValueError("fixed_max_cam16_ucs_distance must have shape (T,)")
         if self.engine not in {"native", "numba", "numpy"}:
             raise ValueError("engine must be 'native', 'numba' or 'numpy'")
         for name, array in (
             ("cumulative_best_candidate_indices", indices),
-            ("cumulative_best_delta_e00", values),
-            ("fixed_max_delta_e00", fixed),
+            ("cumulative_best_cam16_ucs_distance", values),
+            ("fixed_max_cam16_ucs_distance", fixed),
         ):
             # An immutable bytes owner also prevents setflags(write=True).
             frozen = np.frombuffer(array.tobytes(), dtype=array.dtype).reshape(array.shape)
@@ -429,20 +429,20 @@ class ExactDynamicSearchResult:
         return self.cumulative_best_candidate_indices
 
     @property
-    def best_delta_e00(self) -> np.ndarray:
-        """Return exact cumulative Delta-E00 values by layer cap.
+    def best_cam16_ucs_distance(self) -> np.ndarray:
+        """Return exact cumulative CAM16-UCS values by layer cap.
 
-        返回按层数上限排列的精确累计 Delta-E00 值。
+        返回按层数上限排列的精确累计 CAM16-UCS 值。
         """
-        return self.cumulative_best_delta_e00
+        return self.cumulative_best_cam16_ucs_distance
 
     @property
-    def fixed_max_delta_e00_values(self) -> np.ndarray:
+    def fixed_max_cam16_ucs_distance_values(self) -> np.ndarray:
         """Return exact fixed-maximum baseline values.
 
         返回精确的固定最大层数基线值。
         """
-        return self.fixed_max_delta_e00
+        return self.fixed_max_cam16_ucs_distance
 
     @property
     def engine_name(self) -> str:
@@ -849,8 +849,8 @@ def search_dynamic_catalog_exact(
             indices, values, fixed = _search_exact_compiled(*kernel_arguments)
             return ExactDynamicSearchResult(
                 cumulative_best_candidate_indices=indices,
-                cumulative_best_delta_e00=values,
-                fixed_max_delta_e00=fixed,
+                cumulative_best_cam16_ucs_distance=values,
+                fixed_max_cam16_ucs_distance=fixed,
                 engine=kernels.ENGINE,
             )
         except Exception as exc:
@@ -860,8 +860,8 @@ def search_dynamic_catalog_exact(
         indices, values, fixed = _search_exact_numpy(*kernel_arguments)
         return ExactDynamicSearchResult(
             cumulative_best_candidate_indices=indices,
-            cumulative_best_delta_e00=values,
-            fixed_max_delta_e00=fixed,
+            cumulative_best_cam16_ucs_distance=values,
+            fixed_max_cam16_ucs_distance=fixed,
             engine="numpy",
         )
     except Exception as exc:
@@ -1033,7 +1033,7 @@ def _layer_option_from_catalog(
     catalog: DynamicCandidateCatalog,
     candidate_index: int,
     layer_cap: int,
-    delta_e00: float,
+    cam16_ucs_distance: float,
 ) -> DynamicMaterialLayerOption:
     actual_count = int(catalog.minimum_actual_layer_counts[candidate_index])
     print_recipe_array = catalog.print_recipes[candidate_index]
@@ -1044,7 +1044,7 @@ def _layer_option_from_catalog(
         matched_srgb=tuple(int(value) for value in catalog.score_srgb[candidate_index]),
         actual_recipe_bottom_to_top=tuple(int(value) for value in actual_recipe_array),
         print_recipe_bottom_to_top=tuple(int(value) for value in print_recipe_array),
-        delta_e00=float(delta_e00),
+        cam16_ucs_distance=float(cam16_ucs_distance),
     )
 
 
@@ -1180,13 +1180,13 @@ def _build_dynamic_color_matches(
             candidate_index = int(
                 search.cumulative_best_candidate_indices[target_index, cap_offset]
             )
-            delta_e00 = float(
-                search.cumulative_best_delta_e00[target_index, cap_offset]
+            cam16_ucs_distance = float(
+                search.cumulative_best_cam16_ucs_distance[target_index, cap_offset]
             )
             if (
                 candidate_index < 0
                 or candidate_index >= catalog.score_srgb.shape[0]
-                or not math.isfinite(delta_e00)
+                or not math.isfinite(cam16_ucs_distance)
             ):
                 raise _candidate_failure(
                     "no candidate is available for this layer cap",
@@ -1199,11 +1199,11 @@ def _build_dynamic_color_matches(
                     catalog,
                     candidate_index,
                     layer_cap,
-                    delta_e00,
+                    cam16_ucs_distance,
                 )
             )
-        fixed_max_delta_e00 = float(search.fixed_max_delta_e00[target_index])
-        if not math.isfinite(fixed_max_delta_e00):
+        fixed_max_cam16_ucs_distance = float(search.fixed_max_cam16_ucs_distance[target_index])
+        if not math.isfinite(fixed_max_cam16_ucs_distance):
             raise _candidate_failure(
                 "fixed maximum-layer baseline is unavailable",
                 layer_count=layer_counts[-1],
@@ -1211,9 +1211,9 @@ def _build_dynamic_color_matches(
                 target_srgb=tuple(int(value) for value in target),
             )
         best_range = options[-1]
-        threshold = best_range.delta_e00 + tolerance
-        selected = next(option for option in options if option.delta_e00 <= threshold)
-        sacrifice = selected.delta_e00 - best_range.delta_e00
+        threshold = best_range.cam16_ucs_distance + tolerance
+        selected = next(option for option in options if option.cam16_ucs_distance <= threshold)
+        sacrifice = selected.cam16_ucs_distance - best_range.cam16_ucs_distance
         if sacrifice < 0.0 and abs(sacrifice) < 1e-12:
             sacrifice = 0.0
         matches.append(
@@ -1221,8 +1221,8 @@ def _build_dynamic_color_matches(
                 target_srgb=tuple(int(value) for value in target),
                 selected=selected,
                 best_range=best_range,
-                fixed_max_delta_e00=fixed_max_delta_e00,
-                delta_e00_sacrifice=float(sacrifice),
+                fixed_max_cam16_ucs_distance=fixed_max_cam16_ucs_distance,
+                cam16_ucs_distance_sacrifice=float(sacrifice),
                 layer_cap_options=tuple(options),
             )
         )
@@ -1535,7 +1535,7 @@ def solve_dynamic_material_colors(
         catalog,
         search,
         layer_counts,
-        config.delta_e00_tolerance,
+        config.cam16_ucs_tolerance,
     )
 
     return DynamicMaterialSolveResult(
@@ -1613,13 +1613,13 @@ def build_material_layer_benefit_curve(
     for cap_offset in range(len(expected_caps)):
         values = np.asarray(
             [
-                match.layer_cap_options[cap_offset].delta_e00
+                match.layer_cap_options[cap_offset].cam16_ucs_distance
                 for match in normalized_matches
             ],
             dtype=np.float64,
         )
         if not np.all(np.isfinite(values)):
-            raise ValueError("layer-cap Delta-E00 values must be finite")
+            raise ValueError("layer-cap CAM16-UCS values must be finite")
         means.append(float(np.average(values, weights=weights)))
 
     points: list[MaterialLayerBenefitPoint] = []
@@ -1628,8 +1628,8 @@ def build_material_layer_benefit_curve(
         points.append(
             MaterialLayerBenefitPoint(
                 max_effective_layer_count=int(layer_cap),
-                weighted_mean_delta_e00=mean,
-                marginal_delta_e00_reduction=float(marginal),
+                weighted_mean_cam16_ucs_distance=mean,
+                marginal_cam16_ucs_distance_reduction=float(marginal),
             )
         )
     return tuple(points)

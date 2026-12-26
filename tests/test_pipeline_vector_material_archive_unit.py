@@ -234,7 +234,7 @@ class TestBuildVectorProcessorRouting:
                 "material_dynamic_layer_count_enabled": True,
                 "material_min_layer_count": 5,
                 "material_max_layer_count": 7,
-                "material_delta_e00_tolerance": 0.4,
+                "material_cam16_ucs_tolerance": 0.4,
                 "material_backing_material_index": 2,
             }
         )
@@ -254,7 +254,7 @@ class TestBuildVectorProcessorRouting:
         assert kwargs["dynamic_layer_count_enabled"] is True
         assert kwargs["dynamic_min_layer_count"] == 5
         assert kwargs["dynamic_max_layer_count"] == 7
-        assert kwargs["dynamic_delta_e00_tolerance"] == pytest.approx(0.4)
+        assert kwargs["dynamic_cam16_ucs_tolerance"] == pytest.approx(0.4)
         assert kwargs["backing_material_index"] == 2
         processor_factory.assert_called_once_with(sentinel_matcher, "Material Archive")
 

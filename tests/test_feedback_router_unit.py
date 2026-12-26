@@ -94,6 +94,59 @@ def _payload(**overrides: Any) -> dict[str, Any]:
     return payload
 
 
+def _valid_material_dynamic() -> dict[str, Any]:
+    """Return one valid share-card-shaped dynamic solver result."""
+    actual_recipe = [0, 1, 0, 1, 0]
+    print_recipe = [*actual_recipe, 1, 1]
+    layer_cap_options = [
+        {
+            "max_effective_layer_count": cap,
+            "actual_layer_count": 5,
+            "matched_srgb": [20, 30, 40],
+            "actual_recipe_top_to_bottom": list(actual_recipe),
+            "print_recipe_top_to_bottom": list(print_recipe),
+            "cam16_ucs_distance": 0.3,
+        }
+        for cap in (5, 6, 7)
+    ]
+    return {
+        "recipes": [
+            {
+                "target_srgb": [17, 34, 51],
+                "matched_srgb": [20, 30, 40],
+                "actual_layer_count": 5,
+                "padding_layer_count": 2,
+                "actual_recipe_top_to_bottom": list(actual_recipe),
+                "print_recipe_top_to_bottom": list(print_recipe),
+                "selected_cam16_ucs_distance": 0.3,
+                "best_range_cam16_ucs_distance": 0.2,
+                "fixed_max_cam16_ucs_distance": 0.4,
+                "cam16_ucs_distance_sacrifice": 0.1,
+                "layer_cap_options": layer_cap_options,
+            }
+        ],
+        "benefit_curve": [
+            {
+                "max_effective_layer_count": 5,
+                "weighted_mean_cam16_ucs_distance": 0.3,
+                "marginal_cam16_ucs_distance_reduction": 0.0,
+            },
+            {
+                "max_effective_layer_count": 6,
+                "weighted_mean_cam16_ucs_distance": 0.25,
+                "marginal_cam16_ucs_distance_reduction": 0.05,
+            },
+            {
+                "max_effective_layer_count": 7,
+                "weighted_mean_cam16_ucs_distance": 0.2,
+                "marginal_cam16_ucs_distance_reduction": 0.05,
+            },
+        ],
+        "scope": "automatic_pixels",
+        "pixel_count": 37,
+    }
+
+
 def _read_ticket_json(feedback_root: Path, ticket_id: str) -> dict[str, Any]:
     """Locate ``feedback/<YYYY-MM>/<ticket_id>/ticket.json`` and decode it."""
     for month_dir in feedback_root.iterdir():
@@ -142,7 +195,7 @@ def test_bug_report_context_preserves_dynamic_material_scalars() -> None:
             "material_dynamic_layer_count_enabled": True,
             "material_min_layer_count": 5,
             "material_max_layer_count": 9,
-            "material_delta_e00_tolerance": 0.4,
+            "material_cam16_ucs_tolerance": 0.4,
         }
     )
 
@@ -151,7 +204,144 @@ def test_bug_report_context_preserves_dynamic_material_scalars() -> None:
     assert dumped["material_dynamic_layer_count_enabled"] is True
     assert dumped["material_min_layer_count"] == 5
     assert dumped["material_max_layer_count"] == 9
-    assert dumped["material_delta_e00_tolerance"] == pytest.approx(0.4)
+    assert dumped["material_cam16_ucs_tolerance"] == pytest.approx(0.4)
+
+
+def test_submit_bug_report_round_trips_dynamic_material_evidence(
+    client: TestClient,
+    feedback_root: Path,
+) -> None:
+    """Enabled material reports retain the full validated solver evidence."""
+    dynamic = _valid_material_dynamic()
+    payload = _payload()
+    payload["context"].update(
+        {
+            "source_version": "material",
+            "color_mode": None,
+            "lut_name": None,
+            "material_dynamic_layer_count_enabled": True,
+            "material_dynamic": dynamic,
+        }
+    )
+
+    response = client.post("/api/feedback/bug-report", json=payload)
+
+    assert response.status_code == 200
+    ticket_json = _read_ticket_json(feedback_root, response.json()["ticket_id"])
+    context = ticket_json["context"]
+    assert context["material_dynamic"] == dynamic
+    assert context["lut_name"] is None
+    assert context["color_mode"] is None
+
+
+def test_submit_bug_report_omits_unsubmitted_dynamic_material_for_old_clients(
+    client: TestClient,
+    feedback_root: Path,
+) -> None:
+    """An older payload must not gain a material_dynamic:null ticket field."""
+    response = client.post("/api/feedback/bug-report", json=_payload())
+
+    assert response.status_code == 200
+    ticket_json = _read_ticket_json(feedback_root, response.json()["ticket_id"])
+    assert "material_dynamic" not in ticket_json["context"]
+
+
+@pytest.mark.parametrize(
+    ("source_version", "dynamic_enabled"),
+    [("legacy", True), ("material", False)],
+    ids=["nonarchive", "disabled"],
+)
+def test_submit_bug_report_clears_inapplicable_dynamic_material(
+    client: TestClient,
+    feedback_root: Path,
+    source_version: str,
+    dynamic_enabled: bool,
+) -> None:
+    """Only an enabled material archive may retain dynamic solver evidence."""
+    payload = _payload()
+    payload["context"].update(
+        {
+            "source_version": source_version,
+            "material_dynamic_layer_count_enabled": dynamic_enabled,
+            "material_dynamic": _valid_material_dynamic(),
+        }
+    )
+
+    response = client.post("/api/feedback/bug-report", json=payload)
+
+    assert response.status_code == 200
+    ticket_json = _read_ticket_json(feedback_root, response.json()["ticket_id"])
+    assert ticket_json["context"]["material_dynamic"] is None
+
+
+def test_submit_bug_report_rejects_nonfinite_dynamic_material_values(
+    client: TestClient,
+    feedback_root: Path,
+) -> None:
+    """Dynamic evidence rejects NaN instead of persisting non-JSON values."""
+    dynamic = _valid_material_dynamic()
+    dynamic["recipes"][0]["selected_cam16_ucs_distance"] = float("nan")
+    payload = _payload()
+    payload["context"].update(
+        {
+            "source_version": "material",
+            "material_dynamic_layer_count_enabled": True,
+            "material_dynamic": dynamic,
+        }
+    )
+
+    response = client.post(
+        "/api/feedback/bug-report",
+        content=json.dumps(payload, allow_nan=True),
+        headers={"content-type": "application/json"},
+    )
+
+    assert response.status_code == 422
+    assert list(feedback_root.rglob("ticket.json")) == []
+
+
+def test_submit_bug_report_rejects_misaligned_dynamic_material_caps(
+    client: TestClient,
+    feedback_root: Path,
+) -> None:
+    """Benefit-curve caps must match the shared recipe caps exactly."""
+    dynamic = _valid_material_dynamic()
+    dynamic["benefit_curve"][0]["max_effective_layer_count"] = 6
+    payload = _payload()
+    payload["context"].update(
+        {
+            "source_version": "material",
+            "material_dynamic_layer_count_enabled": True,
+            "material_dynamic": dynamic,
+        }
+    )
+
+    response = client.post("/api/feedback/bug-report", json=payload)
+
+    assert response.status_code == 422
+    assert list(feedback_root.rglob("ticket.json")) == []
+
+
+def test_submit_bug_report_rejects_oversized_dynamic_material_payload(
+    client: TestClient,
+    feedback_root: Path,
+) -> None:
+    """The 1 MiB dynamic payload limit rejects rather than truncating data."""
+    dynamic = _valid_material_dynamic()
+    dynamic["scope"] = "测" * 350_000
+    payload = _payload()
+    payload["context"].update(
+        {
+            "source_version": "material",
+            "material_dynamic_layer_count_enabled": True,
+            "material_dynamic": dynamic,
+        }
+    )
+
+    response = client.post("/api/feedback/bug-report", json=payload)
+
+    assert response.status_code == 422
+    assert list(feedback_root.rglob("ticket.json")) == []
 
 
 def test_bug_report_context_preserves_build_plate_selection() -> None:
@@ -1334,6 +1524,133 @@ def test_submit_bug_report_rejects_out_of_bounds_workshop_diagnostics(
 
     assert response.status_code == 422
     assert list(feedback_root.rglob("ticket.json")) == []
+
+
+def test_submit_bug_report_legacy_tolerance_zero_vs_conflict_and_post_close_hash(
+    client: TestClient,
+    feedback_root: Path,
+    tmp_path: Path,
+) -> None:
+    """Legacy v3 tolerance preserves zero, rejects conflicts (409), and survives session close."""
+    import hashlib
+    from api.dependencies import get_session_store
+    from scripts.load_bug_repro import load_bug_repro
+
+    store = get_session_store()
+    session_id = store.create()
+
+    evidence = _valid_material_dynamic()
+    recipe = evidence["recipes"][0]
+    recipe["selected_delta_e00"] = recipe.pop("selected_cam16_ucs_distance")
+    recipe["best_range_delta_e00"] = recipe.pop("best_range_cam16_ucs_distance")
+    recipe["fixed_max_delta_e00"] = recipe.pop("fixed_max_cam16_ucs_distance")
+    recipe["delta_e00_sacrifice"] = recipe.pop("cam16_ucs_distance_sacrifice")
+    for option in recipe["layer_cap_options"]:
+        option["delta_e00"] = option.pop("cam16_ucs_distance")
+    for point in evidence["benefit_curve"]:
+        point["weighted_mean_delta_e00"] = point.pop("weighted_mean_cam16_ucs_distance")
+        point["marginal_delta_e00_reduction"] = point.pop("marginal_cam16_ucs_distance_reduction")
+
+    zero_payload = _payload()
+    zero_payload["context"].update(
+        {
+            "source_version": "material",
+            "material_dynamic_layer_count_enabled": True,
+            "material_min_layer_count": 5,
+            "material_max_layer_count": 7,
+            "material_delta_e00_tolerance": 0.0,
+            "material_dynamic": evidence,
+            "active_session_ids": {"converter": session_id, "single_stage": None},
+        }
+    )
+    ok_resp = client.post("/api/feedback/bug-report", json=zero_payload)
+    assert ok_resp.status_code == 200
+    ticket_id = ok_resp.json()["ticket_id"]
+
+    ticket_path = next(feedback_root.rglob(f"{ticket_id}/ticket.json"))
+    expected_sha = hashlib.sha256(ticket_path.read_bytes()).hexdigest()
+    store.close(session_id)
+    assert hashlib.sha256(ticket_path.read_bytes()).hexdigest() == expected_sha
+    ticket_json = json.loads(ticket_path.read_text(encoding="utf-8"))
+    assert ticket_json["schema_version"] == 3
+    assert ticket_json["context"]["material_delta_e00_tolerance"] == 0.0
+    assert "material_cam16_ucs_tolerance" not in ticket_json["context"]
+    assert ticket_json["context"]["material_dynamic"] == evidence
+    assert "历史 ΔE00" in ticket_path.with_name("summary.txt").read_text(encoding="utf-8")
+
+    repro = load_bug_repro(
+        ticket_id,
+        feedback_root=feedback_root,
+        repro_root=tmp_path / "repro",
+    )
+    copied_ticket = repro.repro_dir / "ticket.json"
+    assert hashlib.sha256(copied_ticket.read_bytes()).hexdigest() == expected_sha
+
+    conflict_payload = _payload()
+    conflict_payload["context"].update(
+        {
+            "source_version": "material",
+            "material_delta_e00_tolerance": 0.2,
+            "material_cam16_ucs_tolerance": 0.8,
+        }
+    )
+    assert client.post("/api/feedback/bug-report", json=conflict_payload).status_code == 409
+
+    dynamic_conflict = _valid_material_dynamic()
+    dynamic_conflict["recipes"][0]["selected_delta_e00"] = 0.9
+    dyn_payload = _payload()
+    dyn_payload["context"].update(
+        {
+            "source_version": "material",
+            "material_dynamic_layer_count_enabled": True,
+            "material_dynamic": dynamic_conflict,
+        }
+    )
+    assert client.post("/api/feedback/bug-report", json=dyn_payload).status_code == 409
+
+
+def test_bug_report_dynamic_payload_enforces_1mib_before_and_after_alias_expansion() -> None:
+    """Legacy short keys cannot bypass the 1 MiB cap during normalization."""
+    from fastapi import HTTPException
+    from pydantic import ValidationError
+    from api.routers.feedback import BugReportMaterialDynamic
+
+    base = _valid_material_dynamic()
+    recipe = base["recipes"][0]
+    recipe["selected_delta_e00"] = 0.9
+    with pytest.raises(HTTPException) as exc_info:
+        BugReportMaterialDynamic.model_validate(base)
+    assert exc_info.value.status_code == 409
+
+    # Check the raw limit even before resolving conflicting aliases.
+    with pytest.raises(ValidationError, match="1 MiB"):
+        BugReportMaterialDynamic.model_validate({**base, "extra_pad": "x" * 1_048_576})
+
+    # Use a real 30-layer result and fill the budget with short legacy keys.
+    recipe["selected_delta_e00"] = recipe.pop("selected_cam16_ucs_distance")
+    recipe["padding_layer_count"] = 25
+    recipe["print_recipe_top_to_bottom"] = [*recipe["actual_recipe_top_to_bottom"], *([1] * 25)]
+    option = recipe["layer_cap_options"][0]
+    option["delta_e00"] = option.pop("cam16_ucs_distance")
+    option["print_recipe_top_to_bottom"] = recipe["print_recipe_top_to_bottom"]
+    recipe["layer_cap_options"] = [
+        {**option, "max_effective_layer_count": cap} for cap in range(5, 31)
+    ]
+    base["benefit_curve"] = [
+        {**base["benefit_curve"][0], "max_effective_layer_count": cap} for cap in range(5, 31)
+    ]
+    BugReportMaterialDynamic.model_validate(base)
+
+    def byte_count(payload: Any) -> int:
+        return len(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+
+    base["recipes"] = []
+    count = (1_048_576 - byte_count(base)) // (byte_count(recipe) + 1)
+    assert 1 < count <= 256
+    base["recipes"] = [recipe] * count
+    assert byte_count(base) <= 1_048_576
+    with pytest.raises(ValidationError, match="1 MiB"):
+        BugReportMaterialDynamic.model_validate(base)
 
 
 def test_submit_bug_report_accepts_older_client_without_workshop_context(

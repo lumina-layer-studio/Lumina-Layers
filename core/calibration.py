@@ -31,10 +31,6 @@ def _get_trimesh():
     return _trimesh
 
 
-from colormath.color_objects import sRGBColor, LabColor
-from colormath.color_conversions import convert_color
-from colormath.color_diff import delta_e_cie2000
-
 from config import (
     DEFAULT_PRINTER_ID,
     DEFAULT_SLICER_ID,

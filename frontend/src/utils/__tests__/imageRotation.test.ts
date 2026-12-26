@@ -224,4 +224,37 @@ describe("image rotation helpers", () => {
     expect(output.getAttribute("height")).toBe("1024");
     expect(output.querySelector("svg")?.getAttribute("viewBox")).toBe("-1 -2 1024 512");
   });
+
+  it("rotates >8 KiB multi-thousand-path SVGs via zero-DOM slicing and falls back cleanly on nested SVGs", async () => {
+    const body = Array.from(
+      { length: 400 },
+      (_, idx) => `<path d="M${idx} 0h10v10h-10z" fill="#123456"/>`,
+    ).join("");
+    const largeSource = `\uFEFF<?xml version="1.0" encoding="UTF-8"?>\n<!-- header comment -->\n<svg xmlns="http://www.w3.org/2000/svg" data-note="a > b" width="600" height="400" viewBox="0 0 600 400">${body}</svg>\n`;
+    expect(largeSource.length).toBeGreaterThan(16_000);
+    const largeFile = new File([largeSource], "large.svg", { type: "image/svg+xml" });
+
+    const rotated = await rotateImageFile(largeFile, "", 90);
+    const rotatedText = await rotated.text();
+    const doc = new DOMParser().parseFromString(rotatedText, "image/svg+xml");
+    expect(doc.querySelector("parsererror")).toBeNull();
+    expect(doc.documentElement.getAttribute("width")).toBe("400");
+    expect(doc.documentElement.getAttribute("height")).toBe("600");
+    expect(doc.querySelectorAll("path")).toHaveLength(400);
+    expect(doc.querySelector("g > svg")?.getAttribute("data-note")).toBe("a > b");
+
+    const restored = new File([rotatedText], rotated.name, { type: rotated.type });
+    await restoreSvgImageRotation(restored, largeFile, 90);
+    expect(await rotateImageFile(restored, "", 270)).toBe(largeFile);
+
+    const nestedLarge = `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><svg width="10" height="10"><rect width="10" height="10"/></svg>${body}</svg>`;
+    const nestedRotated = await rotateImageFile(
+      new File([nestedLarge], "nested.svg", { type: "image/svg+xml" }),
+      "",
+      180,
+    );
+    const nestedDoc = new DOMParser().parseFromString(await nestedRotated.text(), "image/svg+xml");
+    expect(nestedDoc.querySelector("parsererror")).toBeNull();
+    expect(nestedDoc.querySelectorAll("svg")).toHaveLength(3);
+  });
 });

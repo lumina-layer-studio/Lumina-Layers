@@ -633,9 +633,10 @@ def _basic_material_type(material: str | None) -> str:
 
 def _get_assets_dir() -> str:
     import sys
+    from core.resource_paths import resource_path
 
     if getattr(sys, "frozen", False):
-        return os.path.join(os.getcwd(), "assets")
+        return str(resource_path("assets"))
     return "assets"
 
 
@@ -1844,15 +1845,9 @@ def extractor_merge_5color_extended(
     """Merge two 5-Color Extended pages into a single LUT.
     将两页 5-Color Extended 合并为单个 LUT。
     """
-    import sys
     from config import LUT_FILE_PATH
 
-    if getattr(sys, "frozen", False):
-        assets_dir = os.path.join(os.getcwd(), "assets")
-    else:
-        assets_dir = "assets"
-
-    assets_dir = extractor_pages_dir(store, workspace_session_id) or assets_dir
+    assets_dir = extractor_pages_dir(store, workspace_session_id) or _get_assets_dir()
     path1 = os.path.join(assets_dir, "temp_5c_ext_page_1.json")
     path2 = os.path.join(assets_dir, "temp_5c_ext_page_2.json")
 

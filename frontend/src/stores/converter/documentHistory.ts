@@ -133,16 +133,25 @@ export function installConverterDocumentHistory(store: StoreApi<Store>, restore:
       if (navigation) finishNavigation();
       else record("editor", next, Symbol("editor commit"));
     } else {
+      const documentChanged = !sameConverterDocument(previous, next);
       const group = syncGroup ?? [...asyncGroups.keys()].at(-1);
-      if (group && (!sameConverterDocument(previous, next) || (!next.sessionId && localEditorChanged(previous, next)))) {
+      if (group && (documentChanged || (!next.sessionId && localEditorChanged(previous, next)))) {
         mergedGesture = record("document", next, group);
       } else {
         // Source decoding/catalog normalization completes the same user command,
         // but still advances save ownership if it changes persisted inputs.
-        if (!sameConverterDocument(previous, next)) current.id = `converter:${++serial}`;
-        current.document = captureConverterDocument(next);
         current.sources = captureSourceRuntime(next);
         current.editor = handle;
+        if (!documentChanged) {
+          if (next.isLoading && acknowledged) handle.confirmed = commit;
+          if (previous.sessionId === next.sessionId && previous.historyCanUndo === next.historyCanUndo
+            && previous.historyCanRedo === next.historyCanRedo && previous.contentCommitStatus === next.contentCommitStatus
+            && equalDocumentValue(previous.heightmapUploadSessionId, next.heightmapUploadSessionId)
+            && equalDocumentValue(previous.projectResourceSessionIds, next.projectResourceSessionIds)) return;
+        } else {
+          current.id = `converter:${++serial}`;
+          current.document = captureConverterDocument(next);
+        }
       }
     }
     if (next.isLoading && acknowledged) handle.confirmed = commit;

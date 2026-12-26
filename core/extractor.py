@@ -4,11 +4,14 @@ Lumina Studio - Color Extractor Module
 Extracts color data from printed calibration boards.
 """
 
+from __future__ import annotations
+
 import os
 import logging
 import itertools
 import re
 from functools import lru_cache
+from typing import Any
 import numpy as np
 import cv2
 from config import (
@@ -773,13 +776,13 @@ def probe_lut_cell(
 
 
 def manual_fix_cell(
-    coord=None,
-    color_input=None,
-    lut_path=None,
+    coord: Any = None,
+    color_input: Any = None,
+    lut_path: str | None = None,
     *,
     row_index: int | None = None,
     page_layout: LutCardPage | None = None,
-):
+) -> tuple[np.ndarray | None, str]:
     """Manually fix a specific cell color in the LUT."""
     actual_path = LUT_FILE_PATH
     if isinstance(lut_path, str) and lut_path:
@@ -874,7 +877,9 @@ def manual_fix_cell(
             if match:
                 page_num = match.group(1)
                 if getattr(_sys, "frozen", False):
-                    assets_dir = os.path.join(os.getcwd(), "assets")
+                    from core.resource_paths import resource_path
+
+                    assets_dir = str(resource_path("assets"))
                 else:
                     assets_dir = "assets"
 

@@ -12,11 +12,12 @@ import itertools
 import json
 import numpy as np
 
+from typing import TYPE_CHECKING, Any
+
 from api.structured_logging import get_logger
 
-from colormath.color_objects import sRGBColor, LabColor
-from colormath.color_conversions import convert_color
-from colormath.color_diff import delta_e_cie2000
+if TYPE_CHECKING:
+    from colormath.color_objects import LabColor
 
 # Try to import color selection for 5-Color Extended mode reconstruction
 try:
@@ -272,10 +273,12 @@ _REMAP_TO_8COLOR = {
 }
 
 
-def _delta_e00_safe(color_a: LabColor, color_b: LabColor) -> float:
+def _delta_e00_safe(color_a: Any, color_b: Any) -> float:
     """Return Delta-E 2000 with NumPy 2 compatibility fallback.
     返回 Delta-E 2000，并兼容 NumPy 2 的 asscalar 移除问题。
     """
+    from colormath.color_diff import delta_e_cie2000
+
     try:
         return float(delta_e_cie2000(color_a, color_b))
     except AttributeError as exc:
@@ -689,7 +692,13 @@ class LUTMerger:
         return labels
 
     @staticmethod
-    def compare_luts_by_recipe(rgb_a, stacks_a, rgb_b, stacks_b, top_n: int = 10) -> dict:
+    def compare_luts_by_recipe(
+        rgb_a: Any,
+        stacks_a: Any,
+        rgb_b: Any,
+        stacks_b: Any,
+        top_n: int = 10,
+    ) -> dict[str, Any]:
         """Compare two LUTs by shared normalized recipe keys.
         按共享的归一化配方键比较两个 LUT。
 
@@ -726,6 +735,9 @@ class LUTMerger:
                 local_warnings.append(
                     f"{label} row mismatch: rgb={rgb_arr.shape[0]}, stacks={stacks_arr.shape[0]}; using first {row_count}"
                 )
+
+            from colormath.color_conversions import convert_color
+            from colormath.color_objects import LabColor, sRGBColor
 
             lookup: dict[tuple[int, ...], dict] = {}
             duplicate_count = 0
@@ -933,7 +945,13 @@ class LUTMerger:
         return _apply_stack_id_remap(stacks, remap)
 
     @staticmethod
-    def merge_luts(lut_entries, dedup_threshold=3.0, metadata_list=None, output_path=None, source_names=None):
+    def merge_luts(
+        lut_entries: Any,
+        dedup_threshold: float = 3.0,
+        metadata_list: Any = None,
+        output_path: str | None = None,
+        source_names: list[str] | None = None,
+    ) -> tuple[Any, ...]:
         """执行 LUT 合并，支持可选的元数据集成。
         Execute LUT merge with optional metadata integration.
 
@@ -1063,6 +1081,9 @@ class LUTMerger:
         # 4. Delta-E 相近色去除
         similar_removed = 0
         if dedup_threshold > 0 and len(unique_rgb) > 1:
+            from colormath.color_conversions import convert_color
+            from colormath.color_objects import LabColor, sRGBColor
+
             # 转换为 Lab 色彩空间
             lab_colors = []
             for r, g, b in unique_rgb:

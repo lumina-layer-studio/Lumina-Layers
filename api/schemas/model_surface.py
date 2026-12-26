@@ -68,7 +68,7 @@ class ModelSurfaceSelectRequest(BaseModel):
     model_transform: ModelSurfaceModelTransform = Field(
         default_factory=ModelSurfaceModelTransform
     )
-    include_same_plane_disconnected: bool = False
+    include_same_plane_disconnected: bool = True
     angle_tolerance_deg: float = Field(
         default=DEFAULT_SURFACE_ANGLE_TOLERANCE_DEG,
         ge=MIN_SURFACE_ANGLE_TOLERANCE_DEG,

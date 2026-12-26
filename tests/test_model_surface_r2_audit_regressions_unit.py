@@ -505,7 +505,7 @@ def test_p1_3_equal_height_overlapping_boxes_selectable_and_offset_control(tmp_p
     for f_idx in (top_faces_box1[0], top_faces_box2[0]):
         sel = client.post(
             "/api/convert/model-surface/select",
-            json={"model_file_id": up_body["model_file_id"], "hit": {"face_index": f_idx}},
+            json={"include_same_plane_disconnected": False, "model_file_id": up_body["model_file_id"], "hit": {"face_index": f_idx}},
         )
         assert sel.status_code == 200, sel.text
         assert sel.json()["footprint"]["area_mm2"] == pytest.approx(100.0, abs=0.5)

@@ -10,6 +10,7 @@ import shapely
 from core.model_surface.types import (
     DEFAULT_SURFACE_ANGLE_TOLERANCE_DEG,
     DEFAULT_SURFACE_PLANE_TOLERANCE_MM,
+    MIN_SURFACE_PLANE_TOLERANCE_MM,
     ModelSurfaceError,
     SurfaceCandidate,
     SurfaceSelection,
@@ -526,12 +527,6 @@ def _select_planar_component_from_arrays(
             if neighbor not in selected:
                 pending.append(neighbor)
 
-    if include_same_plane_disconnected and len(faces) > len(selected):
-        dots = unit_normals @ avg_normal
-        candidate_indices = np.flatnonzero(valid_normals & (dots >= min_dot))
-        distances = (vertices[faces[candidate_indices]] - avg_origin) @ avg_normal
-        selected.update(candidate_indices[np.max(np.abs(distances), axis=1) <= plane_tolerance_mm].tolist())
-
     # Each failed fit removes at least one member. If the fitted plane drifts
     # away from the clicked triangle, restart once from its fixed plane.
     for attempt in range(2):
@@ -542,6 +537,14 @@ def _select_planar_component_from_arrays(
                 seed=seed, plane_normal=seed_normal, plane_origin=seed_centroid,
                 min_dot=min_dot, plane_tolerance_mm=plane_tolerance_mm, excluded_faces=excluded_faces,
             )
+            avg_normal, avg_origin = seed_normal, seed_centroid
+        if include_same_plane_disconnected and len(faces) > len(selected):
+            dots = unit_normals @ avg_normal
+            candidate_indices = np.flatnonzero(valid_normals & (dots >= min_dot))
+            distances = (vertices[faces[candidate_indices]] - avg_origin) @ avg_normal
+            # The connected patch may curve, but a nearby parallel step is a different height.
+            height_tol = min(plane_tolerance_mm, MIN_SURFACE_PLANE_TOLERANCE_MM)
+            selected.update(candidate_indices[np.max(np.abs(distances), axis=1) <= height_tol].tolist())
         limit = max(_MAX_PLANE_REFINEMENT_ITERATIONS, min(len(selected) + 2, _HARD_PLANE_REFINEMENT_CAP))
         for _ in range(limit):
             members = sorted(selected)

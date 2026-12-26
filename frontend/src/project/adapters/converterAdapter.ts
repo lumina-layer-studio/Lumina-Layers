@@ -142,7 +142,7 @@ function captureSelectionSeed(state: ConverterState): ModelSurfaceSelectionSeed 
     candidateId,
     angleToleranceDeg,
     planeToleranceMm,
-    ...(selection.include_same_plane_disconnected === true ? { includeSamePlaneDisconnected: true } : {}),
+    includeSamePlaneDisconnected: selection.include_same_plane_disconnected === true,
     ...(expectedFaceCount !== undefined ? { expectedFaceCount } : {}),
     ...(expectedAreaMm2 !== undefined ? { expectedAreaMm2 } : {}),
     ...(expectedNormal ? { expectedNormal } : {}),
@@ -427,7 +427,8 @@ async function prepareRestore(snapshot: ProjectSnapshot, context: ProjectRestore
               : {}),
             angle_tolerance_deg: seed.angleToleranceDeg,
             plane_tolerance_mm: seed.planeToleranceMm,
-            ...(seed.includeSamePlaneDisconnected ? { include_same_plane_disconnected: true } : {}),
+            // Older projects omitted the flag for connected-only selections.
+            include_same_plane_disconnected: seed.includeSamePlaneDisconnected ?? false,
             model_transform: {
               rotation_deg: { x: rotation.x_deg, y: rotation.y_deg, z: rotation.z_deg },
             },

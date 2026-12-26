@@ -234,6 +234,7 @@ def test_model_surface_select_candidate_id_uses_uploaded_candidate(
         "/api/convert/model-surface/select",
         json={
             "model_file_id": upload["model_file_id"],
+            "include_same_plane_disconnected": False,
             "hit": {"candidate_id": candidate["id"]},
         },
     )
@@ -275,6 +276,7 @@ def test_model_surface_select_candidate_id_uses_cached_candidate_without_reloadi
         "/api/convert/model-surface/select",
         json={
             "model_file_id": upload["model_file_id"],
+            "include_same_plane_disconnected": False,
             "hit": {"candidate_id": candidate["id"]},
         },
     )

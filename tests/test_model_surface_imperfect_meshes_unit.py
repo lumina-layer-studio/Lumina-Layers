@@ -611,6 +611,33 @@ def test_p1_6_multi_island_selection_roundtrip(tmp_path, client: TestClient):
     assert fp.bounds_width_mm == pytest.approx(30)
 
 
+def test_split_default_selects_both_islands_and_preserves_bore(client: TestClient):
+    plate = trimesh.creation.box((58, 38, 2.4))
+    slot = trimesh.creation.box((4, 44, 2)).apply_translation((0, 0, 1.4))
+    bore = trimesh.creation.cylinder(4, 6, sections=96).apply_translation((-17, 6, 0))
+    split = trimesh.boolean.difference([plate, slot, bore], engine="manifold")
+    upload = client.post(
+        "/api/convert/model-surface/upload",
+        files={"model": ("split.stl", split.export(file_type="stl"), "application/octet-stream")},
+    ).json()
+    right = next(c for c in upload["surface_candidates"]
+                 if c["normal"][2] > 0.99 and c["area_mm2"] == pytest.approx(27 * 38))
+    request = {"model_file_id": upload["model_file_id"], "hit": {"candidate_id": right["id"]}}
+    result = client.post("/api/convert/model-surface/select", json=request).json()
+    selection = result["selection"]
+    assert selection["include_same_plane_disconnected"] is True
+    assert selection["seed_mode"] == "candidate"
+    assert selection["candidate_id"] == right["id"]
+    fp = result["footprint"]
+    assert fp["bounds_width_mm"] == pytest.approx(58)
+    assert fp["bounds_height_mm"] == pytest.approx(38)
+    assert len(fp["extra_islands"]) == 1
+    assert len(fp["holes"]) + len(fp["extra_islands"][0]["holes"]) == 1
+    request["include_same_plane_disconnected"] = False
+    single = client.post("/api/convert/model-surface/select", json=request).json()
+    assert single["footprint"]["bounds_width_mm"] == pytest.approx(27)
+
+
 def test_p1_7_tiny_through_hole_preserved():
     """P1-7: 0.05 mm through-hole is preserved from mesh topology and thickness profile succeeds."""
     import manifold3d as m3d
@@ -1225,11 +1252,11 @@ def test_r3_p1_3_multi_material_obj_preserves_file_triangle_order(
 
     sel_a = client.post(
         "/api/convert/model-surface/select",
-        json={"model_file_id": model_id, "hit": {"face_index": 0}},
+        json={"include_same_plane_disconnected": False, "model_file_id": model_id, "hit": {"face_index": 0}},
     )
     sel_b = client.post(
         "/api/convert/model-surface/select",
-        json={"model_file_id": model_id, "hit": {"face_index": 12}},
+        json={"include_same_plane_disconnected": False, "model_file_id": model_id, "hit": {"face_index": 12}},
     )
     assert sel_a.status_code == 200
     assert sel_b.status_code == 200

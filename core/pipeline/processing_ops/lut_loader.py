@@ -13,6 +13,7 @@ from dataclasses import replace
 from functools import lru_cache
 from itertools import permutations
 import os
+from typing import TYPE_CHECKING
 import numpy as np
 from core.color_science import srgb_to_cam16_ucs
 from scipy.spatial import cKDTree
@@ -23,6 +24,9 @@ from core.native_reference import SOURCE_KIND_PACKAGE, SOURCE_KIND_STAGE_MODEL
 from core.predictive_lut import list_predictive_supported_modes, resolve_predictive_runtime
 from core.recipe_order import convert_recipe_between_orders
 from utils.lut_manager import LUTManager
+
+if TYPE_CHECKING:
+    from config import LUTMetadata
 
 _log = get_logger(__name__)
 
@@ -90,7 +94,7 @@ def _finalize_loaded_lut(
     lut_rgb: np.ndarray,
     ref_stacks: np.ndarray,
     layer_count: int,
-    metadata,
+    metadata: "LUTMetadata | None",
     layer_height_mm: float,
     *,
     enable_predictive_matching: bool = True,

@@ -73,8 +73,8 @@ class LuminaImageProcessor:
 
     def __init__(
         self,
-        lut_path,
-        color_mode,
+        lut_path: str,
+        color_mode: str,
         hue_weight: float = 0.0,
         chroma_gate: float = 15.0,
         color_layers: int | None = None,
@@ -86,7 +86,7 @@ class LuminaImageProcessor:
         use_lut_constrained: bool = False,
         auto_dynamic_range: bool = False,
         svg_pixels_per_mm: float = SVG_PIXELS_PER_MM_DEFAULT,
-    ):
+    ) -> None:
         """Initialize image processor.
         加载 LUT 文件并初始化图像处理器。
         Args:
@@ -151,7 +151,7 @@ class LuminaImageProcessor:
             model_margin=self.model_margin,
         )
 
-    def _apply_lut_data(self, lut_data):
+    def _apply_lut_data(self, lut_data: dict) -> None:
         self.lut_rgb = lut_data["lut_rgb"]
         self.lut_ucs = lut_data["lut_ucs"]
         self.ucs_tree = lut_data["ucs_tree"]
@@ -203,7 +203,7 @@ class LuminaImageProcessor:
             },
         )
 
-    def _init_hue_matcher(self):
+    def _init_hue_matcher(self) -> None:
         """Initialize hue-aware color matcher if hue_weight > 0.
         如果 hue_weight > 0，则初始化色相感知的颜色匹配器。
         """
@@ -404,9 +404,16 @@ class LuminaImageProcessor:
         return rgb_arr, mask_transparent
 
     def _run_mode_pipeline(
-        self, modeling_mode, rgb_arr, target_h, target_w, quantize_colors, blur_kernel, smooth_sigma,
+        self,
+        modeling_mode: ModelingMode,
+        rgb_arr: np.ndarray,
+        target_h: int,
+        target_w: int,
+        quantize_colors: int,
+        blur_kernel: int,
+        smooth_sigma: float,
         *, mask: np.ndarray | None = None,
-    ):
+    ) -> tuple[np.ndarray, np.ndarray, dict | None]:
         """Run processing pipeline for current modeling mode.
         运行当前建模模式的处理流程。
         """
@@ -449,7 +456,14 @@ class LuminaImageProcessor:
             result["debug_data"] = debug_data
         return result
 
-    def _apply_cleanup(self, modeling_mode, matched_rgb, material_matrix, *, mask: np.ndarray | None = None):
+    def _apply_cleanup(
+        self,
+        modeling_mode: ModelingMode,
+        matched_rgb: np.ndarray,
+        material_matrix: np.ndarray,
+        *,
+        mask: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray]:
         """Apply isolated pixel cleanup if enabled.
         如果启用，则应用孤立像素清理。
 
@@ -592,9 +606,15 @@ class LuminaImageProcessor:
         return target_w, target_h, pixel_scale
 
     def _process_high_fidelity_mode(
-        self, rgb_arr, target_h, target_w, quantize_colors, blur_kernel, smooth_sigma,
+        self,
+        rgb_arr: np.ndarray,
+        target_h: int,
+        target_w: int,
+        quantize_colors: int,
+        blur_kernel: int,
+        smooth_sigma: float,
         *, mask: np.ndarray | None = None,
-    ):
+    ) -> tuple[np.ndarray, np.ndarray, dict]:
         """高保真模式处理流程：bilateral -> median -> kmeans -> lut match。
         High-fidelity mode image processing with filtering, quantization and LUT matching.
 
@@ -621,8 +641,14 @@ class LuminaImageProcessor:
         return matched_rgb, material_matrix, debug_data
 
     def _prepare_high_fidelity_images(
-        self, rgb_arr, quantize_colors, blur_kernel, smooth_sigma, *, mask: np.ndarray | None = None
-    ):
+        self,
+        rgb_arr: np.ndarray,
+        quantize_colors: int,
+        blur_kernel: int,
+        smooth_sigma: float,
+        *,
+        mask: np.ndarray | None = None
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Run filtering + quantization and compute unique colors."""
         log.debug(
             "Edge-preserving processing started",
@@ -657,7 +683,7 @@ class LuminaImageProcessor:
         )
         return quantized_image, unique_colors, rgb_processed
 
-    def _match_high_fidelity_unique_colors(self, unique_colors):
+    def _match_high_fidelity_unique_colors(self, unique_colors: np.ndarray) -> np.ndarray | dict[str, object]:
         """Match unique colors to LUT indices in high-fidelity mode."""
         log.debug(
             "High-fidelity colors matching",
@@ -751,7 +777,7 @@ class LuminaImageProcessor:
         self._log_pixel_mode_step("complete")
         return matched_rgb, material_matrix
 
-    def _match_pixel_unique_colors(self, unique_colors):
+    def _match_pixel_unique_colors(self, unique_colors: np.ndarray) -> np.ndarray | dict[str, object]:
         unique_match = match_colors_to_lut(
             unique_colors,
             self.lut_rgb,

@@ -55,6 +55,8 @@ from core.task_parallelism import (
 )
 
 if TYPE_CHECKING:
+    from scipy.spatial import KDTree
+    from core.material_cache import MaterialSolverCache
     from core.material_color_solver import MaterialParams
 
 _log = get_logger(__name__)
@@ -89,7 +91,7 @@ class MaterialVectorMatcher:
         slot_names: list[str],
         preview_colors: dict,
         color_conf: dict,
-        solver_cache=None,
+        solver_cache: MaterialSolverCache | None = None,
         actual_grid_resolution: int = 0,
         hue_weight: float = 0.0,
         chroma_gate: float = 15.0,
@@ -99,7 +101,7 @@ class MaterialVectorMatcher:
         dynamic_max_layer_count: int | None = None,
         dynamic_cam16_ucs_tolerance: float = 0.5,
         backing_material_index: int = 0,
-    ):
+    ) -> None:
         """Use :meth:`from_materials` for normal construction.
 
         Args:
@@ -300,7 +302,7 @@ class MaterialVectorMatcher:
         return self._recipes
 
     @property
-    def ucs_tree(self):
+    def ucs_tree(self) -> KDTree | None:
         """KDTree over CAM16-UCS of pre-solved fills.
 
         Returns ``None`` until :meth:`solve_for_fills` has been called
@@ -331,7 +333,7 @@ class MaterialVectorMatcher:
         metadata = self._dynamic_metadata_by_fill.get(key)
         return deepcopy(metadata) if metadata is not None else None
 
-    def exact_lut_index_for_rgb(self, rgb) -> int | None:
+    def exact_lut_index_for_rgb(self, rgb: tuple[int, int, int] | np.ndarray) -> int | None:
         """Return the current exact row for a pre-solved fill or replacement.
 
         返回 SVG 原始填充色对应的稳定表行。该精确索引避免两个不同

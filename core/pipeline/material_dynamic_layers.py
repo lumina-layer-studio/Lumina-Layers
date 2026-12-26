@@ -5,7 +5,12 @@ P03 管线边界的动态耗材求解适配器。
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
+
+if TYPE_CHECKING:
+    from core.material_dynamic_solver import DynamicMaterialLayerOption
 
 
 _RGB_COUNT_CHUNK_PIXELS = 32_768
@@ -194,7 +199,7 @@ def recompute_dynamic_material_benefit_curve(
     return benefit_curve
 
 
-def _dynamic_option_metadata(option) -> dict:
+def _dynamic_option_metadata(option: DynamicMaterialLayerOption) -> dict:
     """Serialize one solver option in the pipeline Top-to-Bottom convention.
     按管线自顶向下层序序列化单个动态求解选项。
     """

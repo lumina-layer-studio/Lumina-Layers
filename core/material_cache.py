@@ -957,7 +957,7 @@ class MaterialSolverCache:
     uniform_achieved_srgb: np.ndarray
     metadata: dict[str, Any]
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         """Backward-compat: legacy caches lack uniform fields, fill with empties.
         旧缓存兼容：缺 uniform 字段时回填空数组，下次重建自动升级。"""
         if self.uniform_recipes.size == 0 and self.uniform_recipes.ndim == 0:

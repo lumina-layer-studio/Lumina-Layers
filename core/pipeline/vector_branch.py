@@ -105,7 +105,7 @@ except ImportError as exc:
 # log audits attach handlers to ``lumina.core.pipeline.coordinator``).
 # 日志命名空间故意继续沿用 coordinator，保证抽离后日志可观察性零变更。
 if TYPE_CHECKING:
-    from core.vector_engine import VectorAnalysis
+    from core.vector_engine import VectorAnalysis, VectorProcessor
 
 log = get_logger("core.pipeline.coordinator")
 
@@ -722,7 +722,7 @@ def _update_bambu_base_layer_ctx_for_vector(
 # ===================================================================
 
 
-def _log_vector_color_drift_diagnostics(analysis, raster_cache) -> None:
+def _log_vector_color_drift_diagnostics(analysis: VectorAnalysis, raster_cache: dict[str, Any]) -> None:
     """Emit DEBUG + INFO diagnostics summarising per-unique-fill color drift.
 
     For material-archive + SVG + vector mode, users occasionally see
@@ -935,7 +935,7 @@ def _resolve_vector_layer_height_mm(ctx: dict) -> float:
     return resolve_layer_height_mm(ctx)
 
 
-def _build_vector_processor(ctx: dict, *, fallback_color_mode: str):
+def _build_vector_processor(ctx: dict, *, fallback_color_mode: str) -> VectorProcessor:
     """Build a ``VectorProcessor`` for the current ctx.
 
     Routes to the LUT-backed constructor for the historical path and to

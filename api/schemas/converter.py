@@ -408,7 +408,7 @@ class ConvertPreviewRequest(LutSourceSelection, SvgHoleCompensationOptions):
 
     @model_validator(mode="before")
     @classmethod
-    def normalize_legacy_material_tolerance(cls, value):
+    def normalize_legacy_material_tolerance(cls, value: Any) -> Any:
         return normalize_material_tolerance_request(value)
 
     @field_validator("color_mode", mode="before")
@@ -756,7 +756,7 @@ class ConvertGenerateRequest(LutSourceSelection, CloisonneOptions):
 
     @model_validator(mode="before")
     @classmethod
-    def normalize_legacy_material_tolerance(cls, value):
+    def normalize_legacy_material_tolerance(cls, value: Any) -> Any:
         return normalize_material_tolerance_request(value)
 
     @field_validator("color_mode", mode="before")

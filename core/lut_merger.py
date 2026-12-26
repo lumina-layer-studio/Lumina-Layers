@@ -372,7 +372,7 @@ class LUTMerger:
     """LUT 色卡合并引擎"""
 
     @staticmethod
-    def detect_color_mode(lut_path: str):
+    def detect_color_mode(lut_path: str) -> tuple[str, int]:
         """检测 LUT 文件的色彩模式和颜色数量
 
         Args:
@@ -454,7 +454,7 @@ class LUTMerger:
         return (True, "")
 
     @staticmethod
-    def load_lut_with_stacks(lut_path: str, color_mode: str):
+    def load_lut_with_stacks(lut_path: str, color_mode: str) -> tuple[np.ndarray, np.ndarray]:
         """加载 LUT 的 RGB 数组和对应的堆叠数组
 
         Args:
@@ -494,7 +494,13 @@ class LUTMerger:
         return LUTMerger._rebuild_stacks_from_index(rgb, count, color_mode, lut_path)
 
     @staticmethod
-    def _rebuild_stacks_from_index(rgb, count, color_mode, lut_path, metadata=None):
+    def _rebuild_stacks_from_index(
+        rgb: np.ndarray,
+        count: int,
+        color_mode: str,
+        lut_path: str,
+        metadata: "LUTMetadata | None" = None,
+    ) -> tuple[np.ndarray, np.ndarray]:
         """根据索引重建堆叠数组（从 .npy 或 .json 无 stacks 时回退使用）。
         Rebuild stacks array from index when loading .npy or .json without stacks.
 
@@ -911,7 +917,13 @@ class LUTMerger:
         return _apply_stack_id_remap(stacks, remap)
 
     @staticmethod
-    def merge_luts(lut_entries, dedup_threshold=3.5, metadata_list=None, output_path=None, source_names=None):
+    def merge_luts(
+        lut_entries: list[tuple[np.ndarray, np.ndarray, str]],
+        dedup_threshold: float = 3.5,
+        metadata_list: "list[LUTMetadata] | None" = None,
+        output_path: str | None = None,
+        source_names: list[str] | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, dict]:
         """执行 LUT 合并，支持可选的元数据集成。
         Execute LUT merge with optional metadata integration.
 

@@ -28,7 +28,7 @@ from contextlib import contextmanager
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from typing import Any
+from typing import Any, TYPE_CHECKING
 import numpy as np
 from core.color_science import srgb_to_cam16_ucs
 import time
@@ -92,6 +92,9 @@ try:
     from shapely import disjoint_subset_union_all
 except ImportError:  # Shapely < 2.1; keep the old union path available.
     disjoint_subset_union_all = None
+
+if TYPE_CHECKING:
+    from core.color_replacement import ColorReplacementManager
 
 from api.structured_logging import get_logger
 from api.worker_diagnostics import report_worker_stage
@@ -4588,7 +4591,11 @@ class VectorProcessor:
         )
         return instance
 
-    def _build_small_shape_match_overrides(self, clipped_shapes, scale_factor):
+    def _build_small_shape_match_overrides(
+        self,
+        clipped_shapes: list[dict[str, Any]],
+        scale_factor: float,
+    ) -> dict[int, tuple[int, int, int]]:
         max_area_ratio = float(
             getattr(VectorConfig, "MATERIAL_VECTOR_SMALL_SHAPE_SNAP_MAX_AREA_RATIO", 0.0)
         )
@@ -7548,7 +7555,7 @@ class VectorProcessor:
             for item, rgb in zip(shapes, queries, strict=True)
         ]
 
-    def _with_near_fill_match_queries(self, clipped_shapes):
+    def _with_near_fill_match_queries(self, clipped_shapes: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Return shallow-copied shapes with near-identical fills sharing a query."""
         if getattr(self.img_processor, "solve_for_fills", None) is not None:
             return clipped_shapes
@@ -7711,7 +7718,12 @@ class VectorProcessor:
                 updated_shapes.append(item)
         return updated_shapes if changed else clipped_shapes
 
-    def _match_lut_index_for_rgb(self, query_rgb, *, use_hue_matcher: bool = True):
+    def _match_lut_index_for_rgb(
+        self,
+        query_rgb: tuple[int, int, int] | np.ndarray,
+        *,
+        use_hue_matcher: bool = True,
+    ) -> tuple[int, float]:
         """Return the LUT index and CAM16-UCS distance for one RGB query.
 
         Uses the shared hue-aware matcher when it is enabled on the
@@ -7754,7 +7766,13 @@ class VectorProcessor:
         lab_dist = float(dist[0]) if hasattr(dist, "__len__") else float(dist)
         return lut_idx, lab_dist
 
-    def _match_colors(self, clipped_shapes, replacement_manager, num_channels, num_layers=None):
+    def _match_colors(
+        self,
+        clipped_shapes: list[dict[str, Any]],
+        replacement_manager: "ColorReplacementManager | None",
+        num_channels: int,
+        num_layers: int | None = None,
+    ) -> list[dict[str, Any]]:
         """Match each shape's fill colour to a LUT recipe.
 
         Identical fill colours share a single KDTree lookup via a cache,

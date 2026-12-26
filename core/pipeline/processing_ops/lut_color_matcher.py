@@ -8,6 +8,7 @@ DB-first + model fallback 语义。
 from __future__ import annotations
 
 import time
+from typing import TYPE_CHECKING
 
 import numpy as np
 from core.color_science import srgb_to_cam16_ucs, cam16_ucs_to_lch
@@ -16,6 +17,10 @@ from scipy.spatial import KDTree
 from api.structured_logging import get_logger
 from core.native_reference import SOURCE_KIND_PACKAGE, SOURCE_KIND_STAGE_MODEL
 from core.predictive_lut import match_unique_colors_with_runtime
+
+if TYPE_CHECKING:
+    from core.color_matching_hue_aware import HueAwareColorMatcher
+    from core.predictive_lut import PredictiveModeRuntime
 
 _log = get_logger(__name__)
 _TIE_DISTANCE_ATOL = 1e-12
@@ -162,10 +167,10 @@ def _match_colors_to_db(
     unique_colors: np.ndarray,
     lut_ucs: np.ndarray,
     ucs_tree: KDTree | None,
-    hue_matcher=None,
+    hue_matcher: HueAwareColorMatcher | None = None,
     *,
     lut_rgb: np.ndarray | None = None,
-    predictive_runtime=None,
+    predictive_runtime: PredictiveModeRuntime | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return DB LUT indices and their CAM16-UCS distances."""
     if unique_colors.size == 0:
@@ -196,9 +201,9 @@ def _native_model_assisted_match(
     lut_ucs: np.ndarray,
     ref_stacks: np.ndarray | None,
     ucs_tree: KDTree | None,
-    predictive_runtime,
+    predictive_runtime: PredictiveModeRuntime | None,
     *,
-    hue_matcher=None,
+    hue_matcher: HueAwareColorMatcher | None = None,
     model_enable: bool = False,
     model_only: bool = False,
 ) -> np.ndarray | dict[str, object]:
@@ -268,8 +273,8 @@ def match_colors_to_lut(
     lut_rgb: np.ndarray,
     lut_ucs: np.ndarray,
     ucs_tree: KDTree | None,
-    hue_matcher=None,
-    predictive_runtime=None,
+    hue_matcher: HueAwareColorMatcher | None = None,
+    predictive_runtime: PredictiveModeRuntime | None = None,
     *,
     source_kind: str = "legacy_lookup",
     native_reference_source: bool = False,

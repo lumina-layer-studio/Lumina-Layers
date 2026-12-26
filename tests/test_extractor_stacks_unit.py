@@ -130,6 +130,8 @@ class TestSixColorStacksReversal:
         recipes = _generate_recipes("6-Color", 3)
 
         np.testing.assert_array_equal(recipes, raw[:3, ::-1])
+        recipes[:] = -1
+        assert _generate_recipes("6-Color", 3).min() >= 0
 
     def test_shape_and_dtype(self) -> None:
         stacks = _generate_recipes("6-Color", 100)

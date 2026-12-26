@@ -19,15 +19,6 @@ from api.structured_logging import get_logger
 if TYPE_CHECKING:
     from colormath.color_objects import LabColor
 
-# Try to import color selection for 5-Color Extended mode reconstruction
-try:
-    from .calibration import select_extended_1444_colors
-except ImportError:
-    try:
-        from core.calibration import select_extended_1444_colors
-    except ImportError:
-        select_extended_1444_colors = None
-
 # Try to import ColorSystem for layer_count
 try:
     from .config import ColorSystem
@@ -56,6 +47,8 @@ from core.color_modes import ColorMode, lut_2468_should_be_merged
 _SHORT_KEY_BY_NAME = {
     "bw": "BW",
     "4-color-rybw": "4-Color",
+    "4-color-cmyw": "4-Color",
+    "6-color-rybw-1296": "6-Color",
     "6-color-cmyw-1296": "6-Color",
     "5-color-extended": "5-Color Extended",
     "8-color-max": "8-Color",
@@ -392,20 +385,21 @@ class LUTMerger:
 
         ext = os.path.splitext(lut_path)[1].lower()
 
-        if ext == ".npz":
-            data = np.load(lut_path)
-            if "rgb" in data and "stacks" in data:
-                count = data["rgb"].shape[0]
-                return ("Merged", count)
-            raise ValueError("Invalid .npz: missing 'rgb' or 'stacks' key")
-
-        if ext in {".json", ".msgpack"}:
+        if ext in {".json", ".msgpack", ".npz"}:
             from utils.lut_manager import LUTManager
 
             rgb, stacks, metadata = LUTManager.load_lut_with_metadata(lut_path)
-            count = len(rgb)
-            mode = metadata.color_mode or _detect_mode_by_size(count) or "Merged"
-            return (mode, count)
+            count = rgb.reshape(-1, 3).shape[0]
+            standard = ColorMode.from_lut_size(count)
+            if ext == ".npz":
+                if count and stacks is not None:
+                    return ("Merged", count)
+                if standard is None:
+                    raise ValueError("Invalid .npz: missing 'rgb' or 'stacks' key")
+            if stacks is None and standard is not None:
+                return _short_key_for(standard), count
+            mode = _short_key_for(ColorMode.from_name(metadata.color_mode))
+            return (mode or _detect_mode_by_size(count) or "Merged", count)
 
         # .npy file
         lut_data = np.load(lut_path)
@@ -469,24 +463,27 @@ class LUTMerger:
         Returns:
             (rgb_array[N,3], stacks_array[N,L]) where L is layer_count (5 or 6)
         """
-        # .npz 格式直接读取
-        if lut_path.endswith(".npz"):
-            data = np.load(lut_path)
-            return (data["rgb"], data["stacks"])
-
-        # .json 格式：通过 LUTManager 加载
-        if lut_path.endswith(".json"):
+        ext = os.path.splitext(lut_path)[1].lower()
+        if ext in {".json", ".msgpack", ".npz"}:
             from utils.lut_manager import LUTManager
 
             rgb, stacks, metadata = LUTManager.load_lut_with_metadata(lut_path)
-            if stacks is not None and stacks.ndim >= 2 and stacks.shape[0] > 0 and stacks.shape[1] > 0:
+            if ext == ".npz" and not rgb.size:
+                raise ValueError(f"Merged LUT file missing RGB: {lut_path}")
+            if stacks is not None and stacks.ndim == 2 and stacks.size:
+                if ext == ".npz":
+                    return rgb, stacks
                 palette_remap = _build_palette_index_to_8color_remap(metadata.palette)
                 if palette_remap:
-                    return (rgb, _apply_stack_id_remap(stacks, palette_remap))
-                return (rgb, _remap_stacks(stacks, color_mode, lut_path, metadata=metadata))
-            # 回退到索引重建：stacks 为 None 或 shape[1]==0
-            count = len(rgb)
-            return LUTMerger._rebuild_stacks_from_index(rgb, count, color_mode, lut_path, metadata=metadata)
+                    return rgb, _apply_stack_id_remap(stacks, palette_remap)
+                mode = _short_key_for(ColorMode.from_name(color_mode)) or color_mode
+                return rgb, _remap_stacks(stacks, mode, lut_path, metadata=metadata)
+            rgb = rgb.reshape(-1, 3)
+            if ext == ".npz" and ColorMode.from_lut_size(len(rgb)) is None:
+                raise ValueError(f"Merged LUT file missing stacks: {lut_path}")
+            return LUTMerger._rebuild_stacks_from_index(
+                rgb, len(rgb), color_mode, lut_path, metadata=metadata
+            )
 
         # .npy 格式：加载 RGB，根据模式重建堆叠
         lut_data = np.load(lut_path)
@@ -511,6 +508,19 @@ class LUTMerger:
         Returns:
             (rgb_array[N,3], stacks_array[N,L]). (RGB 和堆叠数组)
         """
+        standard = ColorMode.from_lut_size(count)
+        if standard is not None:
+            from utils.lut_manager import LUTManager
+
+            stacks = LUTManager._legacy_standard_stacks_for_count(count)
+            mode = _short_key_for(standard)
+            if metadata is not None and len(metadata.palette) == standard.n_materials:
+                remap = _build_palette_index_to_8color_remap(metadata.palette)
+                if len(remap) == standard.n_materials:
+                    return rgb, _apply_stack_id_remap(stacks, remap)
+            return rgb, _remap_stacks(stacks, mode, lut_path, metadata=metadata)
+
+        color_mode = _short_key_for(ColorMode.from_name(color_mode)) or color_mode
         if color_mode == "BW":
             stacks = []
             for i in range(count):
@@ -536,18 +546,10 @@ class LUTMerger:
             return (rgb, _remap_stacks(stacks_arr, color_mode, lut_path, metadata=metadata))
 
         elif color_mode == "6-Color":
-            subtype = _detect_6color_subtype(lut_path, metadata=metadata) if lut_path else "6-Color"
-            if "RYBW" in subtype:
-                from core.calibration import get_top_1296_colors_rybw
+            from core.calibration import smart_6color_stacks
 
-                raw_stacks = get_top_1296_colors_rybw()
-            else:
-                from core.calibration import get_top_1296_colors
-
-                raw_stacks = get_top_1296_colors()
-            stacks = [tuple(reversed(s)) for s in raw_stacks]
-            min_len = min(len(stacks), count)
-            stacks_arr = np.array(stacks[:min_len])
+            stacks_arr = smart_6color_stacks()[:count]
+            min_len = len(stacks_arr)
             return (rgb[:min_len], _remap_stacks(stacks_arr, color_mode, lut_path, metadata=metadata))
 
         elif color_mode == "8-Color":
@@ -560,46 +562,9 @@ class LUTMerger:
             return (rgb[:min_len], np.array(stacks[:min_len]))
 
         elif color_mode == "5-Color Extended":
-            if lut_path.endswith(".npz"):
-                data = np.load(lut_path)
-                stacks = data["stacks"]
-                return (rgb, _remap_stacks(stacks, color_mode, lut_path, metadata=metadata))
+            from core.calibration import extended_5color_stacks
 
-            base_stacks = []
-            for i in range(1024):
-                digits = []
-                temp = i
-                for _ in range(5):
-                    digits.append(temp % 4)
-                    temp //= 4
-                base_stacks.append(tuple(reversed(digits)))
-
-            if select_extended_1444_colors:
-                ext_stacks = select_extended_1444_colors(base_stacks)
-            else:
-                log.warning(
-                    "Extended color selector unavailable; using linear fallback",
-                    extra={"event": "lut_extended_selector_unavailable", "color_mode": "5-Color Extended"},
-                )
-                ext_stacks = []
-                for ext_idx in range(1444):
-                    if ext_idx == 0:
-                        stack = (4, 0, 0, 0, 0, 0)
-                    else:
-                        b_idx = (ext_idx - 1) % 1024
-                        l6 = ((ext_idx - 1) // 1024) + 1
-                        digits = []
-                        temp = b_idx
-                        for _ in range(5):
-                            digits.append(temp % 4)
-                            temp //= 4
-                        stack = (l6,) + tuple(reversed(digits))
-                    ext_stacks.append(stack)
-
-            padded_base = [(-1,) + s for s in base_stacks]
-            stacks = padded_base + ext_stacks
-
-            stacks_arr = np.array(stacks[:count])
+            stacks_arr = extended_5color_stacks()[:count]
             return (rgb, _remap_stacks(stacks_arr, color_mode, lut_path, metadata=metadata))
 
         else:

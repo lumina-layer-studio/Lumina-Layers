@@ -448,7 +448,7 @@ class TestParameterMapping:
 
         assert response.status_code == 200
         assert response.json()["threemf_disk_path"] == calibration_artifacts["3mf"]
-        assert calibration_artifacts["3mf"] in response.text
+        assert json.dumps(calibration_artifacts["3mf"], ensure_ascii=False) in response.text
         mock_fn.assert_called_once()
         kwargs = mock_fn.call_args.kwargs
         assert kwargs["printer_id"] == "bambu-p1s"

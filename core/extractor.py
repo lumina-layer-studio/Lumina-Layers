@@ -292,53 +292,15 @@ def _generate_recipes(
             return np.zeros((total_cells, 5), dtype=np.int32)
 
     if "6-Color" in color_mode:
-        try:
-            from core.calibration import get_top_1296_colors
+        from core.calibration import smart_6color_stacks
 
-            top_stacks = get_top_1296_colors()
-            # get_top_1296_colors 返回底到顶约定，需反转为顶到底（与校色板生成一致）
-            stacks = [list(reversed(s)) for s in top_stacks[:total_cells]]
-            return np.array(stacks, dtype=np.int32)
-        except (OSError, ValueError, ImportError) as exc:
-            log.warning(
-                "Failed to generate 6-color stacks, using zeros fallback",
-                extra={
-                    "event": "core_extractor_generate_recipes_6color_fallback",
-                    "error_type": type(exc).__name__,
-                    "error_message": str(exc),
-                },
-            )
-            return np.zeros((total_cells, 5), dtype=np.int32)
+        return smart_6color_stacks()[:total_cells]
 
     if "5-Color Extended" in color_mode:
         if "2" in str(page_choice):
-            # Page 2 must use the same 6-layer recipe order as the generated
-            # calibration board; otherwise JSON export stores the wrong
-            # material decisions even when the sampled RGB colors are correct.
-            try:
-                from core.calibration import select_extended_1444_colors
+            from core.calibration import extended_5color_stacks
 
-                base_stacks = []
-                for i in range(1024):
-                    digits = []
-                    temp = i
-                    for _ in range(5):
-                        digits.append(temp % 4)
-                        temp //= 4
-                    base_stacks.append(tuple(reversed(digits)))
-                top_stacks = select_extended_1444_colors(base_stacks)
-                stacks = [list(s) for s in top_stacks[:total_cells]]
-                return np.array(stacks, dtype=np.int32)
-            except (OSError, ValueError, ImportError) as exc:
-                log.warning(
-                    "Failed to generate 5-color-extended stacks, using zeros fallback",
-                    extra={
-                        "event": "core_extractor_generate_recipes_5c_fallback",
-                        "error_type": type(exc).__name__,
-                        "error_message": str(exc),
-                    },
-                )
-                return np.zeros((total_cells, 6), dtype=np.int32)
+            return extended_5color_stacks(page2_only=True)[:total_cells]
         else:
             # Page 1: 4^5 = 1024 combinations (same as 4-color)
             stacks = []

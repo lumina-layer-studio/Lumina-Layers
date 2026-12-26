@@ -75,6 +75,7 @@ def test_predict_recipe_endpoint_returns_prediction(monkeypatch, tmp_path: Path)
     body = response.json()
     assert body["status"] == "ok"
     assert body["rgb"] == [12, 34, 56]
+    assert body["lab"] == [45.0, 1.0, -2.0]
     assert body["runtime_mode_key"] == "0.08x5"
 
 
@@ -189,6 +190,7 @@ def test_apply_recipe_override_endpoint_updates_preview_cache(
     body = response.json()
     assert body["status"] == "ok"
     assert body["rgb"] == [200, 100, 50]
+    assert body["lab"] == [55.0, 2.0, 3.0]
     assert body["override_count"] == 1
 
     session_data = store.get(session_id)

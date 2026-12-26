@@ -457,8 +457,8 @@ def test_lut_source_x_renderer_orthogonality(
     assert "lut_rgb" in lut and lut["lut_rgb"].dtype == np.uint8
     assert "ref_stacks" in lut and np.issubdtype(lut["ref_stacks"].dtype, np.integer)
     # Stage 3 consumers still use the historical Lab view.
-    assert "lut_lab" in lut and lut["lut_lab"].dtype == np.float64
-    assert "kdtree" in lut and lut["kdtree"] is not None
+    assert "lut_lab" not in lut
+    assert "kdtree" not in lut
     assert "lut_ucs" in lut and lut["lut_ucs"].dtype == np.float64
     assert "ucs_tree" in lut and lut["ucs_tree"] is not None
     assert "layer_count" in lut and isinstance(lut["layer_count"], int)

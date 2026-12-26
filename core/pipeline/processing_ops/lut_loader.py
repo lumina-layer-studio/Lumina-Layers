@@ -15,8 +15,7 @@ from itertools import permutations
 import os
 import numpy as np
 from core.color_science import srgb_to_cam16_ucs
-import cv2
-from scipy.spatial import KDTree, cKDTree
+from scipy.spatial import cKDTree
 
 from config import PrinterConfig, ColorSystem, get_capabilities, get_source_kind, get_supported_modes, get_asset_path
 from core.color_modes import ColorMode
@@ -29,28 +28,6 @@ _log = get_logger(__name__)
 
 _LEGACY_4COLOR_REMAP_MAX_CHANNEL_DISTANCE = 80.0
 _LEGACY_4COLOR_REMAP_MIN_SCORE_MARGIN = 120.0
-
-
-def _rgb_to_lab(rgb_array: np.ndarray) -> np.ndarray:
-    """将 RGB 数组转换为 CIELAB 空间。
-    Convert RGB array to CIELAB color space.
-
-    Args:
-        rgb_array: numpy array, shape (N, 3) 或 (H, W, 3), dtype uint8
-
-    Returns:
-        numpy array, 同 shape, dtype float64, Lab 值
-    """
-    original_shape = rgb_array.shape
-    if rgb_array.ndim == 2:
-        rgb_3d = rgb_array.reshape(1, -1, 3).astype(np.uint8)
-    else:
-        rgb_3d = rgb_array.astype(np.uint8)
-    bgr = cv2.cvtColor(rgb_3d, cv2.COLOR_RGB2BGR)
-    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2Lab).astype(np.float64)
-    if len(original_shape) == 2:
-        return lab.reshape(original_shape)
-    return lab
 
 
 def _build_predictive_info(
@@ -124,26 +101,19 @@ def _finalize_loaded_lut(
     将已加载的 LUT 数据整理成统一运行时载荷。
     """
     if lut_rgb.size == 0:
-        lut_lab = np.zeros((0, 3), dtype=np.float64)
-        kdtree = None
         lut_ucs = np.zeros((0, 3), dtype=np.float64)
         ucs_tree = None
     else:
-        lut_lab = _rgb_to_lab(lut_rgb)
-        kdtree = KDTree(lut_lab)
         lut_ucs = srgb_to_cam16_ucs(lut_rgb)
         ucs_tree = cKDTree(lut_ucs)
-    lut_lab.setflags(write=False)
     lut_ucs.setflags(write=False)
     result = {
         "lut_ucs": lut_ucs,
         "ucs_tree": ucs_tree,
         "lut_rgb": lut_rgb,
-        "lut_lab": lut_lab,
         "ref_stacks": ref_stacks,
         # ``ref_stacks`` keep the storage order declared by the LUT metadata.
         "layer_order": str(getattr(metadata, "layer_order", "Top2Bottom") or "Top2Bottom"),
-        "kdtree": kdtree,
         "layer_count": layer_count,
     }
     result.update(
@@ -425,9 +395,7 @@ def _load_lut_uncached(
         dict: 包含以下键的字典
             - lut_rgb: (N, 3) uint8 LUT RGB 数组
             - lut_ucs / ucs_tree: CAM16-UCS matching coordinates and tree
-            - lut_lab: (N, 3) float64 LUT CIELAB 数组
             - ref_stacks: (N, L) int 材料堆叠配方数组
-            - kdtree: scipy.spatial.KDTree 基于 CIELAB 的 KDTree
             - layer_count: int 材料层数
     """
     default_layer_count = ColorSystem.get(color_mode).get("layer_count", PrinterConfig.COLOR_LAYERS)
@@ -627,7 +595,7 @@ def _load_lut_uncached(
                 ref_stacks = npz_stacks
                 if isinstance(ref_stacks, np.ndarray) and ref_stacks.ndim == 2:
                     layer_count = int(ref_stacks.shape[1])
-                _log.debug(f"Merged LUT loaded from companion .npz: {len(lut_rgb)} colors (Lab KDTree)")
+                _log.debug(f"Merged LUT loaded from companion .npz: {len(lut_rgb)} colors (CAM16-UCS tree)")
                 return _finalize_loaded_lut(
                     lut_rgb,
                     ref_stacks,
@@ -700,7 +668,7 @@ def _load_lut_uncached(
 
         _log.debug(f"LUT loaded: {len(lut_rgb)} colors (filtered {dropped} outliers)")
 
-    # Build KD-Tree in CIELAB space for perceptually accurate color matching
+    # Build the CAM16-UCS tree for perceptually accurate color matching
     return _finalize_loaded_lut(
         lut_rgb,
         ref_stacks,

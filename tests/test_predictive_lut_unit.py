@@ -23,6 +23,8 @@ from core.predictive_lut import (
     _rgb_to_opencv_lab,
     match_unique_colors_with_runtime,
     opencv_lab_to_rgb_uint8,
+    recipe_prediction_from_rgb,
+    standardize_recipe_prediction,
 )
 from core.pipeline.processing_ops.lut_color_matcher import match_colors_to_lut
 from core.pipeline.processing_ops.lut_loader import load_lut
@@ -333,6 +335,59 @@ def test_predictive_matching_searches_later_recipe_blocks_without_changing_ties(
     # CAM16-UCS leaves a ~0.12 quantization residual.
     np.testing.assert_allclose(result["distances"], [0, 0, 0], atol=0.25)
     assert np.all(result["within_threshold"])
+
+
+@pytest.mark.parametrize(
+    ("raw_lab", "encoding", "expected_lab"),
+    [
+        ([255.0, 128.0, 128.0], "uint8", [100.0, 0.0, 0.0]),
+        ([76.5, 108.0, 98.0], "uint8", [30.0, -20.0, -30.0]),
+        ([53.24, 80.09, 67.20], "float", [53.24, 80.09, 67.20]),
+        # Historical byte tables were often persisted as floating-point arrays.
+        ([255.0, 128.0, 128.0], None, [100.0, 0.0, 0.0]),
+    ],
+)
+def test_standardize_recipe_prediction_decodes_native_lab_encoding(
+    raw_lab: list[float],
+    encoding: str | None,
+    expected_lab: list[float],
+) -> None:
+    payload = {
+        "rgb": [255, 255, 255],
+        "lab": raw_lab,
+        "source": "runtime_package",
+        "runtime_mode_key": "0.08x5",
+    }
+    if encoding is not None:
+        payload["lab_encoding"] = encoding
+
+    standardized = standardize_recipe_prediction(payload)
+
+    np.testing.assert_allclose(standardized["lab"], expected_lab, atol=1e-12)
+    assert standardized["rgb"] == [255, 255, 255]
+    assert standardized["runtime_mode_key"] == "0.08x5"
+    assert "lab_encoding" not in standardized
+
+
+def test_standardize_recipe_prediction_preserves_legacy_stage_float_lab() -> None:
+    payload = {
+        "rgb": [12, 34, 56],
+        "lab": [55.0, 2.0, 3.0],
+        "source": "stage_model",
+        "runtime_mode_key": "0.08x5",
+    }
+
+    assert standardize_recipe_prediction(payload)["lab"] == [55.0, 2.0, 3.0]
+
+
+def test_recipe_prediction_from_rgb_round_trips_standard_lab() -> None:
+    payload = recipe_prediction_from_rgb(
+        np.array([12, 34, 56], dtype=np.uint8),
+        source="material_archive_preview",
+    )
+
+    standardized = standardize_recipe_prediction(payload)
+    np.testing.assert_allclose(standardized["lab"], payload["lab"], atol=1e-12)
 
 
 def test_predict_recipe_color_rejects_non_exact_recipe_for_runtime_package_only_source() -> None:

@@ -76,7 +76,12 @@ from core.lut_details.service import get_lut_details_service
 from core.lut_merger import LUTMerger
 from core.material_lut_synthesis import infer_material_archive_base_channel_idx
 from core.native_reference import build_model_package_runtime_payload
-from core.predictive_lut import opencv_lab_to_rgb_uint8, predict_recipe_color, resolve_predictive_runtime
+from core.predictive_lut import (
+    opencv_lab_to_rgb_uint8,
+    predict_recipe_color,
+    resolve_predictive_runtime,
+    standardize_recipe_prediction,
+)
 from utils.lut_manager import LUTManager
 
 router = APIRouter(prefix="/api/lut", tags=["LUT"])
@@ -1284,12 +1289,14 @@ def predict_recipe_color_endpoint(
 
     try:
         _rgb, _stacks, metadata = LUTManager.load_lut_with_metadata(path)
-        payload = predict_recipe_color(
-            metadata,
-            recipe=list(request.recipe),
-            layer_height_mm=float(request.layer_height_mm),
-            color_layers=int(request.color_layers),
-            layer_order=str(request.layer_order),
+        payload = standardize_recipe_prediction(
+            predict_recipe_color(
+                metadata,
+                recipe=list(request.recipe),
+                layer_height_mm=float(request.layer_height_mm),
+                color_layers=int(request.color_layers),
+                layer_order=str(request.layer_order),
+            )
         )
     except HTTPException:
         raise
@@ -1345,9 +1352,20 @@ def search_recipes_endpoint(
         for idx, recipe in enumerate(runtime.candidate_recipes.tolist()):
             if not _recipe_matches_pattern(recipe, palette_letters, request.pattern):
                 continue
-            rgb = opencv_lab_to_rgb_uint8(runtime.pred_lab[idx : idx + 1])[0].astype(int).tolist()
-            lab = runtime.pred_lab[idx].astype(float).tolist()
-            matches.append(RecipeSearchItem(recipe=[int(v) for v in recipe], rgb=rgb, lab=lab))
+            prediction = standardize_recipe_prediction({
+                "rgb": opencv_lab_to_rgb_uint8(
+                    runtime.pred_lab[idx : idx + 1], encoding=runtime.encoding
+                )[0].astype(int).tolist(),
+                "lab": runtime.pred_lab[idx].astype(float).tolist(),
+                "lab_encoding": runtime.encoding,
+                "source": "runtime_package",
+                "runtime_mode_key": runtime.mode_key,
+            })
+            matches.append(RecipeSearchItem(
+                recipe=[int(v) for v in recipe],
+                rgb=prediction["rgb"],
+                lab=prediction["lab"],
+            ))
             if len(matches) >= int(request.limit):
                 break
     except HTTPException:

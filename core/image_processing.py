@@ -8,7 +8,6 @@ Handles image loading, preprocessing, color quantization and matching.
 import os
 import time
 import numpy as np
-import cv2
 from PIL import Image
 
 from api.structured_logging import get_logger
@@ -71,27 +70,6 @@ class LuminaImageProcessor:
     主要逻辑已抽取到 processing_ops 子模块。
     Handles LUT loading, image processing, and color matching.
     """
-
-    @staticmethod
-    def _rgb_to_lab(rgb_array):
-        """将 RGB 数组转换为 CIELAB 色彩空间，用于色差计算。
-
-        Args:
-            rgb_array: numpy array, shape (N, 3) 或 (H, W, 3), dtype uint8
-
-        Returns:
-            numpy array, 同输入 shape, dtype float64, Lab 色彩空间
-        """
-        original_shape = rgb_array.shape
-        if rgb_array.ndim == 2:
-            rgb_3d = rgb_array.reshape(1, -1, 3).astype(np.uint8)
-        else:
-            rgb_3d = rgb_array.astype(np.uint8)
-        bgr = cv2.cvtColor(rgb_3d, cv2.COLOR_RGB2BGR)
-        lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2Lab).astype(np.float64)
-        if len(original_shape) == 2:
-            return lab.reshape(original_shape)
-        return lab
 
     def __init__(
         self,
@@ -177,9 +155,7 @@ class LuminaImageProcessor:
         self.lut_rgb = lut_data["lut_rgb"]
         self.lut_ucs = lut_data["lut_ucs"]
         self.ucs_tree = lut_data["ucs_tree"]
-        self.lut_lab = lut_data["lut_lab"]
         self.ref_stacks = lut_data["ref_stacks"]
-        self.kdtree = lut_data["kdtree"]
         self.layer_count = lut_data["layer_count"]
         self.predictive_runtime = lut_data.get("predictive_runtime")
         self.predictive_modes = lut_data.get("predictive_modes", [])

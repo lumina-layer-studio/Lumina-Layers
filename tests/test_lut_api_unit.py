@@ -1348,6 +1348,7 @@ class TestPredictRecipeColor:
         data = response.json()
         assert data["status"] == "ok"
         assert data["rgb"] == [255, 255, 255]
+        assert data["lab"] == [100.0, 0.0, 0.0]
         assert data["runtime_mode_key"] == "0.08x5"
 
     @patch(
@@ -2200,3 +2201,28 @@ class TestCompareNoSharedRecipes:
         assert response.status_code == 200
         warnings = response.json()["warnings"]
         assert any("No shared recipes found" in warning for warning in warnings)
+
+
+def test_recipe_search_preserves_package_encoding_on_ambiguous_slice(monkeypatch) -> None:
+    from core.predictive_lut import PredictiveModeRuntime
+
+    runtime = PredictiveModeRuntime(
+        mode_key="test", layer_height_mm=0.08, color_layers=5, layer_order="Top2Bottom",
+        candidate_recipes=np.array([[0] * 5, [1] * 5]),
+        pred_lab=np.array([[76.5, 108, 98], [255, 128, 128]], dtype=np.float32),
+        threshold=3.05, margin=0.427,
+    )
+    metadata = SimpleNamespace(
+        palette=[SimpleNamespace(color_name="White"), SimpleNamespace(color_name="Black")]
+    )
+    monkeypatch.setattr(lut_router.LUTManager, "get_lut_path", lambda _: "test.json")
+    monkeypatch.setattr(lut_router.LUTManager, "load_lut_with_metadata", lambda _: (None, None, metadata))
+    monkeypatch.setattr(lut_router, "resolve_predictive_runtime", lambda *_: runtime)
+    response = client.post(
+        "/api/lut/test/search-recipes",
+        json={"pattern": "WWWWW", "color_layers": 5, "layer_height_mm": 0.08,
+              "layer_order": "Top2Bottom", "limit": 1},
+    )
+    assert response.status_code == 200, response.text
+    np.testing.assert_allclose(response.json()["items"][0]["rgb"], [0, 81, 116], atol=1)
+    np.testing.assert_allclose(response.json()["items"][0]["lab"], [30.0, -20.0, -30.0])

@@ -999,13 +999,13 @@ def _build_vector_processor(ctx: dict, *, fallback_color_mode: str):
         except (TypeError, ValueError):
             dynamic_min_layer_count = 5
         try:
-            dynamic_delta_e00_tolerance = float(
-                ctx.get("material_delta_e00_tolerance")
-                if ctx.get("material_delta_e00_tolerance") is not None
+            dynamic_cam16_ucs_tolerance = float(
+                ctx.get("material_cam16_ucs_tolerance")
+                if ctx.get("material_cam16_ucs_tolerance") is not None
                 else 0.5
             )
         except (TypeError, ValueError):
-            dynamic_delta_e00_tolerance = 0.5
+            dynamic_cam16_ucs_tolerance = 0.5
         raw_backing_material_index = ctx.get("material_backing_material_index")
         if raw_backing_material_index is None:
             raw_backing_material_index = ctx.get("material_base_channel_idx", 0)
@@ -1040,7 +1040,7 @@ def _build_vector_processor(ctx: dict, *, fallback_color_mode: str):
             dynamic_layer_count_enabled=dynamic_layer_count_enabled,
             dynamic_min_layer_count=dynamic_min_layer_count,
             dynamic_max_layer_count=dynamic_max_layer_count,
-            dynamic_delta_e00_tolerance=dynamic_delta_e00_tolerance,
+            dynamic_cam16_ucs_tolerance=dynamic_cam16_ucs_tolerance,
             backing_material_index=backing_material_index,
         )
         _emit_vector_diag(

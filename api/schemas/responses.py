@@ -1018,12 +1018,12 @@ class RecipePredictResponse(BaseModel):
 
 
 class SimilarRecipeItem(BaseModel):
-    """One suggested recipe ranked by CIEDE2000 distance.
-    按 CIEDE2000 色差排序的一条推荐配方。"""
+    """One suggested recipe ranked by CAM16-UCS distance.
+    按 CAM16-UCS 色差排序的一条推荐配方。"""
 
     hex: str
     rgb: list[int]
-    delta_e00: float
+    cam16_ucs_distance: float
     recipe: list[int]
     source: Literal["lut", "predictive", "image"]
     in_image: bool = False

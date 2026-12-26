@@ -28,7 +28,7 @@ class SimilarRecipeCandidate:
         rgb: Printed sRGB colour of the recipe. (配方打印后的 sRGB 颜色)
         recipe: Channel indices, ordered top (viewing face) to bottom.
             (通道索引序列，从观察面到底部)
-        delta_e00: CAM16-UCS distance to the reference colour. (与参考色的 CAM16-UCS 距离)
+        cam16_ucs_distance: CAM16-UCS distance to the reference colour. (与参考色的 CAM16-UCS 距离)
         source: ``"lut"`` for measured LUT entries, ``"predictive"`` for
             forward-model candidates, ``"image"`` for colours already printed
             in the image. (lut 为实测条目，predictive 为预测候选，image 为图中已有颜色)
@@ -36,7 +36,7 @@ class SimilarRecipeCandidate:
 
     rgb: tuple[int, int, int]
     recipe: tuple[int, ...]
-    delta_e00: float
+    cam16_ucs_distance: float
     source: RecipeSource
 
     @property
@@ -110,7 +110,7 @@ def rank_image_colors(
     *,
     limit: int,
 ) -> list[SimilarRecipeCandidate]:
-    """Rank colours already printed in the image by ΔE00 to a reference.
+    """Rank colours already printed in the image by CAM16-UCS to a reference.
     按与参考色的 CAM16-UCS 距离 排序图中已有的颜色。
 
     Each colour carries the layer stack of its first pixel in ``stacks``
@@ -129,8 +129,8 @@ def rank_image_colors(
         limit: Maximum number of results, ``>= 1``. (最大返回条数)
 
     Returns:
-        list[SimilarRecipeCandidate]: Candidates sorted by ascending ΔE00.
-            按 ΔE00 升序排列的候选。
+        list[SimilarRecipeCandidate]: Candidates sorted by ascending CAM16-UCS.
+            按 CAM16-UCS 升序排列的候选。
 
     Raises:
         ValueError: If ``limit`` is below 1. (limit 小于 1 时抛出)
@@ -138,7 +138,7 @@ def rank_image_colors(
     if int(limit) < 1:
         raise ValueError("limit must be at least 1.")
     colors, first_pixel = _unique_image_colors(rgb, mask)
-    distances = delta_e00_to_reference(reference_rgb, colors)
+    distances = cam16_ucs_distance_to_reference(reference_rgb, colors)
     flat_stacks = None
     if stacks is not None:
         stack_array = np.asarray(stacks)
@@ -150,14 +150,14 @@ def rank_image_colors(
             SimilarRecipeCandidate(
                 rgb=tuple(int(channel) for channel in colors[idx]),
                 recipe=tuple(int(channel) for channel in stack if int(channel) >= 0),
-                delta_e00=float(distances[idx]),
+                cam16_ucs_distance=float(distances[idx]),
                 source="image",
             )
         )
     return candidates
 
 
-def delta_e00_to_reference(
+def cam16_ucs_distance_to_reference(
     reference_rgb: tuple[int, int, int],
     candidate_rgb: np.ndarray,
 ) -> np.ndarray:
@@ -182,13 +182,13 @@ def delta_e00_to_reference(
     )
 
 
-def colors_within_delta_e(
+def colors_within_cam16_ucs(
     reference_rgb: tuple[int, int, int],
     candidate_rgb: np.ndarray,
-    max_delta_e00: float,
+    max_cam16_ucs_distance: float,
 ) -> np.ndarray:
-    """Return a boolean mask of candidates within ``max_delta_e00`` of the reference.
-    返回与参考色 ΔE00 不超过阈值的候选掩码。
+    """Return a boolean mask of candidates within ``max_cam16_ucs_distance`` of the reference.
+    返回与参考色 CAM16-UCS 不超过阈值的候选掩码。
 
     The reference colour itself always matches, so a zero tolerance behaves
     exactly like strict same-colour selection.
@@ -197,8 +197,8 @@ def colors_within_delta_e(
     Args:
         reference_rgb: Reference sRGB colour. (参考 sRGB 颜色)
         candidate_rgb: ``(N, 3)`` sRGB colours. ((N, 3) 候选 sRGB)
-        max_delta_e00: Inclusive CAM16-UCS tolerance, must be ``>= 0``.
-            (包含边界的 ΔE00 容差，必须 >= 0)
+        max_cam16_ucs_distance: Inclusive CAM16-UCS tolerance, must be ``>= 0``.
+            (包含边界的 CAM16-UCS 容差，必须 >= 0)
 
     Returns:
         np.ndarray: ``(N,)`` boolean mask. ((N,) 布尔掩码)
@@ -206,12 +206,12 @@ def colors_within_delta_e(
     Raises:
         ValueError: If the tolerance is negative or not finite. (容差为负或非有限值时抛出)
     """
-    tolerance = float(max_delta_e00)
+    tolerance = float(max_cam16_ucs_distance)
     if not np.isfinite(tolerance) or tolerance < 0:
-        raise ValueError(f"Colour tolerance must be a non-negative number, got {max_delta_e00!r}.")
+        raise ValueError(f"Colour tolerance must be a non-negative number, got {max_cam16_ucs_distance!r}.")
     candidates = np.asarray(candidate_rgb).reshape(-1, 3)
     exact = np.all(candidates.astype(np.int32) == np.asarray(reference_rgb, dtype=np.int32), axis=1)
-    return exact | (delta_e00_to_reference(reference_rgb, candidates) <= tolerance)
+    return exact | (cam16_ucs_distance_to_reference(reference_rgb, candidates) <= tolerance)
 
 
 def _rank_source(
@@ -268,7 +268,7 @@ def _rank_source(
                 SimilarRecipeCandidate(
                     rgb=rgb_tuple,
                     recipe=tuple(int(channel) for channel in stack_rows[idx] if channel >= 0),
-                    delta_e00=float(distances[idx]),
+                    cam16_ucs_distance=float(distances[idx]),
                     source=source,
                 )
             )
@@ -278,12 +278,12 @@ def _rank_source(
 
     first_index = np.sort(np.unique(rgb_rows, axis=0, return_index=True)[1])
     rgb_rows, stack_rows = rgb_rows[first_index], stack_rows[first_index]
-    distances = delta_e00_to_reference(reference_rgb, rgb_rows)
+    distances = cam16_ucs_distance_to_reference(reference_rgb, rgb_rows)
     return [
         SimilarRecipeCandidate(
             rgb=tuple(int(channel) for channel in rgb_rows[idx]),
             recipe=tuple(int(channel) for channel in stack_rows[idx] if channel >= 0),
-            delta_e00=float(distances[idx]),
+            cam16_ucs_distance=float(distances[idx]),
             source=source,
         )
         for idx in np.argsort(distances, kind="stable")[:limit]
@@ -324,5 +324,5 @@ def rank_similar_recipes(
             ucs=predictive_ucs,
         )
         candidates.extend(item for item in predicted if item.rgb not in measured)
-    candidates.sort(key=lambda item: (item.delta_e00, item.source != "lut"))
+    candidates.sort(key=lambda item: (item.cam16_ucs_distance, item.source != "lut"))
     return candidates[: int(limit)]

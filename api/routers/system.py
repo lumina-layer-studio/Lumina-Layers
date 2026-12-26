@@ -929,6 +929,9 @@ def get_settings() -> UserSettingsResponse:
         data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             return UserSettingsResponse(status="success", settings=UserSettings())
+        # Older builds can save the legacy preference beside an unknown newer one.
+        if "material_cam16_ucs_tolerance" in data:
+            data.pop("material_delta_e00_tolerance", None)
         return UserSettingsResponse(status="success", settings=UserSettings(**data))
     except OSError as exc:
         log.warning(
@@ -979,6 +982,9 @@ def save_settings(settings: UserSettings) -> SaveSettingsResponse:
             # settings from repairing it.
             stored_payload = {}
         stored_payload.update(settings_payload)
+        # Single-write migration: obsolete Delta-E00 settings must not survive
+        # beside the canonical CAM16-UCS value and conflict on a later read.
+        stored_payload.pop("material_delta_e00_tolerance", None)
         serialized = json.dumps(stored_payload, indent=2, ensure_ascii=False)
         SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
         temporary: Path | None = None

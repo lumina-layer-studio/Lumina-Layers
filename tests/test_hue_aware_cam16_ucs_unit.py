@@ -463,7 +463,7 @@ class TestFixedLayerMaterialModesAndWiring:
                 enabled=True,
                 min_layer_count=5,
                 max_layer_count=10,
-                delta_e00_tolerance=0.5,
+                cam16_ucs_tolerance=0.5,
                 hue_weight=0.5,
             )
 

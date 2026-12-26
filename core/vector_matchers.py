@@ -97,7 +97,7 @@ class MaterialVectorMatcher:
         dynamic_layer_count_enabled: bool = False,
         dynamic_min_layer_count: int = 5,
         dynamic_max_layer_count: int | None = None,
-        dynamic_delta_e00_tolerance: float = 0.5,
+        dynamic_cam16_ucs_tolerance: float = 0.5,
         backing_material_index: int = 0,
     ):
         """Use :meth:`from_materials` for normal construction.
@@ -127,7 +127,7 @@ class MaterialVectorMatcher:
                 depth when dynamic solving is enabled.
             dynamic_max_layer_count: Physical printed depth for dynamic
                 recipes. Defaults to ``layer_count``.
-            dynamic_delta_e00_tolerance: Allowed exact-solver sacrifice when
+            dynamic_cam16_ucs_tolerance: Allowed exact-solver sacrifice when
                 reducing a colour's effective layer count.
             backing_material_index: Material used to pad dynamic recipes to
                 the physical maximum depth.
@@ -151,7 +151,7 @@ class MaterialVectorMatcher:
             if dynamic_max_layer_count is not None
             else layer_count
         )
-        self.dynamic_delta_e00_tolerance = float(dynamic_delta_e00_tolerance)
+        self.dynamic_cam16_ucs_tolerance = float(dynamic_cam16_ucs_tolerance)
         self.backing_material_index = int(backing_material_index)
         if self.dynamic_layer_count_enabled:
             # The vector extrusion depth must be the common physical maximum;
@@ -201,7 +201,7 @@ class MaterialVectorMatcher:
         dynamic_layer_count_enabled: bool = False,
         dynamic_min_layer_count: int = 5,
         dynamic_max_layer_count: int | None = None,
-        dynamic_delta_e00_tolerance: float = 0.5,
+        dynamic_cam16_ucs_tolerance: float = 0.5,
         backing_material_index: int = 0,
     ) -> "MaterialVectorMatcher":
         """Resolve / build the solver cache, then return a ready matcher.
@@ -263,7 +263,7 @@ class MaterialVectorMatcher:
             dynamic_layer_count_enabled=dynamic_layer_count_enabled,
             dynamic_min_layer_count=dynamic_min_layer_count,
             dynamic_max_layer_count=dynamic_max_layer_count,
-            dynamic_delta_e00_tolerance=dynamic_delta_e00_tolerance,
+            dynamic_cam16_ucs_tolerance=dynamic_cam16_ucs_tolerance,
             backing_material_index=backing_material_index,
         )
 
@@ -659,7 +659,7 @@ class MaterialVectorMatcher:
             substrate=self.substrate,
             min_layer_count=self.dynamic_min_layer_count,
             max_layer_count=self.dynamic_max_layer_count,
-            delta_e00_tolerance=self.dynamic_delta_e00_tolerance,
+            cam16_ucs_tolerance=self.dynamic_cam16_ucs_tolerance,
         )
         self._cached = {
             key: (

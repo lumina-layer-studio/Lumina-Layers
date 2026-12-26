@@ -849,7 +849,7 @@ class TestStandardCachedAnalysisRouting:
             "material_dynamic_layer_count_enabled": dynamic_enabled,
             "material_min_layer_count": 5,
             "material_max_layer_count": max_layer_count,
-            "material_delta_e00_tolerance": 0.5,
+            "material_cam16_ucs_tolerance": 0.5,
         }
         for key, value in dynamic_settings.items():
             _test_store.put(sid, key, value)
@@ -926,7 +926,7 @@ class TestStandardCachedAnalysisRouting:
             "material_dynamic_layer_count_enabled": True,
             "material_min_layer_count": 5,
             "material_max_layer_count": max_layer_count,
-            "material_delta_e00_tolerance": 0.5,
+            "material_cam16_ucs_tolerance": 0.5,
         }
         for key, value in dynamic_settings.items():
             _test_store.put(sid, key, value)
@@ -1474,7 +1474,7 @@ class TestLargeFormatCachedAnalysisRouting:
         _test_store.put(sid, "material_dynamic_layer_count_enabled", True)
         _test_store.put(sid, "material_min_layer_count", 5)
         _test_store.put(sid, "material_max_layer_count", 7)
-        _test_store.put(sid, "material_delta_e00_tolerance", 0.5)
+        _test_store.put(sid, "material_cam16_ucs_tolerance", 0.5)
 
         try:
             with patch(
@@ -1493,7 +1493,7 @@ class TestLargeFormatCachedAnalysisRouting:
                             "material_dynamic_layer_count_enabled": True,
                             "material_min_layer_count": 5,
                             "material_max_layer_count": 7,
-                            "material_delta_e00_tolerance": 0.5,
+                            "material_cam16_ucs_tolerance": 0.5,
                         },
                     ),
                 )
@@ -1542,7 +1542,7 @@ class TestLargeFormatCachedAnalysisRouting:
         _test_store.put(sid, "material_dynamic_layer_count_enabled", True)
         _test_store.put(sid, "material_min_layer_count", 5)
         _test_store.put(sid, "material_max_layer_count", 7)
-        _test_store.put(sid, "material_delta_e00_tolerance", 0.5)
+        _test_store.put(sid, "material_cam16_ucs_tolerance", 0.5)
 
         try:
             with patch(
@@ -1560,7 +1560,7 @@ class TestLargeFormatCachedAnalysisRouting:
                             "material_dynamic_layer_count_enabled": True,
                             "material_min_layer_count": 5,
                             "material_max_layer_count": 7,
-                            "material_delta_e00_tolerance": 0.5,
+                            "material_cam16_ucs_tolerance": 0.5,
                         },
                     ),
                 )
@@ -1746,7 +1746,7 @@ class TestLargeFormatCachedAnalysisRouting:
         _test_store.put(sid, "material_dynamic_layer_count_enabled", True)
         _test_store.put(sid, "material_min_layer_count", 5)
         _test_store.put(sid, "material_max_layer_count", 6)
-        _test_store.put(sid, "material_delta_e00_tolerance", 0.5)
+        _test_store.put(sid, "material_cam16_ucs_tolerance", 0.5)
         _test_store.put(sid, "recipe_overrides", [])
         _test_store.put(sid, "selected_region_masks", {})
 
@@ -1767,7 +1767,7 @@ class TestLargeFormatCachedAnalysisRouting:
                             "material_dynamic_layer_count_enabled": True,
                             "material_min_layer_count": 5,
                             "material_max_layer_count": 6,
-                            "material_delta_e00_tolerance": 0.5,
+                            "material_cam16_ucs_tolerance": 0.5,
                         },
                     ),
                 )
@@ -1815,7 +1815,7 @@ class TestLargeFormatCachedAnalysisRouting:
         _test_store.put(sid, "material_dynamic_layer_count_enabled", True)
         _test_store.put(sid, "material_min_layer_count", 5)
         _test_store.put(sid, "material_max_layer_count", 6)
-        _test_store.put(sid, "material_delta_e00_tolerance", 0.5)
+        _test_store.put(sid, "material_cam16_ucs_tolerance", 0.5)
 
         try:
             with patch(
@@ -1834,7 +1834,7 @@ class TestLargeFormatCachedAnalysisRouting:
                             "material_dynamic_layer_count_enabled": True,
                             "material_min_layer_count": 5,
                             "material_max_layer_count": 6,
-                            "material_delta_e00_tolerance": 0.5,
+                            "material_cam16_ucs_tolerance": 0.5,
                         },
                     ),
                 )

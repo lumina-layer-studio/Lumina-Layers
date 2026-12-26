@@ -2497,7 +2497,7 @@ def test_dynamic_material_override_pads_backing_and_persists_actual_recipe(
     store.put(session_id, "material_dynamic_layer_count_enabled", True)
     store.put(session_id, "material_min_layer_count", 5)
     store.put(session_id, "material_max_layer_count", 7)
-    store.put(session_id, "material_delta_e00_tolerance", 0.5)
+    store.put(session_id, "material_cam16_ucs_tolerance", 0.5)
     store.put(session_id, "material_backing_material_index", 4)
 
     seen_bottom_to_top: list[list[int]] = []
@@ -2574,7 +2574,7 @@ def test_dynamic_manual_override_reweights_curve_for_automatic_pixels_only(
             "material_dynamic_layer_count_enabled": True,
             "material_min_layer_count": 5,
             "material_max_layer_count": 7,
-            "material_delta_e00_tolerance": 0.5,
+            "material_cam16_ucs_tolerance": 0.5,
             "material_backing_material_index": 4,
         }
     )
@@ -2592,10 +2592,10 @@ def test_dynamic_manual_override_reweights_curve_for_automatic_pixels_only(
             "padding_layer_count": 2,
             "actual_recipe_top_to_bottom": actual,
             "print_recipe_top_to_bottom": printable,
-            "selected_delta_e00": delta,
-            "best_range_delta_e00": delta,
-            "fixed_max_delta_e00": delta,
-            "delta_e00_sacrifice": 0.0,
+            "selected_cam16_ucs_distance": delta,
+            "best_range_cam16_ucs_distance": delta,
+            "fixed_max_cam16_ucs_distance": delta,
+            "cam16_ucs_distance_sacrifice": 0.0,
             "layer_cap_options": [
                 {
                     "max_effective_layer_count": cap,
@@ -2603,7 +2603,7 @@ def test_dynamic_manual_override_reweights_curve_for_automatic_pixels_only(
                     "matched_srgb": target,
                     "actual_recipe_top_to_bottom": actual,
                     "print_recipe_top_to_bottom": printable,
-                    "delta_e00": delta,
+                    "cam16_ucs_distance": delta,
                 }
                 for cap in (5, 6, 7)
             ],
@@ -2622,7 +2622,7 @@ def test_dynamic_manual_override_reweights_curve_for_automatic_pixels_only(
                 "enabled": True,
                 "min_layer_count": 5,
                 "max_layer_count": 7,
-                "delta_e00_tolerance": 0.5,
+                "cam16_ucs_tolerance": 0.5,
                 "colors": [dynamic_entry(target_a, 1.0), dynamic_entry(target_b, 3.0)],
                 "benefit_curve": [],
                 "benefit_curve_scope": "all_printable_pixels",
@@ -2662,9 +2662,9 @@ def test_dynamic_manual_override_reweights_curve_for_automatic_pixels_only(
     assert payload["material_layer_benefit_scope"] == "automatic_pixels"
     assert payload["material_layer_benefit_pixel_count"] == 12
     # The four manual B pixels would make the all-pixel mean 2.5. The curve
-    # must only weight automatic pixels: 4 A at ΔE00=1 and 8 B at ΔE00=3.
+    # must only weight automatic pixels: 4 A at CAM16-UCS distance 1 and 8 B at distance 3.
     assert payload["material_layer_benefit_curve"][0][
-        "weighted_mean_delta_e00"
+        "weighted_mean_cam16_ucs_distance"
     ] == pytest.approx(28.0 / 12.0)
 
     updated_cache = store.get(session_id)["preview_cache"]

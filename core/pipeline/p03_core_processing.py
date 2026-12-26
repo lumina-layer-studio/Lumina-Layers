@@ -241,7 +241,7 @@ def _run_material_archive_branch(ctx: dict) -> dict:
     耗材档案模式处理：量化图像，通过求解运行时生成配方。
 
     Solver selection:
-      1. Dynamic mode delegates all sorted targets to the exact CIEDE2000
+      1. Dynamic mode delegates all sorted targets to the exact CAM16-UCS
          dynamic solver and consumes fixed-width padded recipes.
       2. Fixed mode tries a persisted
          :class:`core.material_cache.MaterialSolverCache`.
@@ -278,7 +278,7 @@ def _run_material_archive_branch(ctx: dict) -> dict:
     # validation and normalization when dynamic mode is active.
     dynamic_min_layer_count = ctx.get("material_min_layer_count", 5)
     dynamic_max_layer_count = ctx.get("material_max_layer_count", 10)
-    dynamic_delta_e00_tolerance = ctx.get("material_delta_e00_tolerance", 0.5)
+    dynamic_cam16_ucs_tolerance = ctx.get("material_cam16_ucs_tolerance", 0.5)
     layer_count = fixed_layer_count
     layer_height_mm = resolve_layer_height_mm(ctx)
     substrate = str(ctx.get("material_substrate") or "white")
@@ -595,7 +595,7 @@ def _run_material_archive_branch(ctx: dict) -> dict:
                 substrate=substrate,
                 min_layer_count=dynamic_min_layer_count,
                 max_layer_count=dynamic_max_layer_count,
-                delta_e00_tolerance=dynamic_delta_e00_tolerance,
+                cam16_ucs_tolerance=dynamic_cam16_ucs_tolerance,
             )
         except (
             dynamic_solver.DynamicMaterialCandidateError,
@@ -909,7 +909,7 @@ def _run_material_archive_branch(ctx: dict) -> dict:
                     backing_material_index=int(backing_material_index),
                     min_layer_count=int(dynamic_min_layer_count),
                     max_layer_count=int(dynamic_max_layer_count),
-                    delta_e00_tolerance=float(dynamic_delta_e00_tolerance),
+                    cam16_ucs_tolerance=float(dynamic_cam16_ucs_tolerance),
                     layer_height_mm=layer_height_mm,
                     substrate=substrate,
                     dynamic_layer_info=dynamic_layer_info,

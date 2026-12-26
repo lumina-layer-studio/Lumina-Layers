@@ -92,6 +92,20 @@ class TestBatchLutNotFound:
 class TestBatchMaterialSourceValidation:
     """Verify batch rejects unsupported material source values early."""
 
+    def test_batch_rejects_conflicting_tolerance_fields_before_submit(self) -> None:
+        _mock_pool.submit = AsyncMock()
+        response = client.post(
+            "/api/convert/batch",
+            files=[("images", _make_test_image_buf("conflict.png"))],
+            data={
+                "lut_name": "test_lut",
+                "material_delta_e00_tolerance": "0",
+                "material_cam16_ucs_tolerance": "0.4",
+            },
+        )
+        assert response.status_code == 409, response.text
+        _mock_pool.submit.assert_not_called()
+
     def test_batch_rejects_invalid_material_source_before_io(self) -> None:
         """Invalid material_source should not resolve LUTs, upload, or submit work."""
         _mock_pool.submit = AsyncMock(
@@ -1107,7 +1121,7 @@ class TestBatchWorkerPoolSubmit:
                     "material_dynamic_layer_count_enabled": "true",
                     "material_min_layer_count": "6",
                     "material_max_layer_count": "9",
-                    "material_delta_e00_tolerance": "0.4",
+                    ("material_delta_e00_tolerance" if independent else "material_cam16_ucs_tolerance"): "0.4",
                     "separate_backing": "true",
                 },
             )
@@ -1136,7 +1150,7 @@ class TestBatchWorkerPoolSubmit:
         assert worker_args["material_dynamic_layer_count_enabled"] is True
         assert worker_args["material_min_layer_count"] == 6
         assert worker_args["material_max_layer_count"] == 9
-        assert worker_args["material_delta_e00_tolerance"] == 0.4
+        assert worker_args["material_cam16_ucs_tolerance"] == 0.4
 
     def test_batch_submits_native_bundle_source_to_worker(self) -> None:
         """Batch endpoint resolves reverse-LUT native bundle params."""

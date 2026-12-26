@@ -58,9 +58,9 @@ def test_dynamic_replacement_resolves_complete_current_target_set() -> None:
         "actual_recipe_top_to_bottom": [0, 1, 2, 1, 0],
         "print_recipe_top_to_bottom": [0, 1, 2, 1, 0, 2, 2],
         "layer_cap_options": [
-            {"max_effective_layer_count": 5, "delta_e00": 1.0},
-            {"max_effective_layer_count": 6, "delta_e00": 0.8},
-            {"max_effective_layer_count": 7, "delta_e00": 0.7},
+            {"max_effective_layer_count": 5, "cam16_ucs_distance": 1.0},
+            {"max_effective_layer_count": 6, "cam16_ucs_distance": 0.8},
+            {"max_effective_layer_count": 7, "cam16_ucs_distance": 0.7},
         ],
     }
     unseen_entry = {
@@ -71,16 +71,16 @@ def test_dynamic_replacement_resolves_complete_current_target_set() -> None:
         "actual_recipe_top_to_bottom": [1, 2, 1, 0, 1, 2],
         "print_recipe_top_to_bottom": [1, 2, 1, 0, 1, 2, 2],
         "layer_cap_options": [
-            {"max_effective_layer_count": 5, "delta_e00": 2.0},
-            {"max_effective_layer_count": 6, "delta_e00": 1.5},
-            {"max_effective_layer_count": 7, "delta_e00": 1.0},
+            {"max_effective_layer_count": 5, "cam16_ucs_distance": 2.0},
+            {"max_effective_layer_count": 6, "cam16_ucs_distance": 1.5},
+            {"max_effective_layer_count": 7, "cam16_ucs_distance": 1.0},
         ],
     }
     existing_info = {
         "enabled": True,
         "min_layer_count": 5,
         "max_layer_count": 7,
-        "delta_e00_tolerance": 0.5,
+        "cam16_ucs_tolerance": 0.5,
         "engine": "numba",
         "colors": [seen_entry],
         "benefit_curve": [],
@@ -127,7 +127,7 @@ def test_dynamic_replacement_resolves_complete_current_target_set() -> None:
                 backing_material_index=2,
                 min_layer_count=5,
                 max_layer_count=7,
-                delta_e00_tolerance=0.5,
+                cam16_ucs_tolerance=0.5,
                 layer_height_mm=0.08,
                 substrate="white",
                 dynamic_layer_info=existing_info,
@@ -172,7 +172,7 @@ def test_dynamic_replacement_benefit_uses_target_map_on_matched_collision() -> N
             "actual_recipe_top_to_bottom": recipe[:5],
             "print_recipe_top_to_bottom": recipe,
             "layer_cap_options": [
-                {"max_effective_layer_count": cap, "delta_e00": delta}
+                {"max_effective_layer_count": cap, "cam16_ucs_distance": delta}
                 for cap in (5, 6, 7)
             ],
         }
@@ -181,7 +181,7 @@ def test_dynamic_replacement_benefit_uses_target_map_on_matched_collision() -> N
         "enabled": True,
         "min_layer_count": 5,
         "max_layer_count": 7,
-        "delta_e00_tolerance": 0.5,
+        "cam16_ucs_tolerance": 0.5,
         "colors": [
             entry(target_a, 1.0, [0, 1, 0, 1, 0, 2, 2]),
             entry(target_b, 3.0, [1, 0, 1, 0, 1, 2, 2]),
@@ -192,8 +192,8 @@ def test_dynamic_replacement_benefit_uses_target_map_on_matched_collision() -> N
     info["benefit_curve"] = [
         {
             "max_effective_layer_count": 5,
-            "weighted_mean_delta_e00": 2.5,
-            "marginal_delta_e00_reduction": 0.0,
+            "weighted_mean_cam16_ucs_distance": 2.5,
+            "marginal_cam16_ucs_distance_reduction": 0.0,
         }
     ]
     with patch(
@@ -229,7 +229,7 @@ def test_dynamic_replacement_benefit_uses_target_map_on_matched_collision() -> N
             backing_material_index=2,
             min_layer_count=5,
             max_layer_count=7,
-            delta_e00_tolerance=0.5,
+            cam16_ucs_tolerance=0.5,
             layer_height_mm=0.08,
             substrate="white",
             dynamic_layer_info=info,
@@ -241,7 +241,7 @@ def test_dynamic_replacement_benefit_uses_target_map_on_matched_collision() -> N
         exact_solve.call_args.kwargs["pixel_counts"],
         np.asarray([1, 3], dtype=np.int64),
     )
-    assert merged_info["benefit_curve"][0]["weighted_mean_delta_e00"] == 2.5
+    assert merged_info["benefit_curve"][0]["weighted_mean_cam16_ucs_distance"] == 2.5
     np.testing.assert_array_equal(
         updated_target_map,
         np.asarray([[target_a, target_b, target_b, target_b]], dtype=np.uint8),
@@ -791,7 +791,7 @@ class TestS03RunMaterialArchiveBranch:
                 "material_dynamic_layer_count_enabled": True,
                 "material_min_layer_count": 5,
                 "material_max_layer_count": 7,
-                "material_delta_e00_tolerance": 0.5,
+                "material_cam16_ucs_tolerance": 0.5,
                 "material_backing_material_index": 2,
                 "color_layers": 7,
                 "material_matrix": np.zeros((3, 4, 7), dtype=np.int32),
@@ -837,7 +837,7 @@ class TestS03RunMaterialArchiveBranch:
                 "material_dynamic_layer_count_enabled": True,
                 "material_min_layer_count": 5,
                 "material_max_layer_count": 7,
-                "material_delta_e00_tolerance": 0.5,
+                "material_cam16_ucs_tolerance": 0.5,
                 "material_backing_material_index": 2,
                 "color_layers": 7,
                 "material_matrix": np.zeros((3, 4, 7), dtype=np.int32),
@@ -846,7 +846,7 @@ class TestS03RunMaterialArchiveBranch:
                     "enabled": True,
                     "min_layer_count": 5,
                     "max_layer_count": 7,
-                    "delta_e00_tolerance": 0.5,
+                    "cam16_ucs_tolerance": 0.5,
                     "colors": [],
                     "benefit_curve": [],
                 },

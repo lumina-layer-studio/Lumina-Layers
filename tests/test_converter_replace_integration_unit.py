@@ -542,7 +542,7 @@ def _dynamic_layer_info_fixture() -> dict:
         "matched_srgb": [1, 2, 3],
         "actual_recipe_top_to_bottom": [0, 0, 0, 0, 0],
         "print_recipe_top_to_bottom": [0, 0, 0, 0, 0],
-        "delta_e00": 0.0,
+        "cam16_ucs_distance": 0.0,
     }
     recipe = {
         "target_srgb": [1, 2, 3],
@@ -551,10 +551,10 @@ def _dynamic_layer_info_fixture() -> dict:
         "padding_layer_count": 0,
         "actual_recipe_top_to_bottom": [0, 0, 0, 0, 0],
         "print_recipe_top_to_bottom": [0, 0, 0, 0, 0],
-        "selected_delta_e00": 0.0,
-        "best_range_delta_e00": 0.0,
-        "fixed_max_delta_e00": 0.0,
-        "delta_e00_sacrifice": 0.0,
+        "selected_cam16_ucs_distance": 0.0,
+        "best_range_cam16_ucs_distance": 0.0,
+        "fixed_max_cam16_ucs_distance": 0.0,
+        "cam16_ucs_distance_sacrifice": 0.0,
         "layer_cap_options": [option],
     }
     return {
@@ -563,8 +563,8 @@ def _dynamic_layer_info_fixture() -> dict:
         "benefit_curve": [
             {
                 "max_effective_layer_count": 5,
-                "weighted_mean_delta_e00": 0.0,
-                "marginal_delta_e00_reduction": 0.0,
+                "weighted_mean_cam16_ucs_distance": 0.0,
+                "marginal_cam16_ucs_distance_reduction": 0.0,
             }
         ],
         "benefit_curve_scope": "automatic_pixels",

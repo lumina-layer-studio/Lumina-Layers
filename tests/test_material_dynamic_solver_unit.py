@@ -340,25 +340,25 @@ def test_exact_numpy_and_compiled_match_exhaustive_random_frontiers() -> None:
         expected_indices,
     )
     np.testing.assert_allclose(
-        numpy_result.cumulative_best_delta_e00,
+        numpy_result.cumulative_best_cam16_ucs_distance,
         expected_values,
         rtol=0.0,
         atol=1e-12,
     )
     np.testing.assert_allclose(
-        compiled_result.cumulative_best_delta_e00,
+        compiled_result.cumulative_best_cam16_ucs_distance,
         expected_values,
         rtol=0.0,
         atol=1e-12,
     )
     np.testing.assert_allclose(
-        numpy_result.fixed_max_delta_e00,
+        numpy_result.fixed_max_cam16_ucs_distance,
         expected_fixed,
         rtol=0.0,
         atol=1e-12,
     )
     np.testing.assert_allclose(
-        compiled_result.fixed_max_delta_e00,
+        compiled_result.fixed_max_cam16_ucs_distance,
         expected_fixed,
         rtol=0.0,
         atol=1e-12,
@@ -435,7 +435,7 @@ def test_exact_search_uses_stable_candidate_index_ties(prefer_numba: bool) -> No
         result.cumulative_best_candidate_indices,
         [[1, 0]],
     )
-    np.testing.assert_array_equal(result.cumulative_best_delta_e00, [[0.0, 0.0]])
+    np.testing.assert_array_equal(result.cumulative_best_cam16_ucs_distance, [[0.0, 0.0]])
 
 
 def test_exact_search_uses_cam16_ucs_not_cie76_ordering() -> None:
@@ -456,7 +456,7 @@ def test_exact_search_uses_cam16_ucs_not_cie76_ordering() -> None:
     result = search_dynamic_catalog_exact(target, catalog, 5, 5, prefer_numba=False)
 
     assert result.cumulative_best_candidate_indices[0, 0] == 1
-    assert result.cumulative_best_delta_e00[0, 0] == pytest.approx(ucs_dist[1])
+    assert result.cumulative_best_cam16_ucs_distance[0, 0] == pytest.approx(ucs_dist[1])
 
 
 def test_exact_search_does_not_drop_cam16_ucs_winner_after_cie76_top_4096() -> None:
@@ -495,7 +495,7 @@ def test_exact_search_does_not_drop_cam16_ucs_winner_after_cie76_top_4096() -> N
     result = search_dynamic_catalog_exact(target, catalog, 5, 5, prefer_numba=False)
 
     assert result.cumulative_best_candidate_indices[0, 0] == 4_096
-    assert result.fixed_max_delta_e00[0] == pytest.approx(ucs_dist[4_096])
+    assert result.fixed_max_cam16_ucs_distance[0] == pytest.approx(ucs_dist[4_096])
 
 
 def test_search_has_exact_frontier_interface_without_tolerance() -> None:
@@ -533,8 +533,8 @@ def test_exact_search_preserves_target_order_across_worker_counts(
 
     assert result.engine == dynamic_solver.kernels.ENGINE != "numpy"
     np.testing.assert_array_equal(result.cumulative_best_candidate_indices, expected[0])
-    np.testing.assert_allclose(result.cumulative_best_delta_e00, expected[1], rtol=0, atol=1e-12)
-    np.testing.assert_allclose(result.fixed_max_delta_e00, expected[2], rtol=0, atol=1e-12)
+    np.testing.assert_allclose(result.cumulative_best_cam16_ucs_distance, expected[1], rtol=0, atol=1e-12)
+    np.testing.assert_allclose(result.fixed_max_cam16_ucs_distance, expected[2], rtol=0, atol=1e-12)
 
 
 @pytest.mark.parametrize(("context", "expected_workers"), [("pool", 2), ("missing", 1), ("nested", 1)])
@@ -599,8 +599,8 @@ with ThreadPoolExecutor(max_workers=2) as pool:
 for result in results:
     assert result.engine == expected.engine
     np.testing.assert_array_equal(result.cumulative_best_candidate_indices, expected.cumulative_best_candidate_indices)
-    np.testing.assert_array_equal(result.cumulative_best_delta_e00, expected.cumulative_best_delta_e00)
-    np.testing.assert_array_equal(result.fixed_max_delta_e00, expected.fixed_max_delta_e00)
+    np.testing.assert_array_equal(result.cumulative_best_cam16_ucs_distance, expected.cumulative_best_cam16_ucs_distance)
+    np.testing.assert_array_equal(result.fixed_max_cam16_ucs_distance, expected.fixed_max_cam16_ucs_distance)
 print('concurrent searches complete')
 """
     result = subprocess.run(
@@ -645,12 +645,12 @@ def test_compiled_call_failure_falls_back_to_exact_numpy(
         expected.cumulative_best_candidate_indices,
     )
     np.testing.assert_allclose(
-        fallback.cumulative_best_delta_e00,
-        expected.cumulative_best_delta_e00,
+        fallback.cumulative_best_cam16_ucs_distance,
+        expected.cumulative_best_cam16_ucs_distance,
     )
     np.testing.assert_allclose(
-        fallback.fixed_max_delta_e00,
-        expected.fixed_max_delta_e00,
+        fallback.fixed_max_cam16_ucs_distance,
+        expected.fixed_max_cam16_ucs_distance,
     )
 
 
@@ -734,10 +734,10 @@ def _task1b_runtime(recipes: np.ndarray, layer_count: int) -> MaterialCandidateR
 @pytest.mark.parametrize(
     "kwargs",
     (
-        {"min_layer_count": 4, "max_layer_count": 10, "delta_e00_tolerance": 0.5},
-        {"min_layer_count": 8, "max_layer_count": 7, "delta_e00_tolerance": 0.5},
-        {"min_layer_count": 5, "max_layer_count": 10, "delta_e00_tolerance": 5.1},
-        {"min_layer_count": 5, "max_layer_count": 10, "delta_e00_tolerance": np.nan},
+        {"min_layer_count": 4, "max_layer_count": 10, "cam16_ucs_tolerance": 0.5},
+        {"min_layer_count": 8, "max_layer_count": 7, "cam16_ucs_tolerance": 0.5},
+        {"min_layer_count": 5, "max_layer_count": 10, "cam16_ucs_tolerance": 5.1},
+        {"min_layer_count": 5, "max_layer_count": 10, "cam16_ucs_tolerance": np.nan},
     ),
 )
 def test_dynamic_solve_config_rejects_invalid_bounds_and_tolerance(
@@ -794,8 +794,8 @@ def test_dynamic_solve_selects_shortest_cap_on_tolerance_boundary(
     def fake_search(*_args: object, **_kwargs: object) -> dynamic_solver.ExactDynamicSearchResult:
         return dynamic_solver.ExactDynamicSearchResult(
             cumulative_best_candidate_indices=np.asarray([[0, 0]]),
-            cumulative_best_delta_e00=np.asarray([[1.5, 1.0]]),
-            fixed_max_delta_e00=np.asarray([1.0]),
+            cumulative_best_cam16_ucs_distance=np.asarray([[1.5, 1.0]]),
+            fixed_max_cam16_ucs_distance=np.asarray([1.0]),
             engine="numpy",
         )
 
@@ -813,7 +813,7 @@ def test_dynamic_solve_selects_shortest_cap_on_tolerance_boundary(
     match = result.matches[0]
     assert match.selected.max_effective_layer_count == 5
     assert match.best_range.max_effective_layer_count == 6
-    assert match.delta_e00_sacrifice == pytest.approx(0.5)
+    assert match.cam16_ucs_distance_sacrifice == pytest.approx(0.5)
     assert tuple(option.max_effective_layer_count for option in match.layer_cap_options) == (5, 6)
 
 
@@ -843,8 +843,8 @@ def test_material_layer_benefit_curve_is_pixel_weighted() -> None:
 
     curve = dynamic_solver.build_material_layer_benefit_curve(matches, [1, 3])
 
-    assert [point.weighted_mean_delta_e00 for point in curve] == pytest.approx([1.75, 0.875])
-    assert [point.marginal_delta_e00_reduction for point in curve] == pytest.approx([0.0, 0.875])
+    assert [point.weighted_mean_cam16_ucs_distance for point in curve] == pytest.approx([1.75, 0.875])
+    assert [point.marginal_cam16_ucs_distance_reduction for point in curve] == pytest.approx([0.0, 0.875])
 
 
 def _task1b_legacy_cache(
@@ -1080,8 +1080,8 @@ def test_dynamic_solve_tolerance_zero_selects_strict_range_best(
     def fake_search(*_args: object, **_kwargs: object) -> dynamic_solver.ExactDynamicSearchResult:
         return dynamic_solver.ExactDynamicSearchResult(
             cumulative_best_candidate_indices=np.asarray([[0, 1]]),
-            cumulative_best_delta_e00=np.asarray([[1.0000001, 1.0]]),
-            fixed_max_delta_e00=np.asarray([1.0]),
+            cumulative_best_cam16_ucs_distance=np.asarray([[1.0000001, 1.0]]),
+            fixed_max_cam16_ucs_distance=np.asarray([1.0]),
             engine="numpy",
         )
 
@@ -1097,7 +1097,7 @@ def test_dynamic_solve_tolerance_zero_selects_strict_range_best(
     )
 
     assert result.matches[0].selected.max_effective_layer_count == 6
-    assert result.matches[0].delta_e00_sacrifice == 0.0
+    assert result.matches[0].cam16_ucs_distance_sacrifice == 0.0
 
 
 def test_dynamic_solve_rejects_nonfinite_fixed_max_baseline(
@@ -1109,8 +1109,8 @@ def test_dynamic_solve_rejects_nonfinite_fixed_max_baseline(
     def fake_search(*_args: object, **_kwargs: object) -> dynamic_solver.ExactDynamicSearchResult:
         return dynamic_solver.ExactDynamicSearchResult(
             cumulative_best_candidate_indices=np.asarray([[0]]),
-            cumulative_best_delta_e00=np.asarray([[1.0]]),
-            fixed_max_delta_e00=np.asarray([np.inf]),
+            cumulative_best_cam16_ucs_distance=np.asarray([[1.0]]),
+            fixed_max_cam16_ucs_distance=np.asarray([np.inf]),
             engine="numpy",
         )
 
@@ -1183,8 +1183,8 @@ def test_native_ucs_search_matches_numpy(count: int) -> None:
     )
     indices, values, fixed = _search_exact_numpy(*args)
     np.testing.assert_array_equal(result.cumulative_best_candidate_indices, indices, strict=True)
-    np.testing.assert_allclose(result.cumulative_best_delta_e00, values, rtol=0, atol=1e-12)
-    np.testing.assert_allclose(result.fixed_max_delta_e00, fixed, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(result.cumulative_best_cam16_ucs_distance, values, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(result.fixed_max_cam16_ucs_distance, fixed, rtol=0, atol=1e-12)
 
 
 def test_native_exact_ties_and_independent_fixed_max() -> None:

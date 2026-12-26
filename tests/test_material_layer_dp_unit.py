@@ -254,7 +254,7 @@ def test_dynamic_layer_caps_agree_across_api_and_core():
         enabled=True,
         min_layer_count=5,
         max_layer_count=30,
-        delta_e00_tolerance=0.5,
+        cam16_ucs_tolerance=0.5,
         hue_weight=0.0,
     )
     assert (enabled, low, high) == (True, 5, 30)
@@ -264,6 +264,6 @@ def test_dynamic_layer_caps_agree_across_api_and_core():
             enabled=True,
             min_layer_count=5,
             max_layer_count=31,
-            delta_e00_tolerance=0.5,
+            cam16_ucs_tolerance=0.5,
             hue_weight=0.0,
         )

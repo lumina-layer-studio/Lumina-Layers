@@ -4,6 +4,7 @@
 
 from typing import Any, Mapping
 
+from api.dynamic_material_compatibility import normalize_dynamic_material_request
 from api.schemas.dynamic_material import DynamicMaterialResultResponse
 
 
@@ -24,7 +25,9 @@ def dynamic_material_result_from_cache(
     """
     if not isinstance(cache, Mapping):
         return DynamicMaterialResultResponse()
-    info = cache.get("material_dynamic_layer_info")
+    info = normalize_dynamic_material_request(
+        cache.get("material_dynamic_layer_info")
+    )
     if not isinstance(info, Mapping):
         return DynamicMaterialResultResponse()
     recipes = info.get("colors")

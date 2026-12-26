@@ -72,7 +72,7 @@ def _option(
     matched: tuple[int, int, int],
     actual_bottom_to_top: tuple[int, ...],
     print_bottom_to_top: tuple[int, ...],
-    delta_e00: float,
+    cam16_ucs_distance: float,
 ) -> DynamicMaterialLayerOption:
     return DynamicMaterialLayerOption(
         max_effective_layer_count=cap,
@@ -80,7 +80,7 @@ def _option(
         matched_srgb=matched,
         actual_recipe_bottom_to_top=actual_bottom_to_top,
         print_recipe_bottom_to_top=print_bottom_to_top,
-        delta_e00=delta_e00,
+        cam16_ucs_distance=cam16_ucs_distance,
     )
 
 
@@ -97,8 +97,8 @@ def _match(
         target_srgb=target,
         selected=selected,
         best_range=best,
-        fixed_max_delta_e00=fixed_max,
-        delta_e00_sacrifice=selected.delta_e00 - best.delta_e00,
+        fixed_max_cam16_ucs_distance=fixed_max,
+        cam16_ucs_distance_sacrifice=selected.cam16_ucs_distance - best.cam16_ucs_distance,
         layer_cap_options=options,
     )
 
@@ -153,7 +153,7 @@ def _enable_dynamic(ctx: dict, *, maximum: int = 7) -> None:
             "material_dynamic_layer_count_enabled": True,
             "material_min_layer_count": 5,
             "material_max_layer_count": maximum,
-            "material_delta_e00_tolerance": 0.5,
+            "material_cam16_ucs_tolerance": 0.5,
         }
     )
 
@@ -207,7 +207,7 @@ def test_dynamic_dispatch_maps_mixed_recipes_and_weighted_benefit_curve(
     np.testing.assert_array_equal(calls[0][0], [[10, 20, 30], [200, 210, 220]])
     assert calls[0][1].min_layer_count == 5
     assert calls[0][1].max_layer_count == 7
-    assert calls[0][1].delta_e00_tolerance == pytest.approx(0.5)
+    assert calls[0][1].cam16_ucs_tolerance == pytest.approx(0.5)
     assert calls[0][2] == 0
     assert result["color_layers"] == 7
     assert result["material_matrix"].shape == (2, 2, 7)
@@ -237,14 +237,14 @@ def test_dynamic_dispatch_maps_mixed_recipes_and_weighted_benefit_curve(
         "matched_srgb": [11, 21, 31],
         "actual_recipe_top_to_bottom": [2, 1, 2, 1, 1],
         "print_recipe_top_to_bottom": [2, 1, 2, 1, 1, 0, 0],
-        "delta_e00": 3.0,
+        "cam16_ucs_distance": 3.0,
     }
     json.dumps(info)
     curve = info["benefit_curve"]
-    assert [point["weighted_mean_delta_e00"] for point in curve] == pytest.approx(
+    assert [point["weighted_mean_cam16_ucs_distance"] for point in curve] == pytest.approx(
         [4.0, 2.75, 1.5]
     )
-    assert [point["marginal_delta_e00_reduction"] for point in curve] == pytest.approx(
+    assert [point["marginal_cam16_ucs_distance_reduction"] for point in curve] == pytest.approx(
         [0.0, 1.25, 1.25]
     )
     solver_info = result["material_solver_info"]
@@ -252,7 +252,7 @@ def test_dynamic_dispatch_maps_mixed_recipes_and_weighted_benefit_curve(
     assert solver_info["layer_count"] == 7
     assert solver_info["dynamic_min_layer_count"] == 5
     assert solver_info["dynamic_max_layer_count"] == 7
-    assert solver_info["dynamic_delta_e00_tolerance"] == pytest.approx(0.5)
+    assert solver_info["dynamic_cam16_ucs_tolerance"] == pytest.approx(0.5)
     assert solver_info["dynamic_engine"] == "numba"
 
 
@@ -284,7 +284,7 @@ def test_dynamic_cleanup_reweights_benefit_curve_for_final_target_map(
         result["material_matrix"][0, 0],
     )
     curve = result["material_dynamic_layer_info"]["benefit_curve"]
-    assert [point["weighted_mean_delta_e00"] for point in curve] == pytest.approx(
+    assert [point["weighted_mean_cam16_ucs_distance"] for point in curve] == pytest.approx(
         [3.0, 2.0, 1.0]
     )
 
@@ -585,7 +585,7 @@ def test_dynamic_flag_false_keeps_fixed_solver_output_unchanged(
     explicit_ctx["material_dynamic_layer_count_enabled"] = False
     explicit_ctx["material_min_layer_count"] = "ignored"
     explicit_ctx["material_max_layer_count"] = None
-    explicit_ctx["material_delta_e00_tolerance"] = object()
+    explicit_ctx["material_cam16_ucs_tolerance"] = object()
     explicit = _run_material_archive_branch(explicit_ctx)
 
     assert cache.lookup_calls == 2

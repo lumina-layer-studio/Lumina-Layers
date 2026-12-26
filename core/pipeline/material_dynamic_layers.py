@@ -79,8 +79,8 @@ def recompute_dynamic_material_benefit_curve(
 
     Args:
         color_entries: Saved exact results grouped by target color, including
-            per-layer-cap Delta-E00 values. 按目标色分组的已保存精确结果，包含
-            各层数上限对应的 Delta-E00。
+            per-layer-cap CAM16-UCS distances. 按目标色分组的已保存精确结果，包含
+            各层数上限对应的 CAM16-UCS 距离。
         target_rgb_map: Final ``H x W x 3`` uint8-compatible target ownership
             map. 最终的 ``H x W x 3``、可转换为 uint8 的目标色归属图。
         mask_solid: Optional ``H x W`` solid-pixel mask. ``None`` treats every
@@ -121,10 +121,10 @@ def recompute_dynamic_material_benefit_curve(
                 continue
             try:
                 layer_cap = int(option["max_effective_layer_count"])
-                delta_e00 = float(option["delta_e00"])
+                cam16_ucs_distance = float(option["cam16_ucs_distance"])
             except (KeyError, TypeError, ValueError):
                 continue
-            option_map[layer_cap] = delta_e00
+            option_map[layer_cap] = cam16_ucs_distance
         if not option_map:
             continue
         target_row = np.asarray(target, dtype=np.uint8)
@@ -186,8 +186,8 @@ def recompute_dynamic_material_benefit_curve(
         benefit_curve.append(
             {
                 "max_effective_layer_count": int(layer_cap),
-                "weighted_mean_delta_e00": round(float(weighted_mean), 12),
-                "marginal_delta_e00_reduction": round(float(marginal), 12),
+                "weighted_mean_cam16_ucs_distance": round(float(weighted_mean), 12),
+                "marginal_cam16_ucs_distance_reduction": round(float(marginal), 12),
             }
         )
         previous_mean = weighted_mean
@@ -208,7 +208,7 @@ def _dynamic_option_metadata(option) -> dict:
         "print_recipe_top_to_bottom": [
             int(value) for value in reversed(option.print_recipe_bottom_to_top)
         ],
-        "delta_e00": float(option.delta_e00),
+        "cam16_ucs_distance": float(option.cam16_ucs_distance),
     }
 
 
@@ -222,7 +222,7 @@ def solve_dynamic_material_targets(
     substrate: str,
     min_layer_count: int,
     max_layer_count: int,
-    delta_e00_tolerance: float,
+    cam16_ucs_tolerance: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict, dict]:
     """Solve dynamic material targets and build serializable pipeline metadata.
     求解动态耗材目标，并构建可序列化的管线元数据。
@@ -251,7 +251,7 @@ def solve_dynamic_material_targets(
             允许的最小有效层数。
         max_layer_count: Maximum print depth and effective layer cap.
             最大打印深度及有效层数上限。
-        delta_e00_tolerance: Allowed colour-error sacrifice for fewer layers.
+        cam16_ucs_tolerance: Allowed colour-error sacrifice for fewer layers.
             为减少层数允许牺牲的色差阈值。
 
     Returns:
@@ -269,7 +269,7 @@ def solve_dynamic_material_targets(
     config = dynamic_solver.DynamicMaterialSolveConfig(
         min_layer_count=min_layer_count,
         max_layer_count=max_layer_count,
-        delta_e00_tolerance=delta_e00_tolerance,
+        cam16_ucs_tolerance=cam16_ucs_tolerance,
     )
     if isinstance(backing_material_index, (bool, np.bool_)) or not isinstance(
         backing_material_index,
@@ -293,7 +293,7 @@ def solve_dynamic_material_targets(
             "enabled": True,
             "min_layer_count": config.min_layer_count,
             "max_layer_count": config.max_layer_count,
-            "delta_e00_tolerance": config.delta_e00_tolerance,
+            "cam16_ucs_tolerance": config.cam16_ucs_tolerance,
             "engine": "none",
             "candidate_count_before_dedup": 0,
             "candidate_count_after_dedup": 0,
@@ -306,7 +306,7 @@ def solve_dynamic_material_targets(
             "dynamic_engine": "none",
             "dynamic_min_layer_count": config.min_layer_count,
             "dynamic_max_layer_count": config.max_layer_count,
-            "dynamic_delta_e00_tolerance": config.delta_e00_tolerance,
+            "dynamic_cam16_ucs_tolerance": config.cam16_ucs_tolerance,
             "dynamic_candidate_count_before_dedup": 0,
             "dynamic_candidate_count_after_dedup": 0,
         }
@@ -335,7 +335,7 @@ def solve_dynamic_material_targets(
 
     matched_rows: list[list[int]] = []
     print_rows_top_to_bottom: list[list[int]] = []
-    selected_delta_e00: list[float] = []
+    selected_cam16_ucs_distance: list[float] = []
     color_entries: list[dict] = []
     for target_row, match in zip(unique_colors, solve_result.matches):
         target = tuple(int(value) for value in target_row)
@@ -375,7 +375,7 @@ def solve_dynamic_material_targets(
         ]
         matched_rows.append(selected_meta["matched_srgb"])
         print_rows_top_to_bottom.append(selected_meta["print_recipe_top_to_bottom"])
-        selected_delta_e00.append(float(selected.delta_e00))
+        selected_cam16_ucs_distance.append(float(selected.cam16_ucs_distance))
         color_entries.append(
             {
                 "target_srgb": list(target),
@@ -388,10 +388,10 @@ def solve_dynamic_material_targets(
                 "print_recipe_top_to_bottom": selected_meta[
                     "print_recipe_top_to_bottom"
                 ],
-                "selected_delta_e00": float(selected.delta_e00),
-                "best_range_delta_e00": float(match.best_range.delta_e00),
-                "fixed_max_delta_e00": float(match.fixed_max_delta_e00),
-                "delta_e00_sacrifice": float(match.delta_e00_sacrifice),
+                "selected_cam16_ucs_distance": float(selected.cam16_ucs_distance),
+                "best_range_cam16_ucs_distance": float(match.best_range.cam16_ucs_distance),
+                "fixed_max_cam16_ucs_distance": float(match.fixed_max_cam16_ucs_distance),
+                "cam16_ucs_distance_sacrifice": float(match.cam16_ucs_distance_sacrifice),
                 "layer_cap_options": cap_options,
             }
         )
@@ -403,9 +403,9 @@ def solve_dynamic_material_targets(
     benefit_curve = [
         {
             "max_effective_layer_count": int(point.max_effective_layer_count),
-            "weighted_mean_delta_e00": float(point.weighted_mean_delta_e00),
-            "marginal_delta_e00_reduction": float(
-                point.marginal_delta_e00_reduction
+            "weighted_mean_cam16_ucs_distance": float(point.weighted_mean_cam16_ucs_distance),
+            "marginal_cam16_ucs_distance_reduction": float(
+                point.marginal_cam16_ucs_distance_reduction
             ),
         }
         for point in benefit_points
@@ -414,7 +414,7 @@ def solve_dynamic_material_targets(
         "enabled": True,
         "min_layer_count": config.min_layer_count,
         "max_layer_count": config.max_layer_count,
-        "delta_e00_tolerance": config.delta_e00_tolerance,
+        "cam16_ucs_tolerance": config.cam16_ucs_tolerance,
         "engine": str(solve_result.engine),
         "candidate_count_before_dedup": int(
             solve_result.candidate_count_before_dedup
@@ -431,7 +431,7 @@ def solve_dynamic_material_targets(
         "dynamic_engine": str(solve_result.engine),
         "dynamic_min_layer_count": config.min_layer_count,
         "dynamic_max_layer_count": config.max_layer_count,
-        "dynamic_delta_e00_tolerance": config.delta_e00_tolerance,
+        "dynamic_cam16_ucs_tolerance": config.cam16_ucs_tolerance,
         "dynamic_candidate_count_before_dedup": int(
             solve_result.candidate_count_before_dedup
         ),
@@ -442,7 +442,7 @@ def solve_dynamic_material_targets(
     return (
         np.asarray(matched_rows, dtype=np.uint8),
         np.asarray(print_rows_top_to_bottom, dtype=np.int32),
-        np.asarray(selected_delta_e00, dtype=np.float64),
+        np.asarray(selected_cam16_ucs_distance, dtype=np.float64),
         dynamic_info,
         solver_meta,
     )

@@ -152,7 +152,7 @@ def test_dynamic_material_snapshot_and_repro_hint_are_rendered(tmp_path: Path) -
             "material_dynamic_layer_count_enabled": True,
             "material_min_layer_count": 5,
             "material_max_layer_count": 9,
-            "material_delta_e00_tolerance": 0.4,
+            "material_cam16_ucs_tolerance": 0.4,
         }
     )
 
@@ -165,15 +165,60 @@ def test_dynamic_material_snapshot_and_repro_hint_are_rendered(tmp_path: Path) -
     assert "material_dynamic_layer_count_enabled: True" in markdown
     assert "material_min_layer_count: 5" in markdown
     assert "material_max_layer_count: 9" in markdown
-    assert "material_delta_e00_tolerance: 0.4" in markdown
+    assert "material_cam16_ucs_tolerance: 0.4" in markdown
     assert "Dynamic material layers were enabled (5-9" in markdown
 
     summary = generate_summary_text("LUM-20260511-001", payload)
     assert "动态层数：开启" in summary
     assert "最小层数：5" in summary
     assert "最大层数：9" in summary
-    assert "ΔE00 容差：0.4" in summary
+    assert "CAM16-UCS 容差：0.4" in summary
     assert "底板：BrandA" in summary
+
+
+def test_legacy_v3_delta_e00_ticket_is_not_mislabeled_as_cam16_ucs(
+    tmp_path: Path,
+) -> None:
+    payload = _sample_payload()
+    payload["context"].update(
+        {
+            "material_dynamic_layer_count_enabled": True,
+            "material_min_layer_count": 5,
+            "material_max_layer_count": 9,
+            "material_delta_e00_tolerance": 0.0,
+        }
+    )
+
+    markdown = generate_index_markdown("LUM-20260511-001", tmp_path, payload)
+    summary = generate_summary_text("LUM-20260511-001", payload)
+
+    assert "material_delta_e00_tolerance: 0.0" in markdown
+    assert "material_cam16_ucs_tolerance" not in markdown
+    assert "legacy ΔE00 tolerance 0.0" in markdown
+    assert "历史 ΔE00 容差：0.0" in summary
+    assert "CAM16-UCS 容差" not in summary
+
+
+def test_conflicting_tolerance_keys_are_both_surfaced_without_conflation(
+    tmp_path: Path,
+) -> None:
+    payload = _sample_payload()
+    payload["context"].update(
+        {
+            "material_dynamic_layer_count_enabled": True,
+            "material_min_layer_count": 5,
+            "material_max_layer_count": 9,
+            "material_cam16_ucs_tolerance": 0.8,
+            "material_delta_e00_tolerance": 0.3,
+        }
+    )
+
+    markdown = generate_index_markdown("LUM-20260511-001", tmp_path, payload)
+    summary = generate_summary_text("LUM-20260511-001", payload)
+
+    assert "material_cam16_ucs_tolerance: 0.8" in markdown
+    assert "material_delta_e00_tolerance: 0.3" in markdown
+    assert "CAM16-UCS 容差：0.8；历史 ΔE00 容差：0.3" in summary
 
 
 def test_fixed_material_summary_preserves_legacy_material_block() -> None:
@@ -183,7 +228,7 @@ def test_fixed_material_summary_preserves_legacy_material_block() -> None:
             "material_dynamic_layer_count_enabled": False,
             "material_min_layer_count": 5,
             "material_max_layer_count": 9,
-            "material_delta_e00_tolerance": 0.4,
+            "material_cam16_ucs_tolerance": 0.4,
         }
     )
 

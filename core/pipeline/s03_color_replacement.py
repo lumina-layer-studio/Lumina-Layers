@@ -571,7 +571,7 @@ def _apply_dynamic_material_archive_color_replacements(
     backing_material_index: int,
     min_layer_count: int,
     max_layer_count: int,
-    delta_e00_tolerance: float,
+    cam16_ucs_tolerance: float,
     layer_height_mm: float,
     substrate: str,
     dynamic_layer_info: dict | None,
@@ -678,7 +678,7 @@ def _apply_dynamic_material_archive_color_replacements(
     (
         _resolved,
         _recipes,
-        _delta_e00,
+        _cam16_ucs_distance,
         new_info,
         new_solver_info,
     ) = _solve_dynamic_material_targets(
@@ -690,7 +690,7 @@ def _apply_dynamic_material_archive_color_replacements(
         substrate=str(substrate),
         min_layer_count=int(min_layer_count),
         max_layer_count=int(max_layer_count),
-        delta_e00_tolerance=float(delta_e00_tolerance),
+        cam16_ucs_tolerance=float(cam16_ucs_tolerance),
     )
     solved_colors = new_info.get("colors") if isinstance(new_info, dict) else None
     entries_by_target: dict[tuple[int, int, int], dict] = {}
@@ -1293,8 +1293,8 @@ def run(ctx: dict) -> dict:
                     max_layer_count=int(
                         ctx.get("material_max_layer_count") or 10
                     ),
-                    delta_e00_tolerance=float(
-                        ctx.get("material_delta_e00_tolerance", 0.5)
+                    cam16_ucs_tolerance=float(
+                        ctx.get("material_cam16_ucs_tolerance", 0.5)
                     ),
                     layer_height_mm=layer_height_mat,
                     substrate=substrate_mat,

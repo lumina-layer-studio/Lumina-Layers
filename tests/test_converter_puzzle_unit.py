@@ -458,7 +458,7 @@ def test_generate_puzzle_inherits_dynamic_settings_and_maps_typed_error(monkeypa
     _test_store.put(session_id, "material_dynamic_layer_count_enabled", True)
     _test_store.put(session_id, "material_min_layer_count", 6)
     _test_store.put(session_id, "material_max_layer_count", 8)
-    _test_store.put(session_id, "material_delta_e00_tolerance", 0.4)
+    _test_store.put(session_id, "material_cam16_ucs_tolerance", 0.4)
     captured: dict[str, object] = {}
 
     async def _raise_typed(
@@ -495,7 +495,7 @@ def test_generate_puzzle_inherits_dynamic_settings_and_maps_typed_error(monkeypa
     assert captured["material_dynamic_layer_count_enabled"] is True
     assert captured["material_min_layer_count"] == 6
     assert captured["material_max_layer_count"] == 8
-    assert captured["material_delta_e00_tolerance"] == 0.4
+    assert captured["material_cam16_ucs_tolerance"] == 0.4
 
 
 def test_puzzle_requires_fresh_preview_after_compensation_changes(tmp_path) -> None:

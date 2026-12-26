@@ -1222,9 +1222,9 @@ async def _generate_puzzle_in_workspace(
                 lut_path, generate_params.color_mode.value,
                 color_layers=color_layers, layer_height_mm=layer_height_mm,
             )
-            # S02 breaks Lab ties by RGB and row order, S03 uses the raw
+            # S02 breaks CAM16-UCS ties by RGB and row order, S03 uses the raw
             # KDTree result. Exclude ambiguous colours before cropping tiles.
-            _, first, counts = np.unique(lut["lut_lab"], axis=0, return_index=True, return_counts=True)
+            _, first, counts = np.unique(lut["lut_ucs"], axis=0, return_index=True, return_counts=True)
             unique_rows = first[counts == 1]
             keys = pack_rgb24(lut["lut_rgb"][unique_rows])
             order = np.argsort(keys)
@@ -1313,7 +1313,7 @@ async def _generate_puzzle_in_workspace(
             "material_dynamic_layer_count_enabled": dynamic_material_settings[0],
             "material_min_layer_count": dynamic_material_settings[1],
             "material_max_layer_count": dynamic_material_settings[2],
-            "material_delta_e00_tolerance": dynamic_material_settings[3],
+            "material_cam16_ucs_tolerance": dynamic_material_settings[3],
         }
         if any(widths):
             h, w = assets.rgba.shape[:2]

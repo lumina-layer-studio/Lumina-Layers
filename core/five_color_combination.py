@@ -10,8 +10,8 @@ from dataclasses import dataclass
 import re
 from typing import Tuple, List, Optional
 
-import cv2
 import numpy as np
+from core.color_science import srgb_to_cam16_ucs
 from scipy.spatial import KDTree
 
 from core.lut_card_layout import (
@@ -503,7 +503,7 @@ class ColorQueryEngine:
         *,
         neighborhood_radius: int = 2,
     ) -> ColorMatchResult:
-        """Match a target RGB to the nearest LUT row using standard Lab KDTree lookup.
+        """Match a target RGB to the nearest LUT row using CAM16-UCS KDTree lookup.
 
         Args:
             target_rgb: RGB target in 0-255 sRGB. (目标 sRGB 颜色)
@@ -517,9 +517,9 @@ class ColorQueryEngine:
             raise ValueError("LUT RGB data is empty")
 
         target_arr = np.asarray(target_rgb, dtype=np.uint8).reshape(1, 3)
-        lut_lab = _rgb_to_lab(lut_rgb)
-        target_lab = _rgb_to_lab(target_arr)
-        distance, row_idx = KDTree(lut_lab).query(target_lab)
+        lut_ucs = srgb_to_cam16_ucs(lut_rgb)
+        target_ucs = srgb_to_cam16_ucs(target_arr)
+        distance, row_idx = KDTree(lut_ucs).query(target_ucs)
         row_index = int(np.asarray(row_idx).reshape(-1)[0])
         delta_e = float(np.asarray(distance).reshape(-1)[0])
         matched_rgb = tuple(int(v) for v in lut_rgb[row_index])
@@ -808,13 +808,6 @@ def rgb_to_hex(rgb: Tuple[int, int, int]) -> str:
         str: 十六进制颜色代码，例如 "#FF5733"
     """
     return f"#{rgb[0]:02X}{rgb[1]:02X}{rgb[2]:02X}"
-
-
-def _rgb_to_lab(rgb_array: np.ndarray) -> np.ndarray:
-    """Convert RGB uint8 rows to OpenCV CIELAB values used by standard matching."""
-    rgb_3d = np.asarray(rgb_array, dtype=np.uint8).reshape(1, -1, 3)
-    bgr = cv2.cvtColor(rgb_3d, cv2.COLOR_RGB2BGR)
-    return cv2.cvtColor(bgr, cv2.COLOR_BGR2Lab).reshape(-1, 3).astype(np.float64)
 
 
 

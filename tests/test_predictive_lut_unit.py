@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import msgpack
 import numpy as np
+from core.color_science import srgb_to_cam16_ucs
 import cv2
 import pytest
 from scipy.spatial import KDTree
@@ -17,6 +18,7 @@ from scipy.spatial import KDTree
 from config import LUTMetadata, PaletteEntry
 from core.lut_merger import LUTMerger
 from core.predictive_lut import (
+    _UCS_PER_OPENCV_UINT8_LAB,
     PredictiveModeRuntime,
     _rgb_to_opencv_lab,
     match_unique_colors_with_runtime,
@@ -105,7 +107,7 @@ def test_load_lut_returns_predictive_runtime_for_v2_json() -> None:
 
         assert loaded["predictive_runtime"] is not None
         assert loaded["predictive_runtime"].mode_key == "0.08x5"
-        assert loaded["predictive_threshold"] == 4.5
+        assert loaded["predictive_threshold"] == pytest.approx(4.5 * _UCS_PER_OPENCV_UINT8_LAB)
         assert "0.08x5" in loaded["predictive_modes"]
 
 
@@ -123,13 +125,13 @@ def test_match_colors_to_lut_prefers_predictive_runtime() -> None:
         margin=0.8,
     )
     legacy_rgb = np.array([[12, 34, 56], [78, 90, 123]], dtype=np.uint8)
-    legacy_lab = _rgb_to_opencv_lab(legacy_rgb)
-    kdtree = KDTree(legacy_lab)
+    legacy_ucs = srgb_to_cam16_ucs(legacy_rgb)
+    kdtree = KDTree(legacy_ucs)
 
     result = match_colors_to_lut(
         unique_colors,
         legacy_rgb,
-        legacy_lab,
+        legacy_ucs,
         kdtree,
         predictive_runtime=runtime,
     )
@@ -156,13 +158,13 @@ def test_match_colors_to_lut_native_model_only_bypasses_db_matching() -> None:
         margin=0.8,
     )
     legacy_rgb = np.array([[255, 0, 0], [0, 0, 255]], dtype=np.uint8)
-    legacy_lab = _rgb_to_opencv_lab(legacy_rgb)
-    kdtree = KDTree(legacy_lab)
+    legacy_ucs = srgb_to_cam16_ucs(legacy_rgb)
+    kdtree = KDTree(legacy_ucs)
 
     result = match_colors_to_lut(
         unique_colors,
         legacy_rgb,
-        legacy_lab,
+        legacy_ucs,
         kdtree,
         predictive_runtime=runtime,
         source_kind="predictive_package",
@@ -184,8 +186,8 @@ def test_match_colors_to_lut_native_model_enable_gates_db_fallback_by_threshold_
     """Native model-assisted matching should keep close DB hits and only override far DB hits."""
     unique_colors = np.array([[255, 0, 0], [0, 255, 0]], dtype=np.uint8)
     lut_rgb = np.array([[255, 0, 0], [0, 0, 255]], dtype=np.uint8)
-    lut_lab = _rgb_to_opencv_lab(lut_rgb)
-    kdtree = KDTree(lut_lab)
+    lut_ucs = srgb_to_cam16_ucs(lut_rgb)
+    kdtree = KDTree(lut_ucs)
     runtime = PredictiveModeRuntime(
         mode_key="0.08x5",
         layer_height_mm=0.08,
@@ -200,7 +202,7 @@ def test_match_colors_to_lut_native_model_enable_gates_db_fallback_by_threshold_
     result = match_colors_to_lut(
         unique_colors,
         lut_rgb,
-        lut_lab,
+        lut_ucs,
         kdtree,
         predictive_runtime=runtime,
         source_kind="predictive_package",
@@ -230,10 +232,10 @@ def test_match_colors_to_lut_legacy_lookup_stays_legacy_without_predictive_runti
     """Pure legacy lookups should still return LUT indices when no runtime is available."""
     unique_colors = np.array([[254, 0, 0], [0, 0, 254]], dtype=np.uint8)
     lut_rgb = np.array([[255, 0, 0], [0, 0, 255]], dtype=np.uint8)
-    lut_lab = _rgb_to_opencv_lab(lut_rgb)
-    kdtree = KDTree(lut_lab)
+    lut_ucs = srgb_to_cam16_ucs(lut_rgb)
+    kdtree = KDTree(lut_ucs)
 
-    result = match_colors_to_lut(unique_colors, lut_rgb, lut_lab, kdtree)
+    result = match_colors_to_lut(unique_colors, lut_rgb, lut_ucs, kdtree)
 
     assert isinstance(result, np.ndarray)
     np.testing.assert_array_equal(result, np.array([0, 1], dtype=np.int64))
@@ -272,7 +274,9 @@ def test_match_unique_colors_with_runtime_accepts_float_space_pred_lab() -> None
 
     np.testing.assert_array_equal(result["recipes"], runtime.candidate_recipes)
     np.testing.assert_allclose(result["matched_rgb"], unique_colors, atol=2)
-    np.testing.assert_allclose(result["distances"], np.zeros(2, dtype=np.float32), atol=1e-4)
+    # OpenCV float Lab uses its own rounded D65 matrices; CAM16-UCS goes
+    # through the shared CIE 1964 pipeline, so allow a sub-JND residual.
+    np.testing.assert_allclose(result["distances"], np.zeros(2, dtype=np.float32), atol=1e-2)
 
 
 def test_predictive_matching_bounds_memory_and_keeps_first_equal_recipe() -> None:
@@ -321,11 +325,13 @@ def test_predictive_matching_searches_later_recipe_blocks_without_changing_ties(
     runtime = PredictiveModeRuntime(
         mode_key="0.08x2", layer_height_mm=0.08, color_layers=2,
         layer_order="Top2Bottom", candidate_recipes=recipes,
-        pred_lab=predictions, threshold=0.0, margin=0.8,
+        pred_lab=predictions, threshold=0.25, margin=0.8,
     )
     result = match_unique_colors_with_runtime(colors, runtime)
     np.testing.assert_array_equal(result["recipes"], [[0, 0], [0, 1], [1, 1]])
-    np.testing.assert_array_equal(result["distances"], [0, 0, 0])
+    # Byte-encoded OpenCV Lab rounds each channel; decoding pure red back to
+    # CAM16-UCS leaves a ~0.12 quantization residual.
+    np.testing.assert_allclose(result["distances"], [0, 0, 0], atol=0.25)
     assert np.all(result["within_threshold"])
 
 
@@ -776,8 +782,8 @@ def test_native_package_db_first_black_match_keeps_black_recipe_from_bundled_ass
     match = match_colors_to_lut(
         np.array([[0, 0, 0]], dtype=np.uint8),
         loaded["lut_rgb"],
-        loaded["lut_lab"],
-        loaded["kdtree"],
+        loaded["lut_ucs"],
+        loaded["ucs_tree"],
         predictive_runtime=loaded["predictive_runtime"],
         source_kind=loaded["source_kind"],
         native_reference_source=loaded["native_reference_source"],
@@ -895,8 +901,8 @@ def test_native_model_gate_compares_db_distance_in_runtime_lab_space() -> None:
     """Native model gate should report DB distances in the runtime Lab encoding, not legacy uint8 Lab."""
     unique_colors = np.array([[255, 0, 0], [0, 255, 0]], dtype=np.uint8)
     lut_rgb = np.array([[255, 0, 0], [0, 0, 255]], dtype=np.uint8)
-    lut_lab = _rgb_to_opencv_lab(lut_rgb)
-    kdtree = KDTree(lut_lab)
+    lut_ucs = srgb_to_cam16_ucs(lut_rgb)
+    kdtree = KDTree(lut_ucs)
     runtime = PredictiveModeRuntime(
         mode_key="0.08x5",
         layer_height_mm=0.08,
@@ -911,7 +917,7 @@ def test_native_model_gate_compares_db_distance_in_runtime_lab_space() -> None:
     result = match_colors_to_lut(
         unique_colors,
         lut_rgb,
-        lut_lab,
+        lut_ucs,
         kdtree,
         predictive_runtime=runtime,
         source_kind="predictive_package",
@@ -921,8 +927,8 @@ def test_native_model_gate_compares_db_distance_in_runtime_lab_space() -> None:
         ref_stacks=np.array([[0, 0, 0, 0, 0], [1, 1, 1, 1, 1]], dtype=np.int32),
     )
 
-    expected_unique_lab = _rgb_to_opencv_lab_float_space(unique_colors)
-    expected_db_lab = _rgb_to_opencv_lab_float_space(lut_rgb)
+    expected_unique_lab = srgb_to_cam16_ucs(unique_colors)
+    expected_db_lab = srgb_to_cam16_ucs(lut_rgb)
     expected_db_tree = KDTree(expected_db_lab)
     expected_db_distances, _expected_indices = expected_db_tree.query(expected_unique_lab)
 
@@ -988,8 +994,8 @@ def test_load_lut_native_model_package_uses_runtime_defaults_when_model_threshol
     )
 
     assert loaded["predictive_runtime"] is not None
-    assert loaded["predictive_threshold"] == 5.0
-    assert loaded["predictive_margin"] == 0.7
+    assert loaded["predictive_threshold"] == 3.05
+    assert loaded["predictive_margin"] == 0.427
 
 
 def test_reference_colordb_does_not_bind_incompatible_global_predictive_assets() -> None:

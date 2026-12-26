@@ -30,6 +30,7 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from typing import Any
 import numpy as np
+from core.color_science import srgb_to_cam16_ucs
 import time
 import xml.etree.ElementTree as ET
 import trimesh
@@ -3734,7 +3735,7 @@ def _apply_matched_rgb_overrides_to_analysis_impl(
             （可选的 ``(H, W, N)`` 整数配方网格）
         mask_solid: ``(H, W) bool`` array taken from ``cache["mask_solid"]``.
             （取自 ``cache["mask_solid"]`` 的实体像素掩码）
-        img_processor: Object exposing ``_rgb_to_lab``, ``kdtree``,
+        img_processor: Object exposing ``ucs_tree``,
             ``lut_rgb`` and ``ref_stacks`` — the same interface
             ``VectorProcessor._match_colors`` consumes.
             （提供 LUT KDTree / 调色板 / 配方 stack 的处理器对象）
@@ -4022,10 +4023,10 @@ def _apply_matched_rgb_overrides_to_analysis_impl(
         cached_index = lut_index_cache.get(rgb)
         if cached_index is not None:
             return cached_index
-        query_lab = img_processor._rgb_to_lab(
+        query_ucs = srgb_to_cam16_ucs(
             np.array([rgb], dtype=np.uint8)
         )
-        _, index = img_processor.kdtree.query(query_lab)
+        _, index = img_processor.ucs_tree.query(query_ucs)
         lut_index = int(np.atleast_1d(index)[0])
         lut_index_cache[rgb] = lut_index
         return lut_index
@@ -4611,12 +4612,12 @@ class VectorProcessor:
 
         source_colors = sorted(area_by_color)
         src_rgb = np.array(source_colors, dtype=np.uint8)
-        src_lab = self.img_processor._rgb_to_lab(src_rgb).reshape(-1, 3).astype(np.float64)
-        _, lut_indices = self.img_processor.kdtree.query(src_lab)
+        src_ucs = srgb_to_cam16_ucs(src_rgb).reshape(-1, 3).astype(np.float64)
+        _, lut_indices = self.img_processor.ucs_tree.query(src_ucs)
         lut_indices = np.asarray(lut_indices).reshape(-1)
         matched_rgb = self.img_processor.lut_rgb[lut_indices].astype(np.uint8, copy=False)
-        matched_lab = self.img_processor._rgb_to_lab(matched_rgb).reshape(-1, 3).astype(np.float64)
-        delta_e = np.linalg.norm(src_lab - matched_lab, axis=1)
+        matched_ucs = srgb_to_cam16_ucs(matched_rgb).reshape(-1, 3).astype(np.float64)
+        delta_e = np.linalg.norm(src_ucs - matched_ucs, axis=1)
 
         area_ratio_by_color = {
             rgb: (float(area_by_color[rgb]) / total_area_mm2)
@@ -4629,8 +4630,8 @@ class VectorProcessor:
         if not anchor_colors:
             anchor_colors = [max(source_colors, key=lambda rgb: area_by_color[rgb])]
 
-        lab_by_color = {
-            rgb: src_lab[idx]
+        ucs_by_color = {
+            rgb: src_ucs[idx]
             for idx, rgb in enumerate(source_colors)
         }
         matched_by_color = {
@@ -4660,10 +4661,10 @@ class VectorProcessor:
             candidate_anchors = [anchor for anchor in anchor_colors if anchor != rgb]
             if not candidate_anchors:
                 continue
-            src_vec = lab_by_color[rgb]
+            src_vec = ucs_by_color[rgb]
             chosen_anchor = min(
                 candidate_anchors,
-                key=lambda anchor: float(np.linalg.norm(src_vec - lab_by_color[anchor])),
+                key=lambda anchor: float(np.linalg.norm(src_vec - ucs_by_color[anchor])),
             )
             if chosen_anchor == rgb:
                 continue
@@ -5905,6 +5906,18 @@ class VectorProcessor:
                             "replacement_count": len(color_replacements or []),
                         },
                     )
+
+            if (
+                replacement_manager is not None
+                and callable(solve_for_fills)
+                and not getattr(self.img_processor, "dynamic_layer_count_enabled", False)
+            ):
+                # Fixed-material edits are explicit display targets. Solve them
+                # verbatim before any row indices are read: extending the sorted
+                # table later would invalidate already matched shapes.
+                material_solve_t0 = time.perf_counter()
+                solve_for_fills(replacement_manager.get_all_replacements().values())
+                stage_timings["material_solve_s"] += time.perf_counter() - material_solve_t0
 
             if callable(solve_for_clipped_shapes) and clipped_shapes:
                 material_solve_t0 = time.perf_counter()
@@ -7528,14 +7541,14 @@ class VectorProcessor:
 
         source_colors = list(stats_by_color)
         try:
-            source_lab = self.img_processor._rgb_to_lab(
+            source_ucs = srgb_to_cam16_ucs(
                 np.array(source_colors, dtype=np.uint8)
             ).reshape(-1, 3).astype(np.float64)
         except VECTOR_HANDLED_ERRORS:
             return clipped_shapes
 
-        lab_by_color = {
-            rgb: source_lab[idx]
+        ucs_by_color = {
+            rgb: source_ucs[idx]
             for idx, rgb in enumerate(source_colors)
         }
         ordered_colors = sorted(
@@ -7558,9 +7571,9 @@ class VectorProcessor:
             return tuple(math.floor(float(value) / threshold) for value in lab)
 
         for rgb in ordered_colors:
-            rgb_lab = lab_by_color[rgb]
+            rgb_ucs = ucs_by_color[rgb]
             chosen = None
-            bucket = spatial_bucket(rgb_lab)
+            bucket = spatial_bucket(rgb_ucs)
             if bucket is None:
                 candidate_group_indices = range(len(representatives))
             else:
@@ -7583,7 +7596,7 @@ class VectorProcessor:
             for group_idx in candidate_group_indices:
                 representative = representatives[group_idx]
                 if all(
-                    float(np.linalg.norm(rgb_lab - lab_by_color[member]))
+                    float(np.linalg.norm(rgb_ucs - ucs_by_color[member]))
                     <= threshold
                     for member in representative_members[group_idx]
                 ):
@@ -7655,8 +7668,8 @@ class VectorProcessor:
                 updated_shapes.append(item)
         return updated_shapes if changed else clipped_shapes
 
-    def _match_lut_index_for_rgb(self, query_rgb):
-        """Return the LUT index and Lab distance for one RGB query.
+    def _match_lut_index_for_rgb(self, query_rgb, *, use_hue_matcher: bool = True):
+        """Return the LUT index and CAM16-UCS distance for one RGB query.
 
         Uses the shared hue-aware matcher when it is enabled on the
         image processor, keeping SVG-native matching aligned with the
@@ -7675,25 +7688,25 @@ class VectorProcessor:
             if exact_index is not None:
                 return int(exact_index), 0.0
 
-        query_lab = self.img_processor._rgb_to_lab(
+        query_ucs = srgb_to_cam16_ucs(
             np.array([query_rgb], dtype=np.uint8)
         )
         hue_matcher = getattr(self.img_processor, "hue_matcher", None)
-        if hue_matcher is not None:
+        if use_hue_matcher and hue_matcher is not None:
             matched_indices = hue_matcher.match_colors_batch(
                 np.array([query_rgb], dtype=np.uint8)
             )
             lut_idx = int(np.asarray(matched_indices).reshape(-1)[0])
-            matched_lab = np.asarray(
-                self.img_processor.lut_lab[lut_idx],
+            matched_ucs = np.asarray(
+                self.img_processor.lut_ucs[lut_idx],
                 dtype=np.float64,
             )
             lab_dist = float(
-                np.linalg.norm(query_lab.reshape(-1) - matched_lab.reshape(-1))
+                np.linalg.norm(query_ucs.reshape(-1) - matched_ucs.reshape(-1))
             )
             return lut_idx, lab_dist
 
-        dist, index = self.img_processor.kdtree.query(query_lab)
+        dist, index = self.img_processor.ucs_tree.query(query_ucs)
         lut_idx = int(index[0])
         lab_dist = float(dist[0]) if hasattr(dist, "__len__") else float(dist)
         return lut_idx, lab_dist
@@ -7752,7 +7765,9 @@ class VectorProcessor:
                 if replacement_manager is not None:
                     replacement = replacement_manager.get_replacement(matched_rgb)
                     if replacement is not None:
-                        lut_idx, _ = self._match_lut_index_for_rgb(replacement)
+                        lut_idx, _ = self._match_lut_index_for_rgb(
+                            replacement, use_hue_matcher=False
+                        )
                         matched_rgb = tuple(int(c) for c in self.img_processor.lut_rgb[lut_idx])
 
                 stack = self.img_processor.ref_stacks[lut_idx]
@@ -7774,8 +7789,8 @@ class VectorProcessor:
                 query_hex = f"#{query_rgb[0]:02x}{query_rgb[1]:02x}{query_rgb[2]:02x}"
                 matched_hex = f"#{matched_rgb[0]:02x}{matched_rgb[1]:02x}{matched_rgb[2]:02x}"
 
-                # Flag suspiciously large Lab distance (>25 is visually very different)
-                if lab_dist > 25.0:
+                # Flag suspiciously large CAM16-UCS distance (>11 is visually very different)
+                if lab_dist > 11.0:
                     large_distance_count += 1
                     if large_distance_warning_count < _VECTOR_LARGE_DISTANCE_WARN_LIMIT:
                         large_distance_warning_count += 1
@@ -7788,7 +7803,7 @@ class VectorProcessor:
                                 "matched_rgb": list(matched_rgb),
                                 "lab_distance": round(lab_dist, 2),
                                 "lut_idx": lut_idx,
-                                "kdtree_size": self.img_processor.kdtree.n if hasattr(self.img_processor.kdtree, 'n') else len(self.img_processor.lut_rgb),
+                                "kdtree_size": self.img_processor.ucs_tree.n if hasattr(self.img_processor.ucs_tree, 'n') else len(self.img_processor.lut_rgb),
                             },
                         )
 

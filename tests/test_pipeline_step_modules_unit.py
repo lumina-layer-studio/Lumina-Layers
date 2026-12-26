@@ -387,7 +387,7 @@ class TestS02ImageProcessing:
             def __init__(self, *_args, **_kwargs) -> None:
                 self.enable_cleanup = True
                 self.last_match_info = None
-                self.kdtree = _FakeTree()
+                self.ucs_tree = _FakeTree()
                 self.ref_stacks = np.array(
                     [[1, 1, 1, 1, 1], [2, 2, 2, 2, 2]],
                     dtype=np.int16,
@@ -1072,8 +1072,8 @@ class TestS03ColorReplacement:
 
         processor = MagicMock()
         processor._rgb_to_lab = MagicMock(return_value=np.array([[50.0, 0.0, 0.0]]))
-        processor.kdtree = MagicMock()
-        processor.kdtree.query = MagicMock(return_value=(np.array([0.0]), np.array([0])))
+        processor.ucs_tree = MagicMock()
+        processor.ucs_tree.query = MagicMock(return_value=(np.array([0.0]), np.array([0])))
         processor.ref_stacks = np.zeros((10, 5), dtype=int)
         processor.lut_rgb = np.zeros((10, 3), dtype=np.uint8)
 
@@ -1132,8 +1132,7 @@ class TestS03ColorReplacement:
 
         ctx = self._make_valid_ctx()
         processor = ctx["processor"]
-        processor._rgb_to_lab.side_effect = lambda colors: colors
-        processor.kdtree.query.side_effect = lambda colors: (None, colors[:, 0])
+        processor.ucs_tree.query.return_value = (None, np.array([1, 3]))
         processor.ref_stacks[:] = np.arange(10)[:, None]
         override = ctx["matched_rgb"].copy()
         override[0, :, 0] = [3, 1, 3, 2]
@@ -1144,7 +1143,7 @@ class TestS03ColorReplacement:
         result = run(ctx)
         np.testing.assert_array_equal(result["material_matrix"][0, :, 0], [3, 1, 3, 0])
         assert not result["material_matrix"][1:].any()
-        processor.kdtree.query.assert_called_once()
+        processor.ucs_tree.query.assert_called_once()
 
     def test_legacy_matched_path_becomes_default_height_identity(self, tmp_path):
         """Old callers without the new keyword inherit the final cached RGB."""

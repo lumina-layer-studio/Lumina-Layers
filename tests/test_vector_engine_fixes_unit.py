@@ -22,6 +22,7 @@ import xml.etree.ElementTree as ET
 from types import SimpleNamespace
 from unittest import mock
 import numpy as np
+from core.color_science import srgb_to_cam16_ucs
 import pytest
 import shapely
 from PIL import Image
@@ -1974,12 +1975,12 @@ class TestHueAwareVectorColorMatching:
         class _FakeImageProcessor:
             def __init__(self, hue_matcher):
                 self.hue_matcher = hue_matcher
-                self.kdtree = _FallbackKdtree()
+                self.ucs_tree = _FallbackKdtree()
                 self.lut_rgb = np.array(
                     [[0, 0, 0], [80, 70, 140]],
                     dtype=np.uint8,
                 )
-                self.lut_lab = self.lut_rgb.astype(np.float64)
+                self.lut_ucs = self.lut_rgb.astype(np.float64)
                 self.ref_stacks = np.array(
                     [[0, 0, 0, 0, 0], [1, 1, 1, 1, 1]],
                     dtype=np.int32,
@@ -2026,17 +2027,18 @@ class TestHueAwareVectorColorMatching:
                     dtype=np.float64,
                 )
                 distances = np.linalg.norm(
-                    values[:, None, :] - palette[None, :, :],
+                    values[:, None, :] - srgb_to_cam16_ucs(palette.astype(np.uint8))[None, :, :],
                     axis=2,
                 )
                 indices = np.argmin(distances, axis=1)
                 return distances[np.arange(len(values)), indices], indices
 
         processor = SimpleNamespace(
-            hue_matcher=None,
-            kdtree=_NearestKdtree(),
+            # The source should match red, but the manual replacement must bypass this.
+            hue_matcher=SimpleNamespace(match_colors_batch=lambda _: np.array([0])),
+            ucs_tree=_NearestKdtree(),
             lut_rgb=np.asarray([[255, 0, 0], [0, 0, 255]], dtype=np.uint8),
-            lut_lab=np.asarray([[255, 0, 0], [0, 0, 255]], dtype=np.float64),
+            lut_ucs=np.asarray([[255, 0, 0], [0, 0, 255]], dtype=np.float64),
             ref_stacks=np.asarray(
                 [[0, 0, 0, 0, 0], [1, 1, 1, 1, 1]],
                 dtype=np.int16,
@@ -2045,7 +2047,7 @@ class TestHueAwareVectorColorMatching:
         )
         vector_processor = VectorProcessor.from_img_processor(processor, "Unit")
         replacement_manager = ColorReplacementManager.from_dict(
-            {"#ff0000": "#0000ff"}
+            {"#ff0000": "#0101fe"}
         )
 
         matched = vector_processor._match_colors(
@@ -2118,8 +2120,8 @@ class TestVectorNearFillConsistency:
         preview_colors = color_conf["preview"]
 
         def __init__(self):
-            self.kdtree = TestVectorNearFillConsistency._NearestKdtree(
-                self.lut_rgb
+            self.ucs_tree = TestVectorNearFillConsistency._NearestKdtree(
+                srgb_to_cam16_ucs(self.lut_rgb)
             )
 
         @staticmethod
@@ -2204,8 +2206,8 @@ class TestVectorNearFillConsistency:
         processor = self._processor()
         shapes = [
             {"color": (100, 100, 100), "geometry": box(0, 0, 1, 1)},
-            {"color": (102, 100, 100), "geometry": box(0, 0, 10, 10)},
-            {"color": (104, 100, 100), "geometry": box(0, 0, 1, 1)},
+            {"color": (101, 100, 100), "geometry": box(0, 0, 10, 10)},
+            {"color": (102, 100, 100), "geometry": box(0, 0, 1, 1)},
         ]
 
         updated = processor._with_near_fill_match_queries(shapes)
@@ -2214,21 +2216,36 @@ class TestVectorNearFillConsistency:
             tuple(item.get("match_color", item["color"]))
             for item in updated
         ] == [
+            (101, 100, 100),
+            (101, 100, 100),
             (102, 100, 100),
-            (102, 100, 100),
-            (104, 100, 100),
         ]
         assert "match_color" not in shapes[0]
         assert "match_color" not in shapes[2]
 
     def test_many_distinct_fills_do_not_scan_every_prior_group(self, monkeypatch):
         processor = self._processor()
-        colors = [
-            (red, green, blue)
-            for red in range(0, 241, 20)
-            for green in range(0, 241, 20)
-            for blue in range(0, 241, 20)
-        ][:216]
+        # A plain sRGB grid has CAM16-UCS neighbours closer than the near-fill
+        # threshold near saturated gamut corners, so keep only fills that are
+        # perceptually distinct from every earlier one.
+        grid = np.array(
+            [
+                (red, green, blue)
+                for red in range(0, 256, 15)
+                for green in range(0, 256, 15)
+                for blue in range(0, 256, 15)
+            ],
+            dtype=np.uint8,
+        )
+        grid_ucs = srgb_to_cam16_ucs(grid)
+        kept: list[int] = []
+        for index, point in enumerate(grid_ucs):
+            if not kept or np.min(np.linalg.norm(grid_ucs[kept] - point, axis=1)) >= 2.0:
+                kept.append(index)
+            if len(kept) == 216:
+                break
+        colors = [tuple(int(v) for v in grid[index]) for index in kept]
+        assert len(colors) == 216
         shapes = [
             {"color": color, "geometry": box(0, 0, 1, 1)}
             for color in colors
@@ -2291,16 +2308,16 @@ class TestVectorNearFillConsistency:
         members = []
         expected_by_color = {}
         for rgb in ordered_colors:
-            rgb_lab = np.asarray(rgb, dtype=np.float64)
+            rgb_ucs = srgb_to_cam16_ucs(np.asarray(rgb, dtype=np.uint8))
             chosen = None
             for group_idx, representative in enumerate(representatives):
                 if all(
                     float(
                         np.linalg.norm(
-                            rgb_lab - np.asarray(member, dtype=np.float64)
+                            rgb_ucs - srgb_to_cam16_ucs(np.asarray(member, dtype=np.uint8))
                         )
                     )
-                    <= 2.0
+                    <= 0.9
                     for member in members[group_idx]
                 ):
                     chosen = representative
@@ -2335,11 +2352,11 @@ class TestVectorColorDistanceLogging:
         layer_count = 5
         hue_matcher = None
         lut_rgb = np.array([[255, 255, 255]], dtype=np.uint8)
-        lut_lab = np.array([[255.0, 255.0, 255.0]], dtype=np.float64)
+        lut_ucs = np.array([[255.0, 255.0, 255.0]], dtype=np.float64)
         ref_stacks = np.array([[0, 0, 0, 0, 0]], dtype=np.int16)
 
         def __init__(self):
-            self.kdtree = TestVectorColorDistanceLogging._AlwaysFarKdtree()
+            self.ucs_tree = TestVectorColorDistanceLogging._AlwaysFarKdtree()
 
         @staticmethod
         def _rgb_to_lab(arr):
@@ -2380,7 +2397,7 @@ class TestVectorNegativeSpacePreview:
 
     class _NearestKdtree:
         def __init__(self, lut_rgb):
-            self.lut_rgb = lut_rgb.astype(np.float64)
+            self.lut_rgb = srgb_to_cam16_ucs(np.asarray(lut_rgb, dtype=np.uint8))
             self.n = len(lut_rgb)
 
         def query(self, lab):
@@ -2394,7 +2411,7 @@ class TestVectorNegativeSpacePreview:
         color_mode = "Unit"
         layer_count = 5
         lut_rgb = np.array([[255, 255, 255], [0, 0, 0]], dtype=np.uint8)
-        lut_lab = lut_rgb.astype(np.float64)
+        lut_ucs = srgb_to_cam16_ucs(lut_rgb)
         ref_stacks = np.array(
             [[0, 0, 0, 0, 0], [1, 1, 1, 1, 1]],
             dtype=np.int16,
@@ -2409,7 +2426,7 @@ class TestVectorNegativeSpacePreview:
         hue_matcher = None
 
         def __init__(self, kdtree):
-            self.kdtree = kdtree
+            self.ucs_tree = kdtree
 
         @staticmethod
         def _rgb_to_lab(arr):

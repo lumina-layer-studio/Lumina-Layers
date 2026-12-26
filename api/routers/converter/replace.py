@@ -1068,8 +1068,8 @@ def _sync_lut_material_matrix_for_diff(
         return
 
     ref_stacks = np.asarray(lut_data.get("ref_stacks"))
-    kdtree = lut_data.get("kdtree")
-    if ref_stacks.ndim != 2 or ref_stacks.shape[0] == 0 or kdtree is None:
+    ucs_tree = lut_data.get("ucs_tree")
+    if ref_stacks.ndim != 2 or ref_stacks.shape[0] == 0 or ucs_tree is None:
         return
 
     new_material_matrix = _upgrade_material_matrix_layers(

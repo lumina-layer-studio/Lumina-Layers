@@ -16,6 +16,7 @@ from api.structured_logging import get_logger
 import time
 
 import numpy as np
+from core.color_science import srgb_to_cam16_ucs
 
 from config import (
     MIN_PRINTABLE_ALPHA,
@@ -1127,10 +1128,10 @@ def run(ctx: dict) -> dict:
             for target_hex, source_mask in replacements:
                 target_rgb = _hex_to_rgb_tuple(target_hex)
                 matched_rgb[source_mask] = target_rgb
-                target_lab = processor._rgb_to_lab(
+                target_ucs = srgb_to_cam16_ucs(
                     np.array([target_rgb], dtype=np.uint8)
                 )
-                _, lut_index = processor.kdtree.query(target_lab)
+                _, lut_index = processor.ucs_tree.query(target_ucs)
                 material_matrix[source_mask] = processor.ref_stacks[lut_index[0]]
 
     # ---- 写入输出 ----

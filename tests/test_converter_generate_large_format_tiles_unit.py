@@ -985,7 +985,7 @@ class TestLargeFormatRasterTiles:
             def __init__(self, *_args, **_kwargs) -> None:
                 self.enable_cleanup = True
                 self.last_match_info = None
-                self.kdtree = _FakeTree()
+                self.ucs_tree = _FakeTree()
                 self.ref_stacks = np.array(
                     [[1, 1, 1, 1, 1], [2, 2, 2, 2, 2]],
                     dtype=np.int16,

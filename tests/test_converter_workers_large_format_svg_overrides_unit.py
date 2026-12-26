@@ -12,7 +12,6 @@ import zipfile
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-import cv2
 import numpy as np
 import pytest
 import trimesh
@@ -58,20 +57,13 @@ def _fake_img_processor() -> object:
         ],
         dtype=np.int16,
     )
-    bgr = cv2.cvtColor(np.expand_dims(lut_rgb, axis=0), cv2.COLOR_RGB2BGR)
-    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2Lab).astype(np.float64).reshape(-1, 3)
+    from core.color_science import srgb_to_cam16_ucs
 
     class _StubProcessor:
         def __init__(self) -> None:
             self.lut_rgb = lut_rgb
             self.ref_stacks = ref_stacks
-            self.kdtree = cKDTree(lab)
-
-        @staticmethod
-        def _rgb_to_lab(rgb_array: np.ndarray) -> np.ndarray:
-            arr = np.asarray(rgb_array, dtype=np.uint8).reshape(1, -1, 3)
-            bgr_arr = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
-            return cv2.cvtColor(bgr_arr, cv2.COLOR_BGR2Lab).astype(np.float64).reshape(-1, 3)
+            self.ucs_tree = cKDTree(srgb_to_cam16_ucs(lut_rgb))
 
     return _StubProcessor()
 

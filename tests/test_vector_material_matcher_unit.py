@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 
 import numpy as np
+from core.color_science import srgb_to_cam16_ucs
 import pytest
 from shapely.geometry import box
 
@@ -152,7 +153,7 @@ class TestMaterialVectorMatcherSurface:
         assert m.lut_rgb.dtype == np.uint8
         assert m.ref_stacks.shape == (0, 5)
         assert m.ref_stacks.dtype == np.int32
-        assert m.kdtree is None
+        assert m.ucs_tree is None
 
     def test_color_conf_is_independent_copy(self):
         m = _build_matcher()
@@ -170,7 +171,7 @@ class TestMaterialVectorMatcherSolveForFills:
 
         assert m.lut_rgb.shape == (2, 3)
         assert m.ref_stacks.shape == (2, 4)
-        assert m.kdtree is not None
+        assert m.ucs_tree is not None
 
     def test_info_summary_is_bounded_and_excludes_source_colors(self, caplog):
         m = _build_matcher(layer_count=4, materials_count=3)
@@ -226,8 +227,8 @@ class TestMaterialVectorMatcherSolveForFills:
         # The KDTree is rebuilt over the union; both colours must be
         # discoverable by exact-match Lab query.
         for rgb in [(255, 0, 0), (0, 0, 255)]:
-            lab = MaterialVectorMatcher._rgb_to_lab(np.array([rgb], dtype=np.uint8))
-            dist, _idx = m.kdtree.query(lab)
+            lab = srgb_to_cam16_ucs(np.array([rgb], dtype=np.uint8))
+            dist, _idx = m.ucs_tree.query(lab)
             assert dist[0] < 1e-3
 
     def test_solve_handles_short_recipes_by_padding(self):
@@ -271,8 +272,8 @@ class TestMaterialVectorMatcherSolveForFills:
             # solve_for_fills sorts colours, so re-derive expected idx
             sorted_keys = sorted([(255, 0, 0), (0, 255, 0), (0, 0, 255)])
             expected_idx = sorted_keys.index(rgb)
-            lab = MaterialVectorMatcher._rgb_to_lab(np.array([rgb], dtype=np.uint8))
-            _dist, idx = m.kdtree.query(lab)
+            lab = srgb_to_cam16_ucs(np.array([rgb], dtype=np.uint8))
+            _dist, idx = m.ucs_tree.query(lab)
             assert int(idx[0]) == expected_idx
 
     def test_exact_source_colors_keep_their_own_recipes_when_lab_rows_collide(self):
@@ -283,9 +284,9 @@ class TestMaterialVectorMatcherSolveForFills:
         matcher = _build_matcher(layer_count=5, materials_count=4)
         matcher.solve_for_fills([first_rgb, second_rgb])
 
-        first_lab = matcher._rgb_to_lab(np.array([first_rgb], dtype=np.uint8))
-        second_lab = matcher._rgb_to_lab(np.array([second_rgb], dtype=np.uint8))
-        np.testing.assert_array_equal(first_lab, second_lab)
+        first_lab = srgb_to_cam16_ucs(np.array([first_rgb], dtype=np.uint8))
+        second_lab = srgb_to_cam16_ucs(np.array([second_rgb], dtype=np.uint8))
+        assert not np.array_equal(first_lab, second_lab)
 
         processor = VectorProcessor.from_img_processor(
             matcher,
@@ -439,7 +440,7 @@ class TestMaterialVectorMatcherSolveForFills:
             assert serial_value.tobytes() == parallel_value.tobytes()
         assert serial.lut_rgb.tobytes() == parallel.lut_rgb.tobytes()
         assert serial.ref_stacks.tobytes() == parallel.ref_stacks.tobytes()
-        assert serial._fill_lab.tobytes() == parallel._fill_lab.tobytes()  # noqa: SLF001
+        assert serial._fill_ucs.tobytes() == parallel._fill_ucs.tobytes()  # noqa: SLF001
 
     def test_invalid_vector_parallelism_uses_automatic_policy(
         self,
@@ -635,15 +636,15 @@ class TestMaterialVectorMatcherIgnoresInvalidInput:
         m.solve_for_fills([(300, -10, 128)])  # clamped to (255, 0, 128)
         assert m.lut_rgb.shape[0] == 1
         # exact-match Lab query against the clamped colour
-        lab = MaterialVectorMatcher._rgb_to_lab(np.array([(255, 0, 128)], dtype=np.uint8))
-        dist, _idx = m.kdtree.query(lab)
+        lab = srgb_to_cam16_ucs(np.array([(255, 0, 128)], dtype=np.uint8))
+        dist, _idx = m.ucs_tree.query(lab)
         assert dist[0] < 1e-3
 
     def test_solve_with_empty_input_is_noop(self):
         m = _build_matcher()
         m.solve_for_fills([])
         assert m.lut_rgb.shape == (0, 3)
-        assert m.kdtree is None
+        assert m.ucs_tree is None
 
 
 class TestMaterialVectorMatcherFactory:

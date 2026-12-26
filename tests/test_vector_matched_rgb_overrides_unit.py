@@ -125,27 +125,13 @@ def _build_fake_img_processor() -> object:
         dtype=np.int16,
     )
 
-    rgb_for_lab = np.expand_dims(lut_rgb, axis=0)  # (1, N, 3)
-    import cv2
-
-    bgr = cv2.cvtColor(rgb_for_lab, cv2.COLOR_RGB2BGR)
-    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2Lab).astype(np.float64).reshape(-1, 3)
-    kdtree = cKDTree(lab)
+    from core.color_science import srgb_to_cam16_ucs
 
     class _StubProcessor:
         def __init__(self) -> None:
             self.lut_rgb = lut_rgb
             self.ref_stacks = ref_stacks
-            self.kdtree = kdtree
-
-        @staticmethod
-        def _rgb_to_lab(rgb_array: np.ndarray) -> np.ndarray:
-            arr = np.asarray(rgb_array, dtype=np.uint8)
-            if arr.ndim == 1:
-                arr = arr.reshape(1, -1)
-            arr_3d = arr.reshape(1, -1, 3)
-            bgr = cv2.cvtColor(arr_3d, cv2.COLOR_RGB2BGR)
-            return cv2.cvtColor(bgr, cv2.COLOR_BGR2Lab).astype(np.float64).reshape(-1, 3)
+            self.ucs_tree = cKDTree(srgb_to_cam16_ucs(lut_rgb))
 
     return _StubProcessor()
 
@@ -849,7 +835,7 @@ def test_dimension_change_projects_only_edited_vector_components() -> None:
     assert analysis.matched_shapes[1]["recipe"] == [3, 3, 3, 3, 3]
 
 
-def test_roi_projection_caches_repeated_rgb_lut_queries() -> None:
+def test_roi_projection_caches_repeated_rgb_lut_queries(monkeypatch) -> None:
     geometry = MultiPolygon(
         [
             box(0.5, 0.5, 2.0, 2.0),
@@ -863,8 +849,8 @@ def test_roi_projection_caches_repeated_rgb_lut_queries() -> None:
     material_matrix = np.ones((80, 120, 5), dtype=np.int16)
     mask_solid = np.ones((80, 120), dtype=bool)
     processor = _build_fake_img_processor()
-    original_rgb_to_lab = processor._rgb_to_lab
-    original_kdtree = processor.kdtree
+    from core.color_science import srgb_to_cam16_ucs as original_rgb_to_lab
+    original_kdtree = processor.ucs_tree
     calls = {"rgb_to_lab": 0, "query": 0}
 
     def _counted_rgb_to_lab(values):
@@ -876,8 +862,8 @@ def test_roi_projection_caches_repeated_rgb_lut_queries() -> None:
             calls["query"] += 1
             return original_kdtree.query(values)
 
-    processor._rgb_to_lab = _counted_rgb_to_lab
-    processor.kdtree = _CountingTree()
+    monkeypatch.setattr("core.vector_engine.srgb_to_cam16_ucs", _counted_rgb_to_lab)
+    processor.ucs_tree = _CountingTree()
 
     apply_matched_rgb_overrides_to_analysis(
         analysis,

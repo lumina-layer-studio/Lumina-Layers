@@ -940,8 +940,8 @@ class TestS03RunMaterialArchiveBranch:
         processor._rgb_to_lab = MagicMock(
             return_value=np.array([[50.0, 0.0, 0.0]])
         )
-        processor.kdtree = MagicMock()
-        processor.kdtree.query = MagicMock(
+        processor.ucs_tree = MagicMock()
+        processor.ucs_tree.query = MagicMock(
             return_value=(np.array([0.0]), np.array([0]))
         )
         processor.ref_stacks = np.zeros((10, 5), dtype=int)

@@ -31,6 +31,30 @@ from core.pipeline.processing_ops.color_histogram import count_visible_rgb
 _log = get_logger(__name__)
 
 
+def _diagonal_stroke_ids(
+    grid: np.ndarray, palette: np.ndarray, candidates: np.ndarray
+) -> np.ndarray:
+    """Find four-pixel diagonal runs that are not blends of their flanks."""
+    start = grid[:-3, :-3]
+    runs = candidates[start] & (start == grid[1:-2, 1:-2])
+    runs &= (start == grid[2:-1, 2:-1]) & (start == grid[3:, 3:])
+    y, x = np.nonzero(runs)
+    ids = start[y, x]
+    # Sample across the second pixel, which always has both horizontal
+    # neighbors. A rasterized straight edge can repeat the same blend for
+    # its entire length. Check the sRGB mixing line before perceptual snap.
+    left, right = grid[y + 1, x], grid[y + 1, x + 2]
+    check = (left >= 0) & (right >= 0) & (left != right)
+    base = palette[left[check]].astype(np.float32)
+    span = palette[right[check]] - base
+    offset = palette[ids[check]] - base
+    fraction = np.sum(span * offset, axis=1) / np.sum(span * span, axis=1)
+    residual = offset - np.clip(fraction[:, None], 0, 1) * span
+    keep = ~check
+    keep[check] = np.any(np.abs(residual) > 1, axis=1)
+    return ids[keep]
+
+
 def _snap_svg_to_fill_palette(
     *,
     rgb_arr: np.ndarray,
@@ -49,20 +73,10 @@ def _snap_svg_to_fill_palette(
     cover large contiguous regions while AA pixels are spread thin** (each
     unique blend RGB appears only at pixel-thick transitions).
 
-    Algorithm:
-
-    1. Build a histogram over visible (non-transparent) pixels: ``(unique
-       RGB, count)``.
-    2. Sort by count descending and take the smallest prefix whose
-       cumulative count covers ``coverage_threshold`` of visible pixels.
-       For SVGs with N pure fills, this prefix is exactly the N fills (AA
-       contributes <1% in aggregate). For gradient SVGs, the prefix grows
-       gracefully with the gradient's pixel count distribution.
-    3. Cap by ``quantize_budget`` so the user's quantize cap still binds.
-    4. KDTree-snap every visible pixel to its nearest selected fill.
-       Transparent pixels are reassigned to ``fill_palette[0]`` so they
-       don't pollute ``unique_colors`` (they'll be set to -1 in the
-       material matrix later anyway).
+    The frequency prefix explains the requested coverage. Rescue small
+    flat patches and continuous one-pixel strokes before applying the
+    palette budget. Isolated transition samples remain eligible for snapping.
+    All distance comparisons use CAM16-UCS.
 
     Args:
         rgb_arr: ``(H, W, 3)`` uint8 RGB after rasterization (no alpha).
@@ -71,9 +85,7 @@ def _snap_svg_to_fill_palette(
         quantize_budget: Upper bound on resulting unique colors. The user's
             ``quantize_colors`` setting from the request.
         coverage_threshold: Cumulative pixel fraction that the fill palette
-            must explain. Defaults to 0.99 — empirically this captures all
-            real fills of a typical multi-color SVG while excluding the
-            sub-1% noise floor of anti-aliased edge blends.
+            must explain. Defaults to 0.99 before rescuing small fills.
 
     Returns:
         ``(H, W, 3)`` uint8 image with at most ``min(len(fill_palette),
@@ -86,18 +98,40 @@ def _snap_svg_to_fill_palette(
         return rgb_arr.copy()
 
     visible_pixels = rgb_arr[visible_mask].reshape(-1, 3)
-    unique_rgb, counts = np.unique(visible_pixels, axis=0, return_counts=True)
+    unique_rgb, inverse, counts = np.unique(
+        visible_pixels, axis=0, return_counts=True, return_inverse=True
+    )
+    inverse = inverse.reshape(-1)
 
     # Sort by frequency descending. Real fills are dense; AA pixels are rare.
-    order = np.argsort(-counts)
-    unique_rgb = unique_rgb[order]
-    counts = counts[order]
+    order = np.argsort(-counts, kind="stable")
 
     total_visible = int(visible_pixels.shape[0])
-    cumulative = np.cumsum(counts)
+    cumulative = np.cumsum(counts[order])
     coverage_cap = int(np.searchsorted(cumulative, total_visible * coverage_threshold)) + 1
     fill_count = max(1, min(coverage_cap, int(quantize_budget), int(unique_rgb.shape[0])))
-    fill_palette = unique_rgb[:fill_count]
+    selected = order[:fill_count]
+    if fill_count < min(quantize_budget, len(order)):
+        # A tiny solid patch or a straight stroke can fall below 1% of the
+        # image. Require spatial support so scattered AA colors stay excluded.
+        ids = np.full(visible_mask.shape, -1, dtype=np.int32)
+        ids[visible_mask] = inverse
+        supported = np.zeros(len(order) + 1, dtype=bool)
+        block = ids[:-1, :-1]
+        solid = (block == ids[1:, :-1]) & (block == ids[:-1, 1:]) & (block == ids[1:, 1:])
+        supported[block[solid]] = True
+        for grid in (ids, ids.T):
+            start = grid[:, :-3]
+            runs = (start == grid[:, 1:-2]) & (start == grid[:, 2:-1]) & (start == grid[:, 3:])
+            supported[start[runs]] = True
+        tail = order[fill_count:]
+        candidates = np.zeros_like(supported)  # -1 is transparent, never a candidate.
+        candidates[tail] = True
+        for grid in (ids, ids[:, ::-1]):
+            supported[_diagonal_stroke_ids(grid, unique_rgb, candidates)] = True
+        selected = np.concatenate((selected, tail[supported[tail]]))[:quantize_budget]
+        fill_count = len(selected)
+    fill_palette = unique_rgb[selected]
 
     _log.debug(
         "SVG fill palette: %d/%d unique RGB selected (coverage=%.3f, budget=%d)",
@@ -108,9 +142,9 @@ def _snap_svg_to_fill_palette(
     )
 
     quantized_image = np.empty_like(rgb_arr)
-    tree = KDTree(fill_palette.astype(np.float32))
-    _, idx = tree.query(visible_pixels.astype(np.float32))
-    quantized_image[visible_mask] = fill_palette[idx]
+    unique_ucs = srgb_to_cam16_ucs(unique_rgb)
+    _, idx = KDTree(unique_ucs[selected]).query(unique_ucs)
+    quantized_image[visible_mask] = fill_palette[idx[inverse]]
     # Transparent pixels: assign palette[0] so they share an existing
     # ``unique_colors`` entry (they'll be masked out via material_matrix=-1).
     if np.any(mask_transparent):
@@ -506,23 +540,8 @@ def _run_material_archive_branch(ctx: dict) -> dict:
     #    spend clusters on transition bands; each transition cluster then
     #    resolves to its own material recipe, producing the "noise pixels
     #    not following the SVG strokes" symptom. Instead we derive the fill
-    #    palette directly from the RGB histogram of visible pixels:
-    #    real fills cover dense regions while AA edge blends are spread
-    #    thin, so the smallest top-K colors covering 99% of visible pixels
-    #    are exactly the SVG's true fills. We then KDTree-snap every
-    #    visible pixel to its nearest fill. This keeps ``unique_colors``
-    #    bounded by the SVG's actual fill count, no matter how large the
-    #    user's ``quantize_colors`` is. (NB: with an opaque background the
-    #    AA blending happens entirely in RGB while alpha stays at 255, so
-    #    an alpha-based heuristic cannot distinguish fills from edges —
-    #    the histogram-frequency signal is the robust one.)
-    #    (SVG 走线杂色根因：resvg 抗锯齿边缘是相邻填充色的混合 RGB，K-Means
-    #    给 256 预算时会专门给过渡带开簇，过渡带每个 cluster 又被独立查表
-    #    成不相关配方，这就是「不沿走线的杂色」。改为：对可见像素做 RGB 直方图，
-    #    取累计覆盖 99% 像素的高频色作为填充色板（AA 像素分布稀疏总和 <1% 自然
-    #    被剔除），其余可见像素 KDTree 吸附到最近填充色。注意当 SVG 有不透明
-    #    背景时，AA 混合完全发生在 RGB 上而 alpha 仍为 255，因此只有频次信号
-    #    可靠，alpha 阈值无效。)
+    #    palette from frequent colors and spatially supported thin fills,
+    #    then snap remaining edge samples in CAM16-UCS.
     #
     # 2. **Raster path** (PNG/JPG/HEIC). High-fidelity raster previews still
     #    apply edge-preserving smoothing before K-Means. Pixel-mode raster art
@@ -552,7 +571,7 @@ def _run_material_archive_branch(ctx: dict) -> dict:
     else:
         rgb_processed = apply_bilateral_filter(rgb_arr, 10)
         rgb_processed = apply_median_filter(rgb_processed, 0)
-        quantized_image = kmeans_quantize(rgb_processed, quantize_colors_n)
+        quantized_image = kmeans_quantize(rgb_processed, quantize_colors_n, mask=mask_solid)
         del rgb_processed
     # Source/compositing buffers are no longer needed once quantization is
     # complete. Release them before allocating the per-pixel layer tensor.
@@ -825,6 +844,7 @@ def _run_material_archive_branch(ctx: dict) -> dict:
                     material_matrix,
                     matched_rgb,
                     quantized_image,
+                    mask=mask_solid,
                 )
             )
             if isinstance(dynamic_layer_info, dict):
@@ -842,6 +862,7 @@ def _run_material_archive_branch(ctx: dict) -> dict:
             matched_rgb, material_matrix = cleanup_isolated_pixels(
                 material_matrix,
                 matched_rgb,
+                mask=mask_solid,
             )
 
     # Transparent pixels are air in both current and pristine recipes.

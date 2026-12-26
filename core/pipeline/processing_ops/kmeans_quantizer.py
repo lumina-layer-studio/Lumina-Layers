@@ -1,31 +1,26 @@
-"""
-K-Means 颜色量化模块（K-Means Color Quantizer）
+"""CAM16-UCS quantization with real-pixel or LUT-constrained representatives."""
 
-从 image_processing.py 的 _process_high_fidelity_mode Step 4 搬入。
-包含预缩放优化、K-Means++ 初始化和 LUT 约束量化。
+from threading import Lock
 
-K-Means color quantization with pre-scaling optimization.
-Extracted from _process_high_fidelity_mode Step 4.
-"""
-
-from api.structured_logging import get_logger
-import time
-import numpy as np
 import cv2
+import numpy as np
 from scipy.spatial import KDTree
 
-from core.pipeline.processing_ops.color_histogram import RGB_LOOKUP_BLOCK_PIXELS, pack_rgb24
-
-_log = get_logger(__name__)
-
+from core.pipeline.processing_ops.color_histogram import (
+    RGB_LOOKUP_BLOCK_PIXELS, count_visible_rgb, pack_rgb24,
+)
+from core.color_science import cam16_ucs_to_srgb, srgb_to_cam16_ucs
 
 # At most four exact input snapshots; no digest or caller identity is needed.
 _kmeans_cache: list[tuple[tuple, tuple[np.ndarray, ...], np.ndarray]] = []
 _KMEANS_CACHE_MAX = 4
+_cache_lock = Lock()
 
 
 def _cached_quantization(parameters: tuple, arrays: tuple[np.ndarray, ...]) -> np.ndarray | None:
-    for stored_parameters, snapshots, result in _kmeans_cache:
+    with _cache_lock:
+        entries = tuple(_kmeans_cache)
+    for stored_parameters, snapshots, result in entries:
         if stored_parameters == parameters and all(
             current.dtype == saved.dtype and np.array_equal(current, saved)
             for current, saved in zip(arrays, snapshots, strict=True)
@@ -35,52 +30,13 @@ def _cached_quantization(parameters: tuple, arrays: tuple[np.ndarray, ...]) -> n
 
 
 def _store_quantization(parameters: tuple, arrays: tuple[np.ndarray, ...], result: np.ndarray) -> None:
-    if len(_kmeans_cache) >= _KMEANS_CACHE_MAX:
-        del _kmeans_cache[0]
-    _kmeans_cache.append((parameters, tuple(array.copy() for array in arrays), result.copy()))
-
-
-def _resolve_cluster_count(requested_colors: int, sample_count: int) -> int:
-    """Clamp the cluster count to the available sample count.
-
-    OpenCV ``cv2.kmeans`` requires ``K <= N`` where ``N`` is the number of
-    samples. Tiny SVG puzzle pieces can easily rasterize to fewer pixels than
-    the requested quantization count, so we degrade gracefully instead of
-    raising inside OpenCV.
-    """
-    if sample_count <= 0:
-        return 0
-    return max(1, min(requested_colors, sample_count))
-
-
-def _maybe_return_low_unique_input(
-    rgb: np.ndarray,
-    effective_n_colors: int,
-) -> np.ndarray | None:
-    """Return an exact copy when the input already satisfies the palette cap."""
-
-    if effective_n_colors <= 0:
-        return None
-    rgb_u8 = np.ascontiguousarray(rgb, dtype=np.uint8)
-    flat = rgb_u8.reshape(-1, 3)
-    keys = np.empty(0, dtype=np.uint32)
-    for start in range(0, len(flat), RGB_LOOKUP_BLOCK_PIXELS):
-        block = flat[start : start + RGB_LOOKUP_BLOCK_PIXELS]
-        block_keys = np.unique(pack_rgb24(block))
-        if block_keys.size > effective_n_colors:
-            return None
-        keys = np.union1d(keys, block_keys)
-        if keys.size > effective_n_colors:
-            return None
-    _log.debug(
-        "K-Means skipped because unique RGB count is within budget",
-        extra={
-            "event": "kmeans_low_unique_fast_path",
-            "unique_colors": int(keys.size),
-            "effective_n_colors": int(effective_n_colors),
-        },
-    )
-    return rgb_u8.copy()
+    # NumPy can release the GIL during copies. Only publish complete entries
+    # and keep the eviction and insertion in one critical section.
+    entry = (parameters, tuple(array.copy() for array in arrays), result.copy())
+    with _cache_lock:
+        if len(_kmeans_cache) >= _KMEANS_CACHE_MAX:
+            del _kmeans_cache[0]
+        _kmeans_cache.append(entry)
 
 
 KMEANS_PIXEL_THRESHOLD = 500_000
@@ -106,33 +62,168 @@ def _stratified_sample_indices(
     return boundaries[:-1]
 
 
-def _nearest_center_sq(
-    points_lab: np.ndarray,
-    centers_lab: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Return squared nearest-center distances and labels using KDTree.
+def _histogram(pixels: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Sort visible RGB triples once and retain frequencies and pixel membership."""
+    flat = pixels.reshape(-1, 3)
+    if len(flat) > RGB_LOOKUP_BLOCK_PIXELS:
+        # Bound sorting and lookup scratch space on large images.
+        image = pixels.reshape(1, -1, 3) if pixels.ndim == 2 else pixels
+        colors, counts = count_visible_rgb(image, np.broadcast_to(True, image.shape[:2]))
+        keys = pack_rgb24(colors)
+        inverse = np.empty(len(flat), dtype=np.int32)
+        for start in range(0, len(flat), RGB_LOOKUP_BLOCK_PIXELS):
+            block = flat[start:start + RGB_LOOKUP_BLOCK_PIXELS]
+            inverse[start:start + len(block)] = np.searchsorted(keys, pack_rgb24(block))
+        return colors, inverse, counts
+    keys, inverse, counts = np.unique(pack_rgb24(flat), return_inverse=True, return_counts=True)
+    colors = np.column_stack((keys >> 16, keys >> 8, keys)).astype(np.uint8)
+    return colors, inverse.reshape(-1), counts
 
-    Returns:
-        tuple[np.ndarray, np.ndarray]: ``(dist_sq, labels)`` with one entry
-        per point. Uses KDTree to avoid dense ``points * centers`` matrices.
-    """
 
-    center_tree = KDTree(centers_lab)
-    distances, labels = center_tree.query(points_lab)
-    return np.square(distances), labels.astype(np.intp, copy=False)
+def _training_budget(k: int) -> int:
+    return max(2 * k, min(KMEANS_PIXEL_THRESHOLD, 32768 if k <= 256 else 65536))
 
 
-def _map_rgb_to_lut_nearest(
-    rgb: np.ndarray,
-    lut_rgb: np.ndarray,
-    lut_tree: KDTree,
+def _training_indices(
+    points: np.ndarray, counts: np.ndarray, k: int, seed: int
 ) -> np.ndarray:
-    """Map every RGB pixel to its nearest LUT RGB row in Lab space."""
+    """Mix frequency strata with distinct colors and chromatic extrema.
 
-    h, w = rgb.shape[:2]
-    full_pixels_lab = _rgb_to_lab_quantize(rgb.reshape(-1, 3).astype(np.float32))
-    _, nearest_lut_indices = lut_tree.query(full_pixels_lab)
-    return lut_rgb[nearest_lut_indices].reshape(h, w, 3)
+    Packed RGB order makes the strata independent of spatial periodicity.
+    The distinct stratum alone provides at least K samples even when one
+    background dominates. Reserve each hue's most colorful point for thin
+    strokes that could otherwise disappear from both samples.
+    """
+    total = int(counts.sum())
+    budget = _training_budget(k)
+    if total <= budget:
+        return np.repeat(np.arange(len(counts)), counts)
+    distinct = min(len(points), max(k, budget // 4))
+    unique_sample = _stratified_sample_indices(len(points), distinct, seed)
+    ranks = _stratified_sample_indices(total, budget - distinct, seed + 1)
+    weighted = np.searchsorted(counts.cumsum(), ranks, side="right")
+    if k < 64:
+        return np.concatenate((unique_sample, weighted))
+    return np.concatenate((_hue_extrema(points), unique_sample, weighted))
+
+
+def _hue_extrema(points: np.ndarray) -> np.ndarray:
+    a, b = points[:, 1:].T
+    hue = np.floor(np.arctan2(b, a) * (32 / np.pi)).astype(int) % 64
+    chroma_sq = a * a + b * b
+    peaks = np.zeros(64)
+    np.maximum.at(peaks, hue, chroma_sq)
+    candidates = np.flatnonzero(chroma_sq == peaks[hue])
+    return candidates[np.unique(hue[candidates], return_index=True)[1]]
+
+
+def _cluster_means(
+    points: np.ndarray, labels: np.ndarray, centers: np.ndarray, weights: np.ndarray | None = None
+) -> np.ndarray:
+    """Compute all occupied centroids together, leaving empty centers stable."""
+    k = len(centers)
+    sizes = np.bincount(labels, weights=weights, minlength=k)
+    sums = np.column_stack([
+        np.bincount(labels, weights=channel if weights is None else channel * weights, minlength=k)
+        for channel in points.T
+    ])
+    return np.divide(sums, sizes[:, None], out=centers.copy(), where=sizes[:, None] > 0)
+
+
+def _fit_centers(points: np.ndarray, counts: np.ndarray, k: int, seed: int) -> np.ndarray:
+    if k == 1:
+        return np.average(points, axis=0, weights=counts)[None, :]
+    total = int(counts.sum())
+    base_size = min(total, _training_budget(k))
+    indices = _training_indices(points, counts, k, seed)
+    eps = 0.15 if base_size < total else 0.05
+    if k <= 256:
+        # Scale the boost by the pixel share outside the K most frequent
+        # colors. A few stray pixels on an otherwise complete flat palette
+        # get negligible weight, while repeated blocks can still need many
+        # more than K colors. Partition only the visible frequency histogram.
+        tail_pixels = total - int(np.partition(counts, -k)[-k:].sum())
+        boost_budget = base_size * tail_pixels // total
+        if boost_budget >= max(64, 8 * k):
+            # A single draw of a saturated stroke can still be swallowed by
+            # the background during Lloyd updates. Boost only the upper 1%
+            # chroma tail, at most 1/64 of training and 1/8 of an average
+            # cluster per hue. Full-resolution representatives stay unbiased.
+            # Apply the same protection to full and sampled inputs. Exclude
+            # prepended hue extrema from the percentile and weight budget.
+            extrema = indices[:-base_size] if len(indices) > base_size else _hue_extrema(points)
+            sample_ab = points[indices[-base_size:], 1:]
+            cutoff = np.percentile(np.linalg.norm(sample_ab, axis=1), 99)
+            peaks = extrema[np.linalg.norm(points[extrema, 1:], axis=1) > cutoff]
+            if peaks.size:
+                repeats = boost_budget // max(64 * len(peaks), 8 * k)
+                indices = np.concatenate((indices, np.tile(peaks, repeats)))
+        criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_MAX_ITER, 50, eps)
+        cv2.setRNGSeed(seed)
+        _, _, centers = cv2.kmeans(
+            points[indices].astype(np.float32), k, None, criteria,
+            2 if k >= 64 else 5, cv2.KMEANS_PP_CENTERS,
+        )
+        return centers.astype(np.float64)
+
+    # Dense OpenCV assignment becomes expensive up to K=8192. Use one
+    # stratified start and Lloyd updates on a weighted sample instead.
+    rows, weights = np.unique(indices, return_counts=True)
+    work = points[rows]
+    extrema = _hue_extrema(work)
+    available = np.ones(len(work), dtype=bool)
+    available[extrema] = False
+    other = np.flatnonzero(available)
+    initial = _stratified_sample_indices(len(other), k - len(extrema), seed)
+    centers = work[np.concatenate((extrema, other[initial]))]
+    for _ in range(20):
+        _, labels = KDTree(centers).query(work)
+        updated = _cluster_means(work, labels, centers, weights)
+        shift = np.linalg.norm(updated - centers, axis=1).max()
+        centers = updated
+        if shift <= eps:
+            break
+    return centers
+
+
+def _representatives(
+    colors: np.ndarray, points: np.ndarray, counts: np.ndarray, centers: np.ndarray
+) -> np.ndarray:
+    """Choose the closest actual member of each full-resolution cluster."""
+    _, labels = KDTree(centers).query(points)
+    means = _cluster_means(points, labels, centers, counts)
+    diff = points - means[labels]
+    distances = np.einsum("ij,ij->i", diff, diff)
+    minima = np.full(len(centers), np.inf)
+    np.minimum.at(minima, labels, distances)
+    candidates = np.flatnonzero(distances == minima[labels])
+    chosen = np.full(len(centers), len(colors))
+    np.minimum.at(chosen, labels[candidates], candidates)
+    empty = chosen == len(colors)
+    palette = np.empty((len(centers), 3), dtype=np.uint8)
+    palette[~empty] = colors[chosen[~empty]]
+    if empty.any():
+        palette[empty] = cam16_ucs_to_srgb(centers[empty])
+    return palette[labels]
+
+
+def _seed_lut_rows(
+    lut_ucs: np.ndarray, counts: np.ndarray, k: int, rng: np.random.Generator
+) -> np.ndarray:
+    """Weighted K-Means++ with one incremental O(L) update per center."""
+    rows = np.empty(k, dtype=np.intp)
+    min_dist_sq = np.full(len(lut_ucs), np.inf)
+    weights = counts
+    for i in range(k):
+        cumulative = weights.cumsum()
+        if cumulative[-1] <= 0:
+            return rows[:i]
+        row = np.searchsorted(cumulative, rng.random() * cumulative[-1], side="right")
+        rows[i] = row
+        diff = lut_ucs - lut_ucs[row]
+        np.minimum(min_dist_sq, np.einsum("ij,ij->i", diff, diff), out=min_dist_sq)
+        weights = counts * min_dist_sq
+    return rows
 
 
 def _lut_constrained_quantize(
@@ -140,179 +231,60 @@ def _lut_constrained_quantize(
     n_colors: int,
     seed: int,
     *,
-    lut_lab: np.ndarray,
+    lut_ucs: np.ndarray,
     lut_rgb: np.ndarray,
 ) -> np.ndarray:
-    h, w = rgb.shape[:2]
-    total_pixels = h * w
-    if total_pixels == 0:
+    k = min(n_colors, len(lut_ucs))
+    if not rgb.size or k <= 0:
         return rgb.copy()
+    key = ("lut", k, seed, KMEANS_PIXEL_THRESHOLD)
+    arrays = (rgb, lut_ucs, lut_rgb)
+    cached = _cached_quantization(key, arrays)
+    if cached is not None:
+        return cached
 
-    lut_count = len(lut_lab)
-    effective_k = min(n_colors, lut_count)
-    if effective_k < n_colors:
-        _log.info(
-            "LUT-Constrained K-Means: K clamped from %s to %s (LUT has %s entries)",
-            n_colors, effective_k, lut_count,
-            extra={
-                "event": "lut_constrained_kmeans_k_clamped",
-                "requested_k": int(n_colors),
-                "effective_k": int(effective_k),
-                "lut_count": int(lut_count),
-            },
-        )
-
-    if effective_k <= 0:
-        return rgb.copy()
-
-    _cache_key = ("lut", effective_k, seed)
-    _cache_arrays = (rgb, lut_lab, lut_rgb)
-    cached_result = _cached_quantization(_cache_key, _cache_arrays)
-    if cached_result is not None:
-        return cached_result
-
-    # ``lut_lab`` is the authoritative LUT geometry. Rebuild the default tree
-    # only on cache misses so externally supplied construction options or tree
-    # topology cannot change exact-query tie-breaking or cache semantics.
-    canonical_lut_tree = KDTree(lut_lab)
-
-    if effective_k == lut_count:
-        _log.info(
-            "LUT-Constrained K-Means: direct LUT nearest-neighbor mapping "
-            "because effective_k covers all %s LUT entries",
-            lut_count,
-            extra={
-                "event": "lut_constrained_kmeans_direct_map",
-                "effective_k": int(effective_k),
-                "lut_count": int(lut_count),
-            },
-        )
-        quantized_image = _map_rgb_to_lut_nearest(
-            rgb,
-            lut_rgb,
-            canonical_lut_tree,
-        )
-        _store_quantization(_cache_key, _cache_arrays, quantized_image)
-        return quantized_image
-
-    rng = np.random.RandomState(seed)
-
-    if total_pixels > KMEANS_PIXEL_THRESHOLD:
-        scale_factor = np.sqrt(total_pixels / KMEANS_PIXEL_THRESHOLD)
-        small_h = int(h / scale_factor)
-        small_w = int(w / scale_factor)
-        _log.debug(
-            "LUT-Constrained pre-scaling: %sx%s -> %sx%s",
-            w, h, small_w, small_h,
-        )
-        rgb_small = cv2.resize(rgb, (small_w, small_h), interpolation=cv2.INTER_AREA)
-        work_rgb = rgb_small
-        full_rgb = rgb
-    else:
-        work_rgb = rgb
-        full_rgb = rgb
-
-    work_pixels_rgb = work_rgb.reshape(-1, 3).astype(np.float32)
-    work_pixels_lab = _rgb_to_lab_quantize(work_pixels_rgb)
-
-    _, nearest_lut_indices = canonical_lut_tree.query(work_pixels_lab)
-    lut_pixel_counts = np.bincount(nearest_lut_indices, minlength=lut_count).astype(np.float64)
-    lut_pixel_counts[lut_pixel_counts == 0] = 1e-9
-
-    best_centers_lab = None
-    best_sse = np.inf
-
-    for _attempt in range(3):
-        centers_idx = np.empty(effective_k, dtype=np.intp)
-        probs = lut_pixel_counts / lut_pixel_counts.sum()
-        centers_idx[0] = rng.choice(lut_count, p=probs)
-
-        cur_centers_lab = lut_lab[centers_idx[:1]].copy()
-        for c in range(1, effective_k):
-            dist_sq, _ = _nearest_center_sq(lut_lab, cur_centers_lab)
-            weighted_dist_sq = dist_sq * lut_pixel_counts
-            total_weight = weighted_dist_sq.sum()
-            if total_weight <= 0:
-                centers_idx[c] = rng.choice(lut_count)
-            else:
-                centers_idx[c] = rng.choice(lut_count, p=weighted_dist_sq / total_weight)
-            cur_centers_lab = lut_lab[centers_idx[:c + 1]].copy()
-
-        cur_centers_lab = lut_lab[centers_idx].copy()
-
-        for _iter in range(20):
-            _, labels = _nearest_center_sq(work_pixels_lab, cur_centers_lab)
-
-            new_centers_lab = cur_centers_lab.copy()
-            any_changed = False
-            for ci in range(effective_k):
-                mask = labels == ci
-                if mask.sum() == 0:
-                    new_idx = rng.choice(lut_count)
-                    new_centers_lab[ci] = lut_lab[new_idx]
-                    any_changed = True
-                else:
-                    mean_lab = work_pixels_lab[mask].mean(axis=0)
-                    _, nearest_idx = canonical_lut_tree.query(mean_lab)
-                    new_centers_lab[ci] = lut_lab[nearest_idx]
-
-            if not any_changed and np.allclose(cur_centers_lab, new_centers_lab):
-                cur_centers_lab = new_centers_lab
-                break
-            cur_centers_lab = new_centers_lab
-
-        dist_sq, _ = _nearest_center_sq(work_pixels_lab, cur_centers_lab)
-        sse = dist_sq.sum()
-        if sse < best_sse:
-            best_sse = sse
-            best_centers_lab = cur_centers_lab.copy()
-
-    if best_centers_lab is None:
-        return rgb.copy()
-
-    # Map best Lab centers to LUT RGB
-    _, best_center_indices = canonical_lut_tree.query(best_centers_lab)
-    centers_rgb = lut_rgb[best_center_indices]
-
-    if total_pixels > KMEANS_PIXEL_THRESHOLD:
-        full_pixels_lab = _rgb_to_lab_quantize(full_rgb.reshape(-1, 3).astype(np.float32))
-        _, labels = _nearest_center_sq(full_pixels_lab, best_centers_lab)
-    else:
-        _, labels = _nearest_center_sq(work_pixels_lab, best_centers_lab)
-
-    quantized_image = centers_rgb[labels].reshape(h, w, 3)
-
-    _store_quantization(_cache_key, _cache_arrays, quantized_image)
-    return quantized_image
-
-
-def _rgb_to_lab_quantize(rgb_flat: np.ndarray) -> np.ndarray:
-    """Convert (N, 3) float32 RGB to float64 Lab for distance computation.
-    将 (N, 3) float32 RGB 转为 float64 Lab，用于距离计算。
-    """
-    rgb_u8 = np.clip(rgb_flat, 0, 255).astype(np.uint8).reshape(1, -1, 3)
-    bgr = cv2.cvtColor(rgb_u8, cv2.COLOR_RGB2BGR)
-    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2Lab).astype(np.float64)
-    return lab.reshape(-1, 3)
-
-
-def _map_to_rgb_centers(pixels: np.ndarray, centers: np.ndarray) -> np.ndarray:
-    """Query the same tree on bounded tiles, reusing exact RGB matches."""
-    tree = KDTree(centers)
-    palette = centers.astype(np.uint8)
-    result = np.empty((len(pixels), 3), dtype=np.uint8)
-    for start in range(0, len(pixels), RGB_LOOKUP_BLOCK_PIXELS):
-        block = pixels[start : start + RGB_LOOKUP_BLOCK_PIXELS]
-        if block.dtype == np.uint8:
-            _, first, inverse = np.unique(
-                pack_rgb24(block), return_index=True, return_inverse=True,
-            )
-            _, labels = tree.query(block[first])
-            result[start : start + len(block)] = palette[labels][inverse]
-        else:
-            # Preserve the historical float32 conversion for non-byte callers.
-            _, labels = tree.query(block.astype(np.float32))
-            result[start : start + len(block)] = palette[labels]
+    # The supplied tree's metric and tie-breaking are not authoritative.
+    tree = KDTree(lut_ucs)
+    colors, inverse, counts = _histogram(rgb)
+    points = srgb_to_cam16_ucs(colors)
+    if k == 1:
+        # With one cluster the full weighted mean is exact and cheaper than
+        # sampling or assigning individual pixels to the complete LUT.
+        _, row = tree.query(np.average(points, axis=0, weights=counts))
+        result = np.broadcast_to(lut_rgb[row], rgb.shape).copy()
+        _store_quantization(key, arrays, result)
+        return result
+    _, nearest = tree.query(points)
+    frequencies = np.bincount(nearest, weights=counts, minlength=len(lut_ucs))
+    if np.count_nonzero(frequencies) > k:
+        sample = _training_indices(points, counts, k, seed)
+        indices, weights = np.unique(sample, return_counts=True)
+        work = points[indices]
+        rng = np.random.default_rng(seed)
+        best_sse = np.inf
+        for _ in range(1 if k >= 256 else 3):
+            rows = _seed_lut_rows(lut_ucs, frequencies, k, rng)
+            for _ in range(20):
+                centers = lut_ucs[rows]
+                _, labels = KDTree(centers).query(work)
+                means = _cluster_means(work, labels, centers, weights)
+                _, updated = tree.query(means)
+                # Keep row identity for ties and avoid duplicate centers.
+                unchanged = np.all(lut_ucs[updated] == centers, axis=1)
+                updated[unchanged] = rows[unchanged]
+                updated = np.unique(updated)
+                if np.array_equal(rows, updated):
+                    break
+                rows = updated
+            distances, _ = KDTree(lut_ucs[rows]).query(work)
+            sse = np.sum(weights * distances**2)
+            if sse < best_sse:
+                best_sse = sse
+                best_rows = rows
+        _, labels = KDTree(lut_ucs[best_rows]).query(points)
+        nearest = best_rows[labels]
+    result = lut_rgb[nearest][inverse].reshape(rgb.shape)
+    _store_quantization(key, arrays, result)
     return result
 
 
@@ -323,209 +295,55 @@ def quantize_colors(
     *,
     mask: np.ndarray | None = None,
     skip_post_blur: bool = False,
-    lut_lab: np.ndarray | None = None,
+    lut_ucs: np.ndarray | None = None,
     lut_rgb: np.ndarray | None = None,
     lut_tree: KDTree | None = None,
     use_lut_constrained: bool = False,
     lut_fingerprint: str | None = None,
 ) -> np.ndarray:
-    """K-Means 颜色量化（含预缩放优化和 K-Means++ 初始化）。
-    K-Means color quantization with pre-scaling optimization and K-Means++ init.
+    """Quantize visible byte sRGB in CAM16-UCS, preserving unselected RGB.
 
-    Args:
-        rgb: (H, W, 3) uint8 RGB 图像数组
-        n_colors: 量化目标颜色数
-        seed: 随机种子，默认 42
-        mask: Optional ``(H, W)`` boolean quantization mask for unconstrained
-            K-Means. Pixels outside the mask do not train K-Means or consume
-            a cluster, and retain
-            their input RGB in the output. (可选量化掩码；掩码外像素不参与
-            K-Means、不占颜色簇，并在输出中保留原 RGB。)
-        skip_post_blur: **Deprecated no-op**. Historical opt-out for a
-            post-quantization ``cv2.medianBlur`` step that violated the
-            ``unique RGB count <= n_colors`` contract by per-channel median
-            synthesis. The blur has been removed entirely so the contract
-            is always honoured; pre-quantization denoising is handled by
-            the upstream bilateral filter and isolated-pixel cleanup by
-            :func:`core.isolated_pixel_cleanup.cleanup_isolated_pixels`.
-            This kwarg remains accepted for caller compatibility; it does
-            not control any processing step.
-            (**已废弃的空操作**。原来用于关闭破坏调色板契约的
-            后量化 ``cv2.medianBlur``，该步骤已整块删除，契约总能满足。
-            空间降噪由上游 bilateral 和下游孤立像素清理共同完成。)
-        lut_lab: (N, 3) float64 LUT Lab 颜色表，用于 LUT 约束量化。
-        lut_rgb: (N, 3) uint8 LUT RGB 颜色表，用于映射 LUT 索引到 RGB。
-        lut_tree: 基于 ``lut_lab`` 构建的 KDTree。保留该参数用于兼容现有
-            调用方和确认 LUT 已加载；量化在缓存未命中时会从权威
-            ``lut_lab`` 重建默认 KDTree，以固定最近邻等距选择语义。
-            (KDTree built from ``lut_lab``. Retained for caller compatibility
-            and loaded-LUT validation; cache misses rebuild a default KDTree
-            from authoritative ``lut_lab`` for deterministic tie-breaking.)
-        use_lut_constrained: 若为 True 且 LUT 数据有效，使用 LUT-Constrained K-Means。
-        lut_fingerprint: Retired caller metadata, accepted for compatibility.
-            已退役的调用方元数据；兼容接收，缓存直接比较实际输入。
-
-    Returns:
-        (H, W, 3) uint8 quantized RGB. Without ``mask``, the whole-image
-        unique RGB count is at most ``n_colors``; with ``mask``, that contract
-        applies to selected pixels while unselected RGB is preserved.
-        （量化后的 RGB；传入 ``mask`` 时颜色数上限仅约束掩码内像素，掩码外
-        RGB 原样保留。）
+    Cache identity uses actual pixels and LUT rows. Legacy blur and fingerprint
+    arguments remain no-ops. The canonical tree is rebuilt from LUT coordinates.
     """
-    h, w = rgb.shape[:2]
-    mask_arr: np.ndarray | None = None
-    selected_rgb: np.ndarray | None = None
     if mask is not None:
-        mask_arr = np.asarray(mask, dtype=bool)
-        if mask_arr.shape != (h, w):
-            raise ValueError(
-                f"mask shape {mask_arr.shape} does not match RGB shape {(h, w)}"
-            )
-        if bool(mask_arr.all()):
-            # All-selected input is semantically identical to no mask. Keep
-            # the historical INTER_AREA algorithm and full-image cache identity.
-            mask_arr = None
-            total_pixels = h * w
-        else:
-            selected_rgb = np.ascontiguousarray(rgb[mask_arr], dtype=np.uint8)
-            total_pixels = int(selected_rgb.shape[0])
-    else:
-        total_pixels = h * w
-    if total_pixels == 0:
+        mask = np.asarray(mask, dtype=bool)
+        if mask.shape != rgb.shape[:2]:
+            raise ValueError(f"mask shape {mask.shape} does not match RGB shape {rgb.shape[:2]}")
+        if mask.all():
+            mask = None
+    pixels = rgb.reshape(-1, 3) if mask is None else rgb[mask]
+    if not len(pixels):
         return rgb.copy()
-
-    # ``skip_post_blur`` is a deprecated no-op (the post-blur has been
-    # removed). It is still accepted so legacy call sites keep working.
-    del skip_post_blur, lut_fingerprint  # Accepted legacy keywords have no effect.
-
-    lut_constrained_active = (
-        use_lut_constrained
-        and lut_lab is not None
-        and lut_lab.size > 0
-        and lut_tree is not None
-    )
-    if mask_arr is not None and lut_constrained_active:
-        raise ValueError("mask is not supported with LUT-constrained K-Means")
-    if lut_constrained_active:
-        return _lut_constrained_quantize(
-            rgb, n_colors, seed,
-            lut_lab=lut_lab, lut_rgb=lut_rgb,
+    if use_lut_constrained and lut_ucs is not None and lut_ucs.size and lut_rgb is not None:
+        selected = rgb if mask is None else pixels.reshape(1, -1, 3)
+        mapped = _lut_constrained_quantize(
+            selected, n_colors, seed, lut_ucs=lut_ucs, lut_rgb=lut_rgb
         )
+        if mask is None:
+            return mapped
+        result = rgb.copy()
+        result[mask] = mapped.reshape(-1, 3)
+        return result
 
-    effective_n_colors = _resolve_cluster_count(n_colors, total_pixels)
-    if effective_n_colors != n_colors:
-        _log.debug(
-            "Clamping K-Means colors from %s to %s for %s pixels",
-            n_colors,
-            effective_n_colors,
-            total_pixels,
-        )
-    unique_check_rgb = (
-        rgb
-        if selected_rgb is None
-        else selected_rgb.reshape(1, total_pixels, 3)
-    )
-    low_unique_result = _maybe_return_low_unique_input(
-        unique_check_rgb,
-        effective_n_colors,
-    )
-    if low_unique_result is not None:
-        return low_unique_result if selected_rgb is None else rgb.copy()
-
-    _cache_key = ("rgb", effective_n_colors, seed, rgb.shape, mask_arr is not None)
-    _cache_arrays = (rgb,) if selected_rgb is None else (selected_rgb, mask_arr)
-    cached_result = _cached_quantization(_cache_key, _cache_arrays)
-    if cached_result is not None:
-        if mask_arr is not None:
-            cached_result[~mask_arr] = rgb[~mask_arr]
-        return cached_result
-
-    t0 = time.time()
-    if total_pixels > KMEANS_PIXEL_THRESHOLD:
-        if selected_rgb is None:
-            # 计算缩放比例，目标 50 万像素
-            scale_factor = np.sqrt(total_pixels / KMEANS_PIXEL_THRESHOLD)
-            small_h = int(h / scale_factor)
-            small_w = int(w / scale_factor)
-
-            _log.debug(
-                f"🚀 Pre-scaling optimization: {w}×{h} → {small_w}×{small_h} ({total_pixels:,} → {small_w*small_h:,} pixels)"
-            )
-
-            # 缩小图片
-            rgb_small = cv2.resize(rgb, (small_w, small_h), interpolation=cv2.INTER_AREA)
-            pixels_small = rgb_small.reshape(-1, 3).astype(np.float32)
-        else:
-            # A spatial resize would blend air into selected pixels. Jittered
-            # stratified sampling covers the full selected sequence without
-            # phase-locking onto periodic pixel patterns. Its temporary index
-            # arrays are bounded by KMEANS_PIXEL_THRESHOLD, not image size.
-            sample_indices = _stratified_sample_indices(
-                total_pixels,
-                KMEANS_PIXEL_THRESHOLD,
-                seed,
-            )
-            pixels_small = selected_rgb[sample_indices].astype(np.float32)
-
-        # 在降采样像素上做 K-Means（使用 K-Means++ 初始化）
-        criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 50, 0.5)
-        flags = cv2.KMEANS_PP_CENTERS  # K-Means++ 初始化
-
-        t_kmeans = time.time()
-        _log.debug(f"K-Means++ on downscaled image ({effective_n_colors} colors)...")
-        cv2.setRNGSeed(seed)  # 固定随机种子，确保 K-Means 结果可复现
-        _, _, centers = cv2.kmeans(pixels_small, effective_n_colors, None, criteria, 5, flags)
-        _log.debug(f"⏱️ K-Means: {time.time() - t_kmeans:.2f}s")
-
-        # 用得到的 centers 直接映射原图（不再迭代，只做最近邻查找）
-        t_map = time.time()
-        _log.debug(f"Mapping centers to full image...")
-        pixels_full = rgb.reshape(-1, 3) if selected_rgb is None else selected_rgb
-        quantized_pixels = _map_to_rgb_centers(pixels_full, centers.astype(np.float32))
-        _log.debug(f"⏱️ KDTree query: {time.time() - t_map:.2f}s")
-
-        if mask_arr is None:
-            quantized_image = quantized_pixels.reshape(h, w, 3)
-        else:
-            quantized_image = rgb.copy()
-            quantized_image[mask_arr] = quantized_pixels
-
-        _log.debug(f"✅ Pre-scaling optimization complete!")
+    k = max(1, min(n_colors, len(pixels)))
+    key = ("ucs", k, seed, KMEANS_PIXEL_THRESHOLD, rgb.shape, mask is not None)
+    arrays = (rgb,) if mask is None else (pixels, mask)
+    cached = _cached_quantization(key, arrays)
+    if cached is not None:
+        if mask is not None:
+            cached[~mask] = rgb[~mask]
+        return cached
+    colors, inverse, counts = _histogram(rgb if mask is None else pixels)
+    if len(colors) <= k:
+        return rgb.copy()
+    points = srgb_to_cam16_ucs(colors)
+    centers = _fit_centers(points, counts, k, seed)
+    mapped = _representatives(colors, points, counts, centers)[inverse]
+    if mask is None:
+        result = mapped.reshape(rgb.shape)
     else:
-        # 小图直接做 K-Means
-        _log.debug(f"K-Means++ quantization to {effective_n_colors} colors...")
-        pixels = (
-            rgb.reshape(-1, 3).astype(np.float32)
-            if selected_rgb is None
-            else selected_rgb.astype(np.float32)
-        )
-        criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 100, 0.2)
-        flags = cv2.KMEANS_PP_CENTERS
-
-        cv2.setRNGSeed(seed)  # 固定随机种子，确保 K-Means 结果可复现
-        _, labels, centers = cv2.kmeans(pixels, effective_n_colors, None, criteria, 10, flags)
-
-        centers = centers.astype(np.uint8)
-        quantized_pixels = centers[labels.flatten()]
-        if mask_arr is None:
-            quantized_image = quantized_pixels.reshape(h, w, 3)
-        else:
-            quantized_image = rgb.copy()
-            quantized_image[mask_arr] = quantized_pixels
-    _log.debug(f"⏱️ Total quantization: {time.time() - t0:.2f}s")
-
-    # Post-quantization ``cv2.medianBlur`` has been removed. It used to run
-    # a per-channel median on the quantized RGB image, which synthesised new
-    # RGB triples at neighbourhood boundaries and broke the
-    # ``unique RGB count <= n_colors`` contract (inflating the palette by up
-    # to 10-100x on noisy real-world images). Spatial denoising is handled
-    # by the upstream ``apply_bilateral_filter`` + the dedicated
-    # ``core.isolated_pixel_cleanup.cleanup_isolated_pixels`` stage that
-    # operates on the material matrix without breaking the palette.
-    # (后量化 medianBlur 已整块删除，它逐通道取中值会凭空造调色板外的
-    # 新 RGB，破坏 ``unique <= n_colors`` 契约。降噪改由上游 bilateral 和
-    # 下游 isolated_pixel_cleanup 共同完成，后者在材料矩阵上工作不破坏调色板。)
-    _log.debug(f"Quantization complete!")
-    # 写入缓存（LRU 简化：超限时清空最旧条目）
-    _store_quantization(_cache_key, _cache_arrays, quantized_image)
-    return quantized_image
+        result = rgb.copy()
+        result[mask] = mapped
+    _store_quantization(key, arrays, result)
+    return result

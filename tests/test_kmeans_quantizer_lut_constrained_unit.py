@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 from scipy.spatial import KDTree
 
+from core.color_science import srgb_to_cam16_ucs
 from core.pipeline.processing_ops import kmeans_quantizer
 from core.pipeline.processing_ops.kmeans_quantizer import (
     _lut_constrained_quantize,
@@ -21,19 +22,17 @@ from core.pipeline.processing_ops.kmeans_quantizer import (
 
 
 def _build_mini_lut(n: int = 8, seed: int = 1) -> tuple[np.ndarray, np.ndarray, KDTree]:
-    """Build a minimal synthetic LUT with *n* RGB entries and their Lab partners.
+    """Build a minimal synthetic LUT with *n* RGB entries and their CAM16-UCS partners.
 
-    构造一个含 *n* 个 RGB/Lab 条目的小型合成 LUT。
+    构造一个含 *n* 个 RGB/CAM16-UCS 条目的小型合成 LUT。
     """
     rng = np.random.default_rng(seed)
     lut_rgb = rng.integers(32, 224, size=(n, 3), dtype=np.uint8)
     # Unique RGB values — guaranteed by the integer range and small n.
     lut_rgb = np.unique(lut_rgb, axis=0)
-    from core.image_processing import LuminaImageProcessor
-
-    lut_lab = LuminaImageProcessor._rgb_to_lab(lut_rgb)
-    lut_tree = KDTree(lut_lab)
-    return lut_rgb, lut_lab, lut_tree
+    lut_ucs = srgb_to_cam16_ucs(lut_rgb)
+    lut_tree = KDTree(lut_ucs)
+    return lut_rgb, lut_ucs, lut_tree
 
 
 def _synthetic_image(palette_rgb: np.ndarray, h: int = 64, w: int = 64, seed: int = 0) -> np.ndarray:
@@ -50,22 +49,22 @@ def _run_lut_cache_transition(
     image: np.ndarray,
     *,
     n_colors: int,
-    first_lab: np.ndarray,
+    first_ucs: np.ndarray,
     first_rgb: np.ndarray,
     first_tree: KDTree,
-    second_lab: np.ndarray,
+    second_ucs: np.ndarray,
     second_rgb: np.ndarray,
     second_tree: KDTree,
     lut_fingerprint: str | None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Return first, cached-second, and fresh-second LUT results."""
 
-    def run(lab: np.ndarray, rgb: np.ndarray, tree: KDTree) -> np.ndarray:
+    def run(ucs: np.ndarray, rgb: np.ndarray, tree: KDTree) -> np.ndarray:
         return quantize_colors(
             image,
             n_colors=n_colors,
             seed=42,
-            lut_lab=lab,
+            lut_ucs=ucs,
             lut_rgb=rgb,
             lut_tree=tree,
             use_lut_constrained=True,
@@ -73,10 +72,10 @@ def _run_lut_cache_transition(
         )
 
     kmeans_quantizer._kmeans_cache.clear()
-    first_result = run(first_lab, first_rgb, first_tree)
-    cached_second = run(second_lab, second_rgb, second_tree)
+    first_result = run(first_ucs, first_rgb, first_tree)
+    cached_second = run(second_ucs, second_rgb, second_tree)
     kmeans_quantizer._kmeans_cache.clear()
-    fresh_second = run(second_lab, second_rgb, second_tree)
+    fresh_second = run(second_ucs, second_rgb, second_tree)
     return first_result, cached_second, fresh_second
 
 
@@ -90,13 +89,13 @@ class TestRegressionContract:
         """``use_lut_constrained=False`` produces the legacy cv2.kmeans output.
         关闭开关时输出与旧路径一致。
         """
-        pal_rgb, pal_lab, pal_tree = _build_mini_lut(8)
+        pal_rgb, pal_ucs, pal_tree = _build_mini_lut(8)
         img = _synthetic_image(pal_rgb, h=64, w=64, seed=42)
 
         out_legacy = quantize_colors(img, n_colors=4, seed=42)
         out_off = quantize_colors(
             img, n_colors=4, seed=42,
-            lut_lab=pal_lab, lut_rgb=pal_rgb, lut_tree=pal_tree,
+            lut_ucs=pal_ucs, lut_rgb=pal_rgb, lut_tree=pal_tree,
             use_lut_constrained=False,
         )
         assert np.array_equal(out_legacy, out_off), (
@@ -104,7 +103,7 @@ class TestRegressionContract:
         )
 
     def test_no_lut_data_does_not_raise(self) -> None:
-        """``use_lut_constrained=True`` with ``lut_lab=None`` must fall back
+        """``use_lut_constrained=True`` with ``lut_ucs=None`` must fall back
         to legacy path without raising.
         开启开关但未传 LUT 数据时，不抛异常，自动回退旧路径。
         """
@@ -113,7 +112,7 @@ class TestRegressionContract:
 
         out = quantize_colors(
             img, n_colors=4, seed=42,
-            lut_lab=None, lut_rgb=None, lut_tree=None,
+            lut_ucs=None, lut_rgb=None, lut_tree=None,
             use_lut_constrained=True,
         )
         assert out.shape == (32, 32, 3)
@@ -129,12 +128,12 @@ class TestLutConstrainedProperties:
         """Every pixel in the output must be a colour from the LUT RGB palette.
         输出中每个像素的 RGB 都必须是 LUT 条目。
         """
-        pal_rgb, pal_lab, pal_tree = _build_mini_lut(16)
+        pal_rgb, pal_ucs, pal_tree = _build_mini_lut(16)
         img = _synthetic_image(pal_rgb, h=80, w=80, seed=7)
 
         out = quantize_colors(
             img, n_colors=8, seed=42,
-            lut_lab=pal_lab, lut_rgb=pal_rgb, lut_tree=pal_tree,
+            lut_ucs=pal_ucs, lut_rgb=pal_rgb, lut_tree=pal_tree,
             use_lut_constrained=True,
         )
         out_pixels = out.reshape(-1, 3)
@@ -148,12 +147,12 @@ class TestLutConstrainedProperties:
         """When ``n_colors > len(lut)``, K is silently clamped to LUT size.
         K 超过 LUT 条目数时自动 clamp。
         """
-        pal_rgb, pal_lab, pal_tree = _build_mini_lut(5)
+        pal_rgb, pal_ucs, pal_tree = _build_mini_lut(5)
         img = _synthetic_image(pal_rgb, h=32, w=32, seed=2)
 
         out = quantize_colors(
             img, n_colors=100, seed=42,
-            lut_lab=pal_lab, lut_rgb=pal_rgb, lut_tree=pal_tree,
+            lut_ucs=pal_ucs, lut_rgb=pal_rgb, lut_tree=pal_tree,
             use_lut_constrained=True,
         )
         unique = np.unique(out.reshape(-1, 3), axis=0).shape[0]
@@ -167,11 +166,11 @@ class TestLutConstrainedProperties:
         """
         pal_rgb, _, _ = _build_mini_lut(8)
         img = _synthetic_image(pal_rgb, h=20, w=20, seed=3)
-        empty_lab = np.zeros((0, 3), dtype=np.float64)
+        empty_ucs = np.zeros((0, 3), dtype=np.float64)
         empty_tree = KDTree(np.zeros((1, 3))) if False else None
         out = quantize_colors(
             img, n_colors=4, seed=42,
-            lut_lab=empty_lab, lut_rgb=np.zeros((0, 3), dtype=np.uint8), lut_tree=None,
+            lut_ucs=empty_ucs, lut_rgb=np.zeros((0, 3), dtype=np.uint8), lut_tree=None,
             use_lut_constrained=True,
         )
         # Falls back to legacy path; shape must be preserved.
@@ -181,17 +180,17 @@ class TestLutConstrainedProperties:
         """Same input + seed must produce identical output across calls.
         相同输入 + 种子 → 确定性输出。
         """
-        pal_rgb, pal_lab, pal_tree = _build_mini_lut(16)
+        pal_rgb, pal_ucs, pal_tree = _build_mini_lut(16)
         img = _synthetic_image(pal_rgb, h=48, w=48, seed=5)
 
         out1 = quantize_colors(
             img, n_colors=6, seed=42,
-            lut_lab=pal_lab, lut_rgb=pal_rgb, lut_tree=pal_tree,
+            lut_ucs=pal_ucs, lut_rgb=pal_rgb, lut_tree=pal_tree,
             use_lut_constrained=True,
         )
         out2 = quantize_colors(
             img, n_colors=6, seed=42,
-            lut_lab=pal_lab, lut_rgb=pal_rgb, lut_tree=pal_tree,
+            lut_ucs=pal_ucs, lut_rgb=pal_rgb, lut_tree=pal_tree,
             use_lut_constrained=True,
         )
         assert np.array_equal(out1, out2), (
@@ -210,78 +209,74 @@ class TestCacheIsolation:
         lut_fingerprint: str | None,
     ) -> None:
         """Missing or reused caller fingerprints cannot alias two LUTs."""
-        from core.image_processing import LuminaImageProcessor
-
         image = np.array(
             [[[255, 0, 0], [0, 0, 255]], [[0, 255, 0], [255, 255, 255]]],
             dtype=np.uint8,
         )
         first_rgb = np.array([[255, 0, 0], [0, 0, 255]], dtype=np.uint8)
         second_rgb = np.array([[0, 255, 0], [255, 255, 255]], dtype=np.uint8)
-        first_lab = LuminaImageProcessor._rgb_to_lab(first_rgb)
-        second_lab = LuminaImageProcessor._rgb_to_lab(second_rgb)
+        first_ucs = srgb_to_cam16_ucs(first_rgb)
+        second_ucs = srgb_to_cam16_ucs(second_rgb)
 
         first_result, cached_second, fresh_second = _run_lut_cache_transition(
             image,
             n_colors=2,
-            first_lab=first_lab,
+            first_ucs=first_ucs,
             first_rgb=first_rgb,
-            first_tree=KDTree(first_lab),
-            second_lab=second_lab,
+            first_tree=KDTree(first_ucs),
+            second_ucs=second_ucs,
             second_rgb=second_rgb,
-            second_tree=KDTree(second_lab),
+            second_tree=KDTree(second_ucs),
             lut_fingerprint=lut_fingerprint,
         )
 
         assert not np.array_equal(first_result, fresh_second)
         np.testing.assert_array_equal(cached_second, fresh_second)
 
-    def test_external_tree_data_is_canonicalized_from_lut_lab(self) -> None:
-        """External tree data cannot override authoritative LUT Lab rows."""
-        from core.image_processing import LuminaImageProcessor
-
+    def test_external_tree_data_is_canonicalized_from_lut_ucs(self) -> None:
+        """External tree data cannot override authoritative LUT CAM16-UCS rows."""
         lut_rgb = np.array([[255, 0, 0], [0, 255, 0]], dtype=np.uint8)
-        lut_lab = LuminaImageProcessor._rgb_to_lab(lut_rgb)
+        lut_ucs = srgb_to_cam16_ucs(lut_rgb)
         image = lut_rgb.reshape(1, 2, 3)
-        derived_tree = KDTree(lut_lab)
-        reversed_tree = KDTree(lut_lab[::-1].copy())
+        derived_tree = KDTree(lut_ucs)
+        reversed_tree = KDTree(lut_ucs[::-1].copy())
         assert not np.array_equal(derived_tree.data, reversed_tree.data)
 
         first_result, cached_second, fresh_second = _run_lut_cache_transition(
             image,
             n_colors=2,
-            first_lab=lut_lab,
+            first_ucs=lut_ucs,
             first_rgb=lut_rgb,
             first_tree=derived_tree,
-            second_lab=lut_lab,
+            second_ucs=lut_ucs,
             second_rgb=lut_rgb,
             second_tree=reversed_tree,
-            lut_fingerprint="same-lab-rgb-fingerprint",
+            lut_fingerprint="same-ucs-rgb-fingerprint",
         )
 
         np.testing.assert_array_equal(first_result, fresh_second)
         np.testing.assert_array_equal(cached_second, fresh_second)
 
-    def test_external_tree_metric_is_canonicalized_from_lut_lab(self) -> None:
+    def test_external_tree_metric_is_canonicalized_from_lut_ucs(self) -> None:
         """External periodic metrics cannot override default LUT distance."""
 
-        lut_lab = np.array(
+        lut_ucs = np.array(
             [[250.0, 128.0, 128.0], [20.0, 128.0, 128.0]],
             dtype=np.float64,
         )
         lut_rgb = np.array([[255, 0, 0], [0, 255, 0]], dtype=np.uint8)
         image = np.zeros((1, 1, 3), dtype=np.uint8)
-        default_tree = KDTree(lut_lab)
-        periodic_tree = KDTree(lut_lab, boxsize=256)
+        default_tree = KDTree(lut_ucs)
+        periodic_tree = KDTree(lut_ucs, boxsize=256)
         np.testing.assert_array_equal(default_tree.data, periodic_tree.data)
 
         first_result, cached_second, fresh_second = _run_lut_cache_transition(
             image,
             n_colors=2,
-            first_lab=lut_lab,
+            first_ucs=lut_ucs,
             first_rgb=lut_rgb,
             first_tree=default_tree,
-            second_lab=lut_lab,
+            second_ucs=lut_ucs,
             second_rgb=lut_rgb,
             second_tree=periodic_tree,
             lut_fingerprint="same-tree-data-fingerprint",
@@ -294,46 +289,47 @@ class TestCacheIsolation:
         np.testing.assert_array_equal(fresh_second, first_result)
         np.testing.assert_array_equal(cached_second, fresh_second)
 
-    def test_external_tree_tie_breaking_is_canonicalized_from_lut_lab(
+    def test_external_tree_tie_breaking_is_canonicalized_from_lut_ucs(
         self,
     ) -> None:
         """External tree layout cannot change equal-distance LUT mapping."""
 
         rng = np.random.default_rng(1)
-        lut_lab = rng.integers(0, 256, size=(20, 3)).astype(np.float64)
-        lut_lab[7] = [127.0, 128.0, 128.0]
-        lut_lab[10] = [129.0, 128.0, 128.0]
+        lut_ucs = rng.integers(0, 256, size=(20, 3)).astype(np.float64)
+        lut_ucs[7] = [127.0, 128.0, 128.0]
+        lut_ucs[10] = [129.0, 128.0, 128.0]
         lut_rgb = np.array(
             [[index * 10, 0, 0] for index in range(20)],
             dtype=np.uint8,
         )
-        image = np.full((1, 1, 3), 119, dtype=np.uint8)
+        image = np.full((1, 1, 3), 255, dtype=np.uint8)
+        lut_ucs += srgb_to_cam16_ucs(image)[0, 0] - 128.0
         loose_tree = KDTree(
-            lut_lab,
+            lut_ucs,
             leafsize=1,
             balanced_tree=False,
             compact_nodes=False,
         )
         compact_tree = KDTree(
-            lut_lab,
+            lut_ucs,
             leafsize=1,
             balanced_tree=False,
             compact_nodes=True,
         )
-        query_lab = np.array([128.0, 128.0, 128.0])
-        canonical_index = int(KDTree(lut_lab).query(query_lab)[1])
-        loose_index = int(loose_tree.query(query_lab)[1])
-        compact_index = int(compact_tree.query(query_lab)[1])
+        query_ucs = srgb_to_cam16_ucs(image)[0, 0]
+        canonical_index = int(KDTree(lut_ucs).query(query_ucs)[1])
+        loose_index = int(loose_tree.query(query_ucs)[1])
+        compact_index = int(compact_tree.query(query_ucs)[1])
         assert loose_index != compact_index
         assert canonical_index in {loose_index, compact_index}
 
         first_result, cached_second, fresh_second = _run_lut_cache_transition(
             image,
             n_colors=20,
-            first_lab=lut_lab,
+            first_ucs=lut_ucs,
             first_rgb=lut_rgb,
             first_tree=loose_tree,
-            second_lab=lut_lab,
+            second_ucs=lut_ucs,
             second_rgb=lut_rgb,
             second_tree=compact_tree,
             lut_fingerprint="same-tie-topology-fingerprint",
@@ -347,17 +343,17 @@ class TestCacheIsolation:
     def test_equivalent_default_trees_reuse_one_cache_entry(self) -> None:
         """Equivalent default trees share the authoritative LUT cache key."""
 
-        lut_rgb, lut_lab, _ = _build_mini_lut(8)
+        lut_rgb, lut_ucs, _ = _build_mini_lut(8)
         image = _synthetic_image(lut_rgb, h=16, w=16, seed=8)
-        first_tree = KDTree(lut_lab)
-        second_tree = KDTree(lut_lab.copy())
+        first_tree = KDTree(lut_ucs)
+        second_tree = KDTree(lut_ucs.copy())
 
         kmeans_quantizer._kmeans_cache.clear()
         first_result = quantize_colors(
             image,
             n_colors=4,
             seed=42,
-            lut_lab=lut_lab,
+            lut_ucs=lut_ucs,
             lut_rgb=lut_rgb,
             lut_tree=first_tree,
             use_lut_constrained=True,
@@ -369,7 +365,7 @@ class TestCacheIsolation:
             image,
             n_colors=4,
             seed=42,
-            lut_lab=lut_lab,
+            lut_ucs=lut_ucs,
             lut_rgb=lut_rgb,
             lut_tree=second_tree,
             use_lut_constrained=True,
@@ -379,16 +375,14 @@ class TestCacheIsolation:
         np.testing.assert_array_equal(second_result, first_result)
         assert len(kmeans_quantizer._kmeans_cache) == 1
 
-    def test_lut_lab_invalidates_cache_independently(self) -> None:
-        """Lab rows affect constrained clustering even when RGB/tree are fixed."""
-        from core.image_processing import LuminaImageProcessor
-
+    def test_lut_ucs_invalidates_cache_independently(self) -> None:
+        """CAM16-UCS rows affect constrained clustering even when RGB/tree are fixed."""
         lut_rgb = np.array(
             [[255, 0, 0], [0, 255, 0], [0, 0, 255]],
             dtype=np.uint8,
         )
-        lut_lab = LuminaImageProcessor._rgb_to_lab(lut_rgb)
-        lut_tree = KDTree(lut_lab)
+        lut_ucs = srgb_to_cam16_ucs(lut_rgb)
+        lut_tree = KDTree(lut_ucs)
         image = np.array(
             [[[255, 0, 0], [255, 0, 0], [0, 255, 0], [0, 0, 255]]],
             dtype=np.uint8,
@@ -397,10 +391,10 @@ class TestCacheIsolation:
         first_result, cached_second, fresh_second = _run_lut_cache_transition(
             image,
             n_colors=1,
-            first_lab=lut_lab,
+            first_ucs=lut_ucs,
             first_rgb=lut_rgb,
             first_tree=lut_tree,
-            second_lab=lut_lab[[1, 0, 2]],
+            second_ucs=lut_ucs[[1, 0, 2]],
             second_rgb=lut_rgb,
             second_tree=lut_tree,
             lut_fingerprint="reused-fingerprint",
@@ -410,22 +404,20 @@ class TestCacheIsolation:
         np.testing.assert_array_equal(cached_second, fresh_second)
 
     def test_lut_rgb_invalidates_cache_independently(self) -> None:
-        """RGB rows affect direct mapping even when Lab/tree are fixed."""
-        from core.image_processing import LuminaImageProcessor
-
+        """RGB rows affect direct mapping even when CAM16-UCS/tree are fixed."""
         first_rgb = np.array([[255, 0, 0], [0, 0, 255]], dtype=np.uint8)
         second_rgb = np.array([[0, 255, 0], [255, 255, 255]], dtype=np.uint8)
-        lut_lab = LuminaImageProcessor._rgb_to_lab(first_rgb)
-        lut_tree = KDTree(lut_lab)
+        lut_ucs = srgb_to_cam16_ucs(first_rgb)
+        lut_tree = KDTree(lut_ucs)
         image = first_rgb.reshape(1, 2, 3)
 
         first_result, cached_second, fresh_second = _run_lut_cache_transition(
             image,
             n_colors=2,
-            first_lab=lut_lab,
+            first_ucs=lut_ucs,
             first_rgb=first_rgb,
             first_tree=lut_tree,
-            second_lab=lut_lab,
+            second_ucs=lut_ucs,
             second_rgb=second_rgb,
             second_tree=lut_tree,
             lut_fingerprint="reused-fingerprint",
@@ -436,14 +428,12 @@ class TestCacheIsolation:
 
     def test_full_image_rgb_changes_invalidate_cache(self) -> None:
         """LUT cache identity must include every source RGB pixel."""
-        from core.image_processing import LuminaImageProcessor
-
         lut_rgb = np.array(
             [[255, 0, 0], [0, 0, 255], [0, 255, 0]],
             dtype=np.uint8,
         )
-        lut_lab = LuminaImageProcessor._rgb_to_lab(lut_rgb)
-        lut_tree = KDTree(lut_lab)
+        lut_ucs = srgb_to_cam16_ucs(lut_rgb)
+        lut_tree = KDTree(lut_ucs)
         blue = np.full((100, 100, 3), [0, 0, 255], dtype=np.uint8)
         green = np.full((100, 100, 3), [0, 255, 0], dtype=np.uint8)
         blue[::3, ::3] = [255, 0, 0]
@@ -455,7 +445,7 @@ class TestCacheIsolation:
             blue,
             n_colors=3,
             seed=42,
-            lut_lab=lut_lab,
+            lut_ucs=lut_ucs,
             lut_rgb=lut_rgb,
             lut_tree=lut_tree,
             use_lut_constrained=True,
@@ -465,7 +455,7 @@ class TestCacheIsolation:
             green,
             n_colors=3,
             seed=42,
-            lut_lab=lut_lab,
+            lut_ucs=lut_ucs,
             lut_rgb=lut_rgb,
             lut_tree=lut_tree,
             use_lut_constrained=True,
@@ -477,7 +467,7 @@ class TestCacheIsolation:
             green,
             n_colors=3,
             seed=42,
-            lut_lab=lut_lab,
+            lut_ucs=lut_ucs,
             lut_rgb=lut_rgb,
             lut_tree=lut_tree,
             use_lut_constrained=True,
@@ -491,17 +481,17 @@ class TestCacheIsolation:
         """Toggling ``use_lut_constrained`` must not serve stale cache entries.
         切换开关不应命中旧缓存条目。
         """
-        pal_rgb, pal_lab, pal_tree = _build_mini_lut(8)
-        img = _synthetic_image(pal_rgb, h=48, w=48, seed=10)
+        pal_rgb, pal_ucs, pal_tree = _build_mini_lut(8)
+        img = _synthetic_image(255 - pal_rgb, h=48, w=48, seed=10)
 
         out_off = quantize_colors(
             img, n_colors=4, seed=42,
-            lut_lab=pal_lab, lut_rgb=pal_rgb, lut_tree=pal_tree,
+            lut_ucs=pal_ucs, lut_rgb=pal_rgb, lut_tree=pal_tree,
             use_lut_constrained=False, lut_fingerprint="abc123",
         )
         out_on = quantize_colors(
             img, n_colors=4, seed=42,
-            lut_lab=pal_lab, lut_rgb=pal_rgb, lut_tree=pal_tree,
+            lut_ucs=pal_ucs, lut_rgb=pal_rgb, lut_tree=pal_tree,
             use_lut_constrained=True, lut_fingerprint="abc123",
         )
         # The assertion is that the two paths are not sharing a cache entry.
@@ -512,18 +502,18 @@ class TestCacheIsolation:
 
     def test_different_lut_different_cache(self) -> None:
         """Changing LUT data must not return a cached result from the old LUT."""
-        pal_rgb1, pal_lab1, pal_tree1 = _build_mini_lut(8, seed=1)
-        pal_rgb2, pal_lab2, pal_tree2 = _build_mini_lut(8, seed=99)
+        pal_rgb1, pal_ucs1, pal_tree1 = _build_mini_lut(8, seed=1)
+        pal_rgb2, pal_ucs2, pal_tree2 = _build_mini_lut(8, seed=99)
         img = _synthetic_image(pal_rgb1, h=48, w=48, seed=11)
 
         out1 = quantize_colors(
             img, n_colors=4, seed=42,
-            lut_lab=pal_lab1, lut_rgb=pal_rgb1, lut_tree=pal_tree1,
+            lut_ucs=pal_ucs1, lut_rgb=pal_rgb1, lut_tree=pal_tree1,
             use_lut_constrained=True,
         )
         out2 = quantize_colors(
             img, n_colors=4, seed=42,
-            lut_lab=pal_lab2, lut_rgb=pal_rgb2, lut_tree=pal_tree2,
+            lut_ucs=pal_ucs2, lut_rgb=pal_rgb2, lut_tree=pal_tree2,
             use_lut_constrained=True,
         )
         # Different LUT → different quantization result expected
@@ -536,17 +526,17 @@ class TestCacheIsolation:
 
     def test_legacy_fingerprint_does_not_change_output(self) -> None:
         """Legacy caller metadata is accepted without changing quantization."""
-        pal_rgb, pal_lab, pal_tree = _build_mini_lut(8)
+        pal_rgb, pal_ucs, pal_tree = _build_mini_lut(8)
         img = _synthetic_image(pal_rgb, h=48, w=48, seed=12)
 
         out_a = quantize_colors(
             img, n_colors=4, seed=42,
-            lut_lab=pal_lab, lut_rgb=pal_rgb, lut_tree=pal_tree,
+            lut_ucs=pal_ucs, lut_rgb=pal_rgb, lut_tree=pal_tree,
             use_lut_constrained=True, lut_fingerprint="fp_a",
         )
         out_b = quantize_colors(
             img, n_colors=4, seed=42,
-            lut_lab=pal_lab, lut_rgb=pal_rgb, lut_tree=pal_tree,
+            lut_ucs=pal_ucs, lut_rgb=pal_rgb, lut_tree=pal_tree,
             use_lut_constrained=True, lut_fingerprint="fp_b",
         )
         # Same inputs -> same deterministic output
@@ -557,12 +547,12 @@ class TestCacheIsolation:
         # Repeated calls preserve the same result for either legacy value.
         out_a_cached = quantize_colors(
             img, n_colors=4, seed=42,
-            lut_lab=pal_lab, lut_rgb=pal_rgb, lut_tree=pal_tree,
+            lut_ucs=pal_ucs, lut_rgb=pal_rgb, lut_tree=pal_tree,
             use_lut_constrained=True, lut_fingerprint="fp_a",
         )
         out_b_cached = quantize_colors(
             img, n_colors=4, seed=42,
-            lut_lab=pal_lab, lut_rgb=pal_rgb, lut_tree=pal_tree,
+            lut_ucs=pal_ucs, lut_rgb=pal_rgb, lut_tree=pal_tree,
             use_lut_constrained=True, lut_fingerprint="fp_b",
         )
         assert np.array_equal(out_a, out_a_cached)
@@ -578,13 +568,13 @@ class TestLowLevelLutConstrained:
         """Output shape and dtype match input expectations.
         输出 shape 与 dtype 正确。
         """
-        _, pal_lab, _ = _build_mini_lut(8)
+        _, pal_ucs, _ = _build_mini_lut(8)
         pal_rgb2, _, _ = _build_mini_lut(16, seed=2)
         img = _synthetic_image(pal_rgb2, h=32, w=32, seed=13)
 
         out = _lut_constrained_quantize(
             img, n_colors=4, seed=42,
-            lut_lab=pal_lab, lut_rgb=pal_rgb2,
+            lut_ucs=pal_ucs, lut_rgb=pal_rgb2,
         )
         assert out.shape == (32, 32, 3)
         assert out.dtype == np.uint8
@@ -594,12 +584,12 @@ class TestLowLevelLutConstrained:
         reinitialisation without crashing.
         高 K 值 + 少量输入色 → 空 cluster 重采样不崩溃。
         """
-        pal_rgb, pal_lab, _ = _build_mini_lut(32)
+        pal_rgb, pal_ucs, _ = _build_mini_lut(32)
         img = np.broadcast_to(pal_rgb[0].astype(np.uint8), (20, 20, 3)).copy()
 
         out = _lut_constrained_quantize(
             img, n_colors=16, seed=42,
-            lut_lab=pal_lab, lut_rgb=pal_rgb,
+            lut_ucs=pal_ucs, lut_rgb=pal_rgb,
         )
         assert out.shape == (20, 20, 3)
         unique = np.unique(out.reshape(-1, 3), axis=0).shape[0]
@@ -619,14 +609,14 @@ class TestLowLevelLutConstrained:
 
         monkeypatch.setattr("scipy.spatial.distance.cdist", _blocked_cdist)
 
-        pal_rgb, pal_lab, _ = _build_mini_lut(32)
+        pal_rgb, pal_ucs, _ = _build_mini_lut(32)
         img = _synthetic_image(pal_rgb, h=48, w=48, seed=14)
 
         out = _lut_constrained_quantize(
             img,
             n_colors=16,
             seed=42,
-            lut_lab=pal_lab,
+            lut_ucs=pal_ucs,
             lut_rgb=pal_rgb,
         )
 
@@ -648,13 +638,13 @@ class TestPreScalingLutConstrained:
         """Image larger than 500k pixels should trigger pre-scaling.
         大于 50 万像素的图应触发预缩放。
         """
-        pal_rgb, pal_lab, pal_tree = _build_mini_lut(16)
+        pal_rgb, pal_ucs, pal_tree = _build_mini_lut(16)
         # 800×700 = 560,000 > 500,000
         img = _synthetic_image(pal_rgb, h=800, w=700, seed=20)
 
         out = quantize_colors(
             img, n_colors=8, seed=42,
-            lut_lab=pal_lab, lut_rgb=pal_rgb, lut_tree=pal_tree,
+            lut_ucs=pal_ucs, lut_rgb=pal_rgb, lut_tree=pal_tree,
             use_lut_constrained=True,
         )
         assert out.shape == (800, 700, 3)
@@ -671,17 +661,17 @@ class TestPreScalingLutConstrained:
 class TestLegacyKeywordCompatibility:
     def test_skip_post_blur_keyword_does_not_change_lut_output(self) -> None:
         """The retired keyword remains accepted on the public LUT path."""
-        pal_rgb, pal_lab, pal_tree = _build_mini_lut(16)
+        pal_rgb, pal_ucs, pal_tree = _build_mini_lut(16)
         img = _synthetic_image(pal_rgb, h=64, w=64, seed=30)
 
         current = quantize_colors(
             img, n_colors=8, seed=42,
-            lut_lab=pal_lab, lut_rgb=pal_rgb, lut_tree=pal_tree,
+            lut_ucs=pal_ucs, lut_rgb=pal_rgb, lut_tree=pal_tree,
             use_lut_constrained=True,
         )
         legacy = quantize_colors(
             img, n_colors=8, seed=42,
-            lut_lab=pal_lab, lut_rgb=pal_rgb, lut_tree=pal_tree,
+            lut_ucs=pal_ucs, lut_rgb=pal_rgb, lut_tree=pal_tree,
             use_lut_constrained=True, skip_post_blur=True,
         )
         np.testing.assert_array_equal(legacy, current)

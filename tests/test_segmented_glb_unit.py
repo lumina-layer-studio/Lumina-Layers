@@ -6,6 +6,7 @@ Requirements: 1.1, 1.5
 """
 
 import json
+import inspect
 import logging
 import os
 import re
@@ -20,7 +21,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from config import PrinterConfig
 from core.converter import generate_segmented_glb
-from core.pipeline.s11_glb_preview import generate_realtime_glb
+from core.pipeline import s11_glb_preview
+from core.pipeline.s11_glb_preview import (
+    _merge_low_frequency_colors,
+    generate_realtime_glb,
+)
 
 # Total Z layers hard-coded inside generate_segmented_glb().
 # generate_segmented_glb 内部硬编码的总层数。
@@ -864,6 +869,62 @@ class TestSingleColorImage:
         )
 
         assert glb_path is not None
+
+
+# ============================================================================
+# Test 3a: low-frequency nearest-neighbor matching uses CAM16-UCS
+# ============================================================================
+
+
+class TestLowFrequencyColorMerge:
+    def test_default_mesh_cap_remains_128(self) -> None:
+        signature = inspect.signature(generate_segmented_glb)
+        assert signature.parameters["max_meshes"].default == 128
+
+    def test_tail_color_uses_ucs_instead_of_rgb_distance(self) -> None:
+        ucs_nearest = np.array([162, 151, 100], dtype=np.uint8)
+        rgb_nearest = np.array([156, 133, 98], dtype=np.uint8)
+        tail = np.array([133, 144, 103], dtype=np.uint8)
+        unique_colors = np.stack([ucs_nearest, rgb_nearest, tail])
+
+        merged = _merge_low_frequency_colors(
+            unique_colors,
+            pixel_counts=np.array([30, 20, 1], dtype=np.int64),
+            max_meshes=2,
+        )
+
+        np.testing.assert_array_equal(merged[:2], unique_colors[:2])
+        np.testing.assert_array_equal(merged[2], ucs_nearest)
+        assert not np.array_equal(merged[2], rgb_nearest)
+
+    def test_equal_ucs_distances_keep_first_retained_color(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        colors = np.array(
+            [[255, 0, 0], [0, 255, 0], [0, 0, 255]], dtype=np.uint8
+        )
+        coordinates = {
+            (255, 0, 0): (0.0, 0.0, 0.0),
+            (0, 255, 0): (2.0, 0.0, 0.0),
+            (0, 0, 255): (1.0, 0.0, 0.0),
+        }
+
+        def fake_ucs(rgb: np.ndarray) -> np.ndarray:
+            return np.array(
+                [coordinates[tuple(int(value) for value in row)] for row in rgb],
+                dtype=np.float64,
+            )
+
+        monkeypatch.setattr(s11_glb_preview, "srgb_to_cam16_ucs", fake_ucs)
+        first = _merge_low_frequency_colors(
+            colors, np.array([20, 10, 1], dtype=np.int64), max_meshes=2
+        )
+        second = _merge_low_frequency_colors(
+            colors, np.array([20, 10, 1], dtype=np.int64), max_meshes=2
+        )
+
+        np.testing.assert_array_equal(first[2], colors[0])
+        np.testing.assert_array_equal(second, first)
 
 
 # ============================================================================

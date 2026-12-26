@@ -6,12 +6,14 @@ the lut-merge feature.
 """
 
 import os
+import inspect
 import tempfile
 import numpy as np
 from hypothesis import given, settings, assume
 import hypothesis.strategies as st
 import pytest
 
+from core.color_science import srgb_to_cam16_ucs
 from core.lut_merger import LUTMerger, _SIZE_TO_MODE, _MODE_PRIORITY
 
 # ---------------------------------------------------------------------------
@@ -260,7 +262,7 @@ class TestDedupNoSimilarColors:
         assert stats["total_after"] == 3  # 4 - 1 duplicate
 
     def test_threshold_dedup_removes_similar(self):
-        """With threshold > 0, similar colors (Delta-E < threshold) are removed."""
+        """With threshold > 0, similar colors (CAM16-UCS < threshold) are removed."""
         # Two identical reds 鈥?guaranteed Delta-E = 0
         rgb1 = np.array([[255, 0, 0]], dtype=np.uint8)
         rgb2 = np.array([[255, 0, 0]], dtype=np.uint8)
@@ -278,6 +280,56 @@ class TestDedupNoSimilarColors:
         assert stats["total_after"] == 1
         # The 8-Color one should be kept (higher priority)
         assert tuple(merged_rgb[0]) == (255, 0, 0)
+
+    def test_default_threshold_is_shared_by_core_and_api(self):
+        from api.schemas.lut import MergeRequest
+
+        signature = inspect.signature(LUTMerger.merge_luts)
+        assert signature.parameters["dedup_threshold"].default == 3.5
+        request = MergeRequest(primary_name="primary", secondary_names=["secondary"])
+        assert request.dedup_threshold == 3.5
+
+    def test_ucs_threshold_is_strictly_less_than(self):
+        rgb = np.array([[100, 120, 140], [101, 121, 141]], dtype=np.uint8)
+        stacks = np.array([[0] * 5, [1] * 5], dtype=np.int32)
+        distance = float(np.linalg.norm(np.diff(srgb_to_cam16_ucs(rgb), axis=0)[0]))
+        assert distance > 0
+
+        at_boundary, kept_at_boundary, stats = LUTMerger.merge_luts(
+            [(rgb, stacks, "8-Color")], dedup_threshold=distance
+        )
+        above_boundary, kept_above, above_stats = LUTMerger.merge_luts(
+            [(rgb, stacks, "8-Color")],
+            dedup_threshold=np.nextafter(distance, np.inf),
+        )
+
+        np.testing.assert_array_equal(at_boundary, rgb)
+        np.testing.assert_array_equal(kept_at_boundary, stacks)
+        assert stats["similar_removed"] == 0
+        np.testing.assert_array_equal(above_boundary, rgb[:1])
+        np.testing.assert_array_equal(kept_above, stacks[:1])
+        assert above_stats["similar_removed"] == 1
+
+    def test_removed_intermediate_does_not_create_transitive_merge_chain(self):
+        rgb = np.array(
+            [[100, 100, 100], [105, 105, 105], [110, 110, 110]], dtype=np.uint8
+        )
+        stacks = np.array([[0] * 5, [1] * 5, [2] * 5], dtype=np.int32)
+        ucs = srgb_to_cam16_ucs(rgb)
+        distances = np.linalg.norm(ucs[:, None, :] - ucs[None, :, :], axis=2)
+        threshold = float(np.nextafter(max(distances[0, 1], distances[1, 2]), np.inf))
+        assert distances[0, 2] > threshold
+
+        merged_rgb, merged_stacks, stats = LUTMerger.merge_luts(
+            [(rgb, stacks, "8-Color")],
+            dedup_threshold=threshold,
+            source_names=["source-order"],
+        )
+
+        np.testing.assert_array_equal(merged_rgb, rgb[[0, 2]])
+        np.testing.assert_array_equal(merged_stacks, stacks[[0, 2]])
+        assert stats["similar_removed"] == 1
+        assert stats["entry_sources"] == ["source-order", "source-order"]
 
 
 # ---------------------------------------------------------------------------
@@ -357,6 +409,22 @@ class TestCompareByRecipe:
         assert stats["recipes_only_in_a"] == 1
         assert stats["recipes_only_in_b"] == 1
         assert len(result["worst_diffs"]) == 1
+
+    def test_recipe_comparison_remains_delta_e_2000(self):
+        rgb_a = np.array([[255, 0, 0]], dtype=np.uint8)
+        rgb_b = np.array([[0, 255, 0]], dtype=np.uint8)
+        stacks = np.zeros((1, 5), dtype=np.int32)
+
+        result = LUTMerger.compare_luts_by_recipe(
+            rgb_a, stacks, rgb_b, stacks, top_n=1
+        )
+
+        assert result["worst_diffs"][0]["delta_e00"] == pytest.approx(
+            86.608381, abs=1e-6
+        )
+        assert result["stats"]["mean_delta_e00"] == pytest.approx(
+            86.608381, abs=1e-6
+        )
 
 
 # ══════════════════════════════════════════════════════════════

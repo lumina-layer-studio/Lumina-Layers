@@ -3,7 +3,7 @@ Lumina Studio - LUT Merger Engine
 
 Core module for merging LUT color cards from different color modes.
 Supports BW(2-color), 4-Color, 6-Color, and 8-Color LUT merging
-with Delta-E (CIE2000) based deduplication.
+with CAM16-UCS based deduplication.
 """
 
 import os
@@ -15,6 +15,7 @@ import numpy as np
 from typing import TYPE_CHECKING, Any
 
 from api.structured_logging import get_logger
+from core.color_science import srgb_to_cam16_ucs
 
 if TYPE_CHECKING:
     from colormath.color_objects import LabColor
@@ -910,19 +911,13 @@ class LUTMerger:
         return _apply_stack_id_remap(stacks, remap)
 
     @staticmethod
-    def merge_luts(
-        lut_entries: Any,
-        dedup_threshold: float = 3.0,
-        metadata_list: Any = None,
-        output_path: str | None = None,
-        source_names: list[str] | None = None,
-    ) -> tuple[Any, ...]:
+    def merge_luts(lut_entries, dedup_threshold=3.5, metadata_list=None, output_path=None, source_names=None):
         """执行 LUT 合并，支持可选的元数据集成。
         Execute LUT merge with optional metadata integration.
 
         Args:
             lut_entries: [(rgb_array, stacks_array, color_mode), ...]
-            dedup_threshold: Delta-E 阈值，0 表示仅精确去重
+            dedup_threshold: CAM16-UCS 欧氏色距阈值，0 表示仅精确去重
             metadata_list (list[LUTMetadata] | None): Optional metadata for each LUT entry.
                 (每个 LUT 条目的可选元数据)
             output_path (str | None): Optional output path; if provided, saves merged .npz
@@ -1043,34 +1038,21 @@ class LUTMerger:
                 unique_modes.append(all_modes[i])
                 unique_sources.append(all_sources[i])
 
-        # 4. Delta-E 相近色去除
+        # 4. CAM16-UCS 相近色去除（严格小于阈值，且只与已保留色比较）
         similar_removed = 0
         if dedup_threshold > 0 and len(unique_rgb) > 1:
-            from colormath.color_conversions import convert_color
-            from colormath.color_objects import LabColor, sRGBColor
-
-            # 转换为 Lab 色彩空间
-            lab_colors = []
-            for r, g, b in unique_rgb:
-                srgb = sRGBColor(r / 255.0, g / 255.0, b / 255.0)
-                lab = convert_color(srgb, LabColor)
-                lab_colors.append(lab)
+            ucs_colors = srgb_to_cam16_ucs(np.asarray(unique_rgb, dtype=np.uint8))
 
             kept_indices = []
             for i in range(len(unique_rgb)):
-                is_similar = False
-                for j in kept_indices:
-                    try:
-                        de = _delta_e00_safe(lab_colors[i], lab_colors[j])
-                        if de < dedup_threshold:
-                            is_similar = True
-                            break
-                    except Exception:
+                if kept_indices:
+                    distances = np.linalg.norm(
+                        ucs_colors[np.asarray(kept_indices)] - ucs_colors[i], axis=1
+                    )
+                    if bool(np.any(distances < dedup_threshold)):
+                        similar_removed += 1
                         continue
-                if not is_similar:
-                    kept_indices.append(i)
-                else:
-                    similar_removed += 1
+                kept_indices.append(i)
 
             unique_rgb = [unique_rgb[i] for i in kept_indices]
             unique_stacks = [unique_stacks[i] for i in kept_indices]

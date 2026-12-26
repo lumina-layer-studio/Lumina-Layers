@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from core.task_parallelism import AdaptiveParallelismPlan
@@ -121,3 +122,104 @@ def test_vector_timing_logging_preserves_string_and_boolean_diagnostics(
     for _level, extra in calls:
         assert extra["timings"]["material_parallelism_limit"] == "cpu_fair_share"
         assert extra["timings"]["material_parallelism_demand_fallback"] is False
+
+
+def test_color_drift_diagnostics_separate_source_query_and_matched_colors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from core.color_science import srgb_to_cam16_ucs
+    from core.pipeline import vector_branch
+
+    calls: list[tuple[str, dict]] = []
+
+    class _RecordingLogger:
+        def debug(self, _message: str, *args, extra: dict, **kwargs) -> None:
+            del args, kwargs
+            calls.append(("debug", extra))
+
+        def info(self, _message: str, *args, extra: dict, **kwargs) -> None:
+            del args, kwargs
+            calls.append(("info", extra))
+
+    monkeypatch.setattr(vector_branch, "log", _RecordingLogger())
+    source = (230, 120, 20)
+    query = (240, 120, 20)
+    matched = (128, 128, 128)
+    analysis = SimpleNamespace(
+        matched_shapes=[
+            {
+                "color": source,
+                "match_color": query,
+                "matched_rgb": matched,
+                "recipe": [2, 1],
+                "geometry": SimpleNamespace(area=4.0, is_empty=False),
+            },
+            {
+                "color": source,
+                "matched_rgb": matched,
+                "recipe": [2, 1],
+                "geometry": SimpleNamespace(area=2.0, is_empty=False),
+            },
+        ]
+    )
+    raster_cache = {
+        "matched_rgb": np.array([[matched, source]], dtype=np.uint8),
+        "preview_rgba": np.array(
+            [[(*matched, 255), (*source, 0)]], dtype=np.uint8
+        ),
+    }
+
+    vector_branch._log_vector_color_drift_diagnostics(analysis, raster_cache)
+
+    debug_records = [extra for level, extra in calls if level == "debug"]
+    assert len(debug_records) == 2
+    for record in debug_records:
+        expected_query = tuple(record["query_rgb"])
+        ucs = srgb_to_cam16_ucs(
+            np.array([source, expected_query, matched], dtype=np.uint8)
+        )
+        expected_distances = np.linalg.norm(
+            np.stack([ucs[0] - ucs[1], ucs[1] - ucs[2], ucs[0] - ucs[2]]),
+            axis=1,
+        )
+        assert record["src_rgb"] == list(source)
+        assert record["matched_rgb"] == list(matched)
+        np.testing.assert_allclose(
+            [
+                record["delta_e_ucs_source_to_query"],
+                record["delta_e_ucs_query_to_matched"],
+                record["delta_e_ucs_source_to_matched"],
+            ],
+            expected_distances,
+            atol=1e-12,
+        )
+        assert record["src_rgb_range"] == 210.0
+        assert record["matched_rgb_range"] == 0.0
+        assert record["source_to_matched_rgb_range_drop"] == 210.0
+
+    replacement, legacy = debug_records
+    assert replacement["query_rgb"] == list(query)
+    assert replacement["query_rgb_range"] == 220.0
+    assert replacement["source_to_query_rgb_range_change"] == 10.0
+    assert replacement["query_to_matched_rgb_range_drop"] == 220.0
+    assert replacement["total_area"] == 4.0
+    assert legacy["query_rgb"] == list(source)
+    assert legacy["delta_e_ucs_source_to_query"] == 0.0
+    assert legacy["total_area"] == 2.0
+
+    summary_records = [extra for level, extra in calls if level == "info"]
+    assert len(summary_records) == 1
+    summary = summary_records[0]
+    assert summary["event"] == "vector_material_preview_drift_summary"
+    assert summary["unique_fill_count"] == 2
+    assert summary["total_shape_count"] == 2
+    assert summary["worst_src_rgb"] == list(source)
+    assert summary["worst_query_rgb"] == list(query)
+    assert summary["worst_matched_rgb"] == list(matched)
+    assert summary["worst_delta_e_ucs_source_to_query"] == pytest.approx(
+        replacement["delta_e_ucs_source_to_query"]
+    )
+    assert summary["grey_pixels_hard"] == 1
+    assert summary["opaque_pixels_hard"] == 2
+    assert summary["grey_pixels_preview"] == 1
+    assert summary["opaque_pixels_preview"] == 1

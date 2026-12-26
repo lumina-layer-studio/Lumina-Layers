@@ -348,14 +348,14 @@ class MergeRequest(BaseModel):
             主 LUT 显示名称。
         secondary_names: Display names of secondary LUTs to merge.
             辅助 LUT 显示名称列表。
-        dedup_threshold: Delta-E threshold for removing perceptually similar colors.
-            Delta-E 去重阈值（0 = 仅精确去重，值越大去除越多相近色）。
+        dedup_threshold: CAM16-UCS threshold for removing perceptually similar colors.
+            CAM16-UCS 去重阈值（0 = 仅精确去重，值越大去除越多相近色）。
     """
 
     primary_name: str = Field(..., description="主 LUT 显示名称")
     secondary_names: list[str] = Field(..., description="辅助 LUT 显示名称列表")
     dedup_threshold: float = Field(
-        3.0, ge=0.0, le=20.0, description="Delta-E 去重阈值"
+        3.5, ge=0.0, le=20.0, description="CAM16-UCS 去重阈值"
     )
 
 

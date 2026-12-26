@@ -32,6 +32,7 @@ from core.manifold_compat import (
     cross_section_even_odd,
 )
 from core.print_layers import resolve_layer_height_mm
+from core.color_science import exact_cam16_ucs_best_indices, srgb_to_cam16_ucs
 from core.naming import generate_preview_filename
 
 if TYPE_CHECKING:
@@ -470,8 +471,8 @@ def _merge_low_frequency_colors(
     pixel_counts: np.ndarray,
     max_meshes: int,
 ) -> np.ndarray:
-    """Merge low-frequency colors into their nearest high-frequency neighbors.
-    将低频颜色合并到最近的高频邻居。
+    """Merge low-frequency colors into nearest kept colors in CAM16-UCS.
+    将低频颜色合并到 CAM16-UCS 中最近的高频邻居。
 
     Args:
         unique_colors (np.ndarray): (N, 3) uint8 array of unique RGB colors.
@@ -489,15 +490,11 @@ def _merge_low_frequency_colors(
     keep_indices = order[:max_meshes]
     tail_indices = order[max_meshes:]
 
-    kept_colors = unique_colors[keep_indices].astype(np.float64)
+    kept_ucs = srgb_to_cam16_ucs(unique_colors[keep_indices])
+    tail_ucs = srgb_to_cam16_ucs(unique_colors[tail_indices])
+    nearest, _ = exact_cam16_ucs_best_indices(tail_ucs, kept_ucs)
+
     merged = unique_colors.copy()
-
-    tail_rgb = unique_colors[tail_indices].astype(np.float64)
-    # Vectorized nearest-neighbor via broadcasting: (T, 1, 3) - (1, K, 3)
-    diff = tail_rgb[:, None, :] - kept_colors[None, :, :]
-    dist_sq = np.sum(diff**2, axis=2)
-    nearest = np.argmin(dist_sq, axis=1)
-
     merged[tail_indices] = unique_colors[keep_indices[nearest]]
     return merged
 

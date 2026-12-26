@@ -89,6 +89,9 @@ def _retriangulate_collinear_faces(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
             pending.remove(index)
             progressed = True
         if not progressed:
+            candidate = trimesh.Trimesh(vertices, faces, process=False)
+            if candidate.is_volume and candidate.is_watertight:
+                return candidate
             raise ModelSurfaceError(MODEL_SURFACE_BOOLEAN_FAILED)
     return trimesh.Trimesh(vertices, faces, process=False)
 
@@ -139,7 +142,7 @@ def prepare_surface_base_for_export(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
         not np.array_equal(
             result.vertices, result.vertices.astype(np.float32).astype(np.float64),
         )
-        or np.any(result.area_faces == 0.0)
+        or (np.any(result.area_faces == 0.0) and not result.is_volume)
     ):
         raise ModelSurfaceError(MODEL_SURFACE_BOOLEAN_FAILED)
     validate_model_surface_mesh_for_boolean(result)

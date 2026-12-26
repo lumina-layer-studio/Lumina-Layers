@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+from dataclasses import replace
+import math
+from pathlib import Path
+import re
+
 import numpy as np
 import shapely
 from shapely.geometry.base import BaseGeometry
@@ -34,13 +39,22 @@ from core.model_surface.slot_meshing import (
     build_printable_footprint_from_voxels,
     build_slot_surface_scene_from_voxels,
 )
+from core.model_surface.solid_clip import (
+    BACK_SKIN_STEPDOWN_SCHEDULE_MM,
+    DEFAULT_BACK_SKIN_MM,
+    profile_surface_thickness,
+)
 from core.model_surface.types import (
     MODEL_SURFACE_ARTWORK_NO_OVERLAP,
     MODEL_SURFACE_FATAL_ERRORS,
+    EmbeddingReport,
     ModelSurfaceError,
     SurfaceFootprint,
 )
-from core.model_surface.validation import prepare_surface_base_for_export
+from core.model_surface.validation import (
+    MODEL_SURFACE_INSUFFICIENT_THICKNESS,
+    prepare_surface_base_for_export,
+)
 from core.pipeline.preview_color_utils import resolve_material_preview
 
 
@@ -69,6 +83,22 @@ def build_surface_overlay_scene(
     loaded = load_model_surface_mesh(model_path)
     surface_converter_params = dict(converter_params)
     surface_converter_params["structure_mode"] = "Single-sided"
+
+    (
+        surface_converter_params,
+        pre_requested_layers,
+        adapted_back_skin_mm,
+        adapted_layer_height_mm,
+        coating_adjusted,
+        pre_adaptations,
+    ) = _adapt_converter_params_for_thickness(
+        base_mesh=loaded.mesh,
+        footprint=footprint,
+        lut_path=lut_path,
+        converter_params=surface_converter_params,
+        pocket_depth_mm=pocket_depth_mm,
+    )
+
     ctx = build_image_model_context(
         stop_after_step="S08",
         image_path=artwork_image_path,
@@ -79,6 +109,7 @@ def build_surface_overlay_scene(
         raise ModelSurfaceError(str(ctx["error"]))
     face_orientation = str(ctx.get("bambu_face_orientation", "down") or "down")
     base_color = (245, 245, 245)
+    base_material_name: str | None = None
     project_materials: dict[str, tuple[int, int, int]] = {}
     project_slot_names: tuple[str, ...] = ()
     if ctx.get("material_source") == "material_archive":
@@ -96,6 +127,7 @@ def build_surface_overlay_scene(
         if not base_style.is_resolved:
             raise ModelSurfaceError("Converter did not resolve the surface backing material.")
         loaded.mesh.metadata["bambu_material_name"] = base_style.material_name
+        base_material_name = base_style.material_name
         base_color = base_style.rgba[:3]
         project_materials = {
             style.material_name: style.rgba[:3]
@@ -111,14 +143,18 @@ def build_surface_overlay_scene(
         ctx,
         _take_vector_scene_ownership=True,
     )
-    if converter_params.get("enable_coating"):
+    if surface_converter_params.get("enable_coating"):
         pattern_scene = _add_surface_coating_pattern(
             pattern_scene,
             ctx,
-            converter_params,
+            surface_converter_params,
         )
     material_types = dict(ctx.get("material_types") or {})
-    material_types["surface_base"] = "PLA Basic"
+    material_types["surface_base"] = _resolve_surface_base_material_type(
+        ctx=ctx,
+        material_types=material_types,
+        base_material_name=base_material_name,
+    )
     # This context is private to the model-surface request. Pattern building
     # has either transferred the native mesh arrays or materialized the voxel
     # pattern, so retaining converter analysis/cache state only inflates peak
@@ -133,6 +169,8 @@ def build_surface_overlay_scene(
         pocket_depth_mm=pocket_depth_mm,
         base_slot_name="surface_base",
         base_color=base_color,
+        back_skin_mm=adapted_back_skin_mm,
+        layer_height_mm=adapted_layer_height_mm,
         _take_pattern_ownership=True,
     )
     overlay.scene.metadata["material_types"] = material_types
@@ -147,12 +185,207 @@ def build_surface_overlay_scene(
     print_overlay = orient_overlay_scene_for_print(
         transformed_overlay,
         face_orientation,
+        footprint=footprint,
         _copy_scene=False,
     )
-    print_overlay.scene.geometry["surface_base"] = prepare_surface_base_for_export(
-        print_overlay.scene.geometry["surface_base"],
-    )
+    if "surface_base" in print_overlay.scene.geometry:
+        print_overlay.scene.geometry["surface_base"] = prepare_surface_base_for_export(
+            print_overlay.scene.geometry["surface_base"],
+        )
+    if print_overlay.embedding_report is not None:
+        merged_adaptations = list(dict.fromkeys([
+            *pre_adaptations,
+            *print_overlay.embedding_report.adaptations,
+        ]))
+        final_report = replace(
+            print_overlay.embedding_report,
+            requested_layers=pre_requested_layers or print_overlay.embedding_report.requested_layers,
+            coating_adjusted=coating_adjusted or print_overlay.embedding_report.coating_adjusted,
+            adaptations=merged_adaptations,
+        )
+        print_overlay.scene.metadata["model_surface_embedding_report"] = final_report.to_public_dict()
+        print_overlay = OverlaySceneResult(
+            scene=print_overlay.scene,
+            slot_names=print_overlay.slot_names,
+            preview_colors=print_overlay.preview_colors,
+            embedding_report=final_report,
+        )
     return print_overlay
+
+
+def _adapt_converter_params_for_thickness(
+    *,
+    base_mesh: trimesh.Trimesh,
+    footprint: SurfaceFootprint,
+    lut_path: str,
+    converter_params: dict,
+    pocket_depth_mm: float,
+) -> tuple[dict, int | None, float, float, bool, list[str]]:
+    """Profile model thickness before conversion and auto-adapt layer/coating counts."""
+
+    adapted = dict(converter_params)
+    layer_height_mm = float(adapted.get("layer_height_mm") or PrinterConfig.LAYER_HEIGHT)
+    requested_layers = _peek_requested_color_layers(adapted, lut_path, layer_height_mm)
+    enable_coating = bool(adapted.get("enable_coating", False))
+    coating_h = (
+        resolve_coating_height_mm(adapted.get("coating_height_mm"))
+        if enable_coating
+        else 0.0
+    )
+
+    if requested_layers is not None:
+        requested_stack_mm = float(requested_layers) * layer_height_mm + coating_h
+    else:
+        requested_stack_mm = max(float(pocket_depth_mm), layer_height_mm)
+
+    profile = profile_surface_thickness(
+        base_mesh,
+        footprint,
+        requested_depth_mm=requested_stack_mm,
+        layer_height_mm=layer_height_mm,
+    )
+    if profile.valid_sample_count == 0:
+        return adapted, requested_layers, DEFAULT_BACK_SKIN_MM, layer_height_mm, False, []
+
+    if profile.bulk_thickness_mm < layer_height_mm - 1e-4:
+        raise ModelSurfaceError(
+            f"{MODEL_SURFACE_INSUFFICIENT_THICKNESS}: "
+            f"model thickness {profile.bulk_thickness_mm:.3f}mm is below "
+            f"1 print layer ({layer_height_mm:.3f}mm). Use a thicker model or check units."
+        )
+
+    adaptations: list[str] = []
+    coating_adjusted = False
+    chosen_skin = DEFAULT_BACK_SKIN_MM
+    bulk = profile.bulk_thickness_mm
+
+    # Select largest back-skin in (0.16, 0.08, 0.0) that still accommodates
+    # the full stack or at least 1 color layer (+ coating if possible).
+    for cand_skin in BACK_SKIN_STEPDOWN_SCHEDULE_MM:
+        usable = bulk - cand_skin
+        if usable >= requested_stack_mm - 1e-4:
+            chosen_skin = cand_skin
+            break
+    else:
+        # Globally thinner than requested stack + full back-skin: adapt before converter!
+        chosen_skin = None
+        for cand_skin in BACK_SKIN_STEPDOWN_SCHEDULE_MM:
+            usable = bulk - cand_skin
+            if usable >= layer_height_mm + coating_h - 1e-4:
+                chosen_skin = cand_skin
+                break
+        if chosen_skin is None:
+            # Drop coating only if even 1 color layer + coating cannot fit at 0.0 back-skin.
+            if enable_coating:
+                enable_coating = False
+                coating_h = 0.0
+                coating_adjusted = True
+                adapted["enable_coating"] = False
+                adaptations.append("coating_disabled_thin_model")
+            chosen_skin = 0.0
+            for cand_skin in BACK_SKIN_STEPDOWN_SCHEDULE_MM:
+                if bulk - cand_skin >= layer_height_mm - 1e-4:
+                    chosen_skin = cand_skin
+                    break
+
+        usable = max(layer_height_mm, bulk - chosen_skin)
+        max_fitting_layers = max(1, int(math.floor((usable - coating_h + 1e-4) / layer_height_mm)))
+        if requested_layers is None or max_fitting_layers < requested_layers:
+            adapted["color_layers"] = max_fitting_layers
+            if adapted.get("material_layer_count") is not None:
+                adapted["material_layer_count"] = min(
+                    int(adapted["material_layer_count"]), max_fitting_layers,
+                )
+            if adapted.get("material_max_layer_count") is not None:
+                adapted["material_max_layer_count"] = min(
+                    int(adapted["material_max_layer_count"]), max_fitting_layers,
+                )
+            if adapted.get("material_min_layer_count") is not None:
+                adapted["material_min_layer_count"] = min(
+                    int(adapted["material_min_layer_count"]), max_fitting_layers,
+                )
+            adaptations.append(
+                f"auto_adapted_layers={requested_layers or '?'}->{max_fitting_layers}"
+            )
+
+    if chosen_skin < DEFAULT_BACK_SKIN_MM - 1e-6:
+        adaptations.append(f"back_skin_mm={chosen_skin:.2f}")
+
+    total_requested = (
+        int(requested_layers) + (1 if bool(converter_params.get("enable_coating")) else 0)
+        if requested_layers is not None
+        else None
+    )
+    return adapted, total_requested, chosen_skin, layer_height_mm, coating_adjusted, adaptations
+
+
+def _peek_requested_color_layers(
+    converter_params: dict,
+    lut_path: str,
+    layer_height_mm: float,
+) -> int | None:
+    del layer_height_mm
+    raw = converter_params.get("color_layers")
+    if raw is not None:
+        try:
+            val = int(raw)
+            return val if val > 0 else None
+        except (TypeError, ValueError):
+            return None
+    if converter_params.get("material_source") == "material_archive":
+        for key in ("material_max_layer_count", "material_layer_count"):
+            if converter_params.get(key) is not None:
+                try:
+                    val = int(converter_params[key])
+                    return val if val > 0 else None
+                except (TypeError, ValueError):
+                    pass
+        return None
+    lut_file = Path(str(lut_path or ""))
+    if lut_file.is_file() and lut_file.suffix.lower() in {".json", ".msgpack", ".npy", ".npz"}:
+        try:
+            from utils.lut_manager import LUTManager
+
+            _, _, meta = LUTManager.load_lut_with_metadata(str(lut_file))
+            max_layers = getattr(meta, "max_color_layers", None)
+            if max_layers is not None and int(max_layers) > 0:
+                return int(max_layers)
+        except Exception:
+            pass
+    return None
+
+
+def _resolve_surface_base_material_type(
+    *,
+    ctx: dict,
+    material_types: dict[str, str | None],
+    base_material_name: str | None,
+) -> str:
+    if base_material_name and material_types.get(base_material_name):
+        return str(material_types[base_material_name])
+    slot_names = list(ctx.get("slot_names") or ())
+    backing_idx = ctx.get("backing_color_id")
+    if backing_idx is not None and isinstance(backing_idx, int) and backing_idx < 0:
+        backing_idx = ctx.get("separate_backing_color_id")
+    if isinstance(backing_idx, int) and 0 <= backing_idx < len(slot_names):
+        slot_name = str(slot_names[backing_idx])
+        if material_types.get(slot_name):
+            return str(material_types[slot_name])
+        match = re.search(r"(?<![A-Z0-9])(PLA|PETG|ABS|ASA|TPU|PA)(?![A-Z0-9])", slot_name.upper())
+        if match:
+            return match.group(1)
+    if base_material_name:
+        match = re.search(r"(?<![A-Z0-9])(PLA|PETG|ABS|ASA|TPU|PA)(?![A-Z0-9])", base_material_name.upper())
+        if match:
+            return match.group(1)
+    non_empty = [
+        str(v).strip()
+        for k, v in material_types.items()
+        if k != "Coating" and isinstance(v, str) and str(v).strip()
+    ]
+    if len(set(non_empty)) == 1:
+        return non_empty[0]
+    return "PLA Basic"
 
 
 def _build_pattern_scene(

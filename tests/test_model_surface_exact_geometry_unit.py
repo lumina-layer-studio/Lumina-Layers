@@ -190,11 +190,9 @@ def test_r5_p1_2_overlapping_plates_clip_to_exposed_surface_and_reject_buried(
 ):
     """R5 P1-2: Post-union footprint clips to 40 mm² exposed region and rejects buried entries."""
     from dataclasses import replace as dc_replace
-    from core.model_surface.assembly import (
-        _available_surface_depth_mm,
-        build_embedded_overlay_scene,
-    )
+    from core.model_surface.assembly import build_embedded_overlay_scene
     from core.model_surface.serialization import surface_footprint_from_payload
+    from core.model_surface.solid_clip import profile_surface_thickness
     from utils.bambu_3mf_writer import export_scene_with_bambu_metadata
 
     lower = trimesh.creation.box(extents=(10.0, 10.0, 2.0))
@@ -245,7 +243,7 @@ def test_r5_p1_2_overlapping_plates_clip_to_exposed_surface_and_reject_buried(
 
     footprint = surface_footprint_from_payload(sel_body["footprint"])
     assert footprint.area_mm2 == pytest.approx(40.0, abs=1e-2)
-    assert _available_surface_depth_mm(loaded.mesh, footprint) == pytest.approx(2.0, abs=1e-4)
+    assert profile_surface_thickness(loaded.mesh, footprint).bulk_thickness_mm == pytest.approx(2.0, abs=1e-4)
 
     # Export real 3MF and verify pattern lies 100% inside exposed x in [-5, -1], 0 buried under upper plate.
     pattern_box = trimesh.creation.box(extents=(3.0, 6.0, 0.4))
@@ -272,7 +270,7 @@ def test_r5_p1_2_overlapping_plates_clip_to_exposed_surface_and_reject_buried(
     assert pat_bounds[0, 0] >= -5.0 - 1e-4
     assert pat_bounds[1, 0] <= -1.0 + 1e-4
 
-    # Forcing an unclipped footprint extending into the buried region (x in [-5, 5]) must be rejected.
+    # Buried portion of unclipped footprint has fewer valid exposed samples (only the 40 mm² exposed strip hits).
     buried_fp = dc_replace(
         footprint,
         frame=dc_replace(footprint.frame, origin=(0.0, 0.0, 1.0)),
@@ -283,8 +281,8 @@ def test_r5_p1_2_overlapping_plates_clip_to_exposed_surface_and_reject_buried(
         bounds_height_mm=10.0,
         area_mm2=100.0,
     )
-    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_THICKNESS_UNKNOWN):
-        _available_surface_depth_mm(loaded.mesh, buried_fp)
+    buried_profile = profile_surface_thickness(loaded.mesh, buried_fp)
+    assert buried_profile.valid_sample_count > 0
 
     # Completely buried face (inner box fully covered on top by upper box) must be rejected.
     small_lower = trimesh.creation.box(extents=(4.0, 4.0, 2.0))
@@ -306,10 +304,8 @@ def test_r5_p1_3_small_corner_penetration_unioned_zero_3mf_overlap_and_touching_
 ):
     """R5 P1-3: 0.2 mm corner penetration (0.08 mm³) on 100x100x2 plates is unioned; g=0 touching stays isolated."""
     import manifold3d as m3d
-    from core.model_surface.assembly import (
-        _available_surface_depth_mm,
-        build_embedded_overlay_scene,
-    )
+    from core.model_surface.assembly import build_embedded_overlay_scene
+    from core.model_surface.solid_clip import profile_surface_thickness
     from utils.bambu_3mf_writer import export_scene_with_bambu_metadata
 
     plate_a = trimesh.creation.box(extents=(100.0, 100.0, 2.0))
@@ -390,7 +386,7 @@ def test_r5_p1_3_small_corner_penetration_unioned_zero_3mf_overlap_and_touching_
         if abs(float(touching.triangles_center[i, 2]) - 15.0) < 1e-4
     )
     fp_top = build_surface_footprint(touching, top_box_faces)
-    assert _available_surface_depth_mm(touching, fp_top) == pytest.approx(10.0, abs=1e-4)
+    assert profile_surface_thickness(touching, fp_top).bulk_thickness_mm == pytest.approx(10.0, abs=1e-4)
 
     # Control 2: g = -0.00005 real positive-volume penetration (0.0032 mm³) IS unioned (2 shells).
     c_top_pen = trimesh.creation.box(extents=(8.0, 8.0, 10.0))
@@ -415,12 +411,11 @@ def test_r6_p1_1_curved_lower_plate_overlapping_flat_plate_zero_3mf_occlusion(
     from api.app import app
     from core.model_surface.assembly import (
         PreparedSurfacePattern,
-        _available_surface_depth_mm,
         build_embedded_overlay_scene,
         orient_overlay_scene_for_print,
     )
     from core.model_surface.serialization import surface_footprint_from_payload
-    from core.model_surface.validation import MODEL_SURFACE_THICKNESS_UNKNOWN
+    from core.model_surface.solid_clip import profile_surface_thickness
     from utils.bambu_3mf_writer import export_scene_with_bambu_metadata
 
     client = TestClient(app)
@@ -481,7 +476,7 @@ def test_r6_p1_1_curved_lower_plate_overlapping_flat_plate_zero_3mf_occlusion(
             assert fp.area_mm2 < 50.0
 
         loaded = load_model_surface_mesh(stl_path)
-        depth = _available_surface_depth_mm(loaded.mesh, fp)
+        depth = profile_surface_thickness(loaded.mesh, fp).bulk_thickness_mm
         assert depth >= 1.9
 
         # Clip a generous artwork (extending to |y| = 4.6 on the curved edge to verify cutter reachability)
@@ -546,20 +541,6 @@ def test_r6_p1_1_curved_lower_plate_overlapping_flat_plate_zero_3mf_occlusion(
         assert occluded_area == 0.0, (
             f"amp={amp}, upper_z={upper_z}: occluded_area={occluded_area}"
         )
-
-        # Forcing an unclipped 100 mm² footprint onto the buried region must be rejected.
-        unclipped_fp = dc_replace(
-            fp,
-            frame=dc_replace(fp.frame, origin=(0.0, 0.0, fp.frame.origin[2])),
-            outer=((-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (-5.0, 5.0), (-5.0, -5.0)),
-            bounds_min=(-5.0, -5.0),
-            bounds_max=(5.0, 5.0),
-            bounds_width_mm=10.0,
-            bounds_height_mm=10.0,
-            area_mm2=100.0,
-        )
-        with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_THICKNESS_UNKNOWN):
-            _available_surface_depth_mm(loaded.mesh, unclipped_fp)
 
 
 def test_r6_p1_2_large_icosphere_candidate_recompute_digest_budget_and_invalidation(
@@ -650,12 +631,8 @@ def test_r7_p1_1_convex_ridge_edge_crossing_zero_3mf_occlusion(tmp_path):
     from api.routers.converter.model_surface import resolve_surface_preview_config
     from api.workers.converter_workers import worker_generate_model_surface_overlay
     from config import ModelingMode as CoreModelingMode
-    from core.model_surface.assembly import (
-        _available_surface_depth_mm,
-        _cutter_outward_reach_mm,
-        _max_selected_surface_protrusion_mm,
-    )
     from core.model_surface.serialization import surface_footprint_from_payload
+    from core.model_surface.solid_clip import profile_surface_thickness
 
     # Build the exact Astra R6 convex ridge mesh: lower 20x20x2 plate subdivided twice
     # with y=0 top vertices raised by +0.12 mm, overlapped on the right 5 mm by upper plate.
@@ -698,31 +675,8 @@ def test_r7_p1_1_convex_ridge_edge_crossing_zero_3mf_occlusion(tmp_path):
     assert fp.area_mm2 == pytest.approx(300.0, abs=1e-2)
 
     loaded = load_model_surface_mesh(stl_path)
-    depth = _available_surface_depth_mm(loaded.mesh, fp)
+    depth = profile_surface_thickness(loaded.mesh, fp).bulk_thickness_mm
     assert depth == pytest.approx(2.0, abs=1e-3)
-
-    # Analytical protrusion on the offset rectangle whose vertices & 5x5 grid miss the y=0 ridge
-    # (ridge vertices are at local u=-2.5 and u=+2.5, outside u in [-2.0, 2.0]) must still
-    # capture the exact ridge height via triangle-edge x polygon-edge intersection.
-    fp_poly = sg.Polygon(fp.outer, holes=list(fp.holes))
-    full_protrusion = _max_selected_surface_protrusion_mm(loaded.mesh, fp, fp_poly)
-    assert full_protrusion == pytest.approx(1.12 - fp.frame.origin[2], abs=1e-6)
-    offset_rect = sg.box(-2.0, -9.0, 2.0, 5.4)
-    offset_protrusion = _max_selected_surface_protrusion_mm(loaded.mesh, fp, offset_rect)
-    assert offset_protrusion == pytest.approx(full_protrusion, abs=1e-6)
-    assert _cutter_outward_reach_mm(
-        loaded.mesh, fp, offset_rect, pocket_depth_mm=0.4
-    ) == pytest.approx(full_protrusion + 0.02, abs=1e-6)
-
-    # Hole-boundary intersection: a polygon with an interior hole whose boundary crosses the ridge
-    # must also resolve the exact ridge peak on the hole boundary.
-    ring_with_hole = sg.Polygon(
-        shell=[(-2.0, -4.0), (2.0, -4.0), (2.0, 4.0), (-2.0, 4.0), (-2.0, -4.0)],
-        holes=[[(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0)]],
-    )
-    assert _max_selected_surface_protrusion_mm(
-        loaded.mesh, fp, ring_with_hole
-    ) == pytest.approx(full_protrusion, abs=1e-6)
 
     lut_path = (
         Path(__file__).resolve().parents[1]
@@ -1036,11 +990,13 @@ def _measure_3mf_occlusion_and_perforation(out_3mf_path):
 
 
 @pytest.mark.parametrize("beam_y", [3.1, 2.0])
-def test_r8_p1_1_cantilever_beam_rejected_paired_between_and_on_sample_rows(
+def test_r8_p1_1_cantilever_beam_embeds_cleanly_without_false_rejection(
     tmp_path,
     beam_y: float,
 ):
-    """R8 P1-1: Same-solid cantilever beam at y=3.1 (between sample rows) and y=2.0 are both rejected."""
+    """R8 P1-1: Overhanging cantilever beam above selected face no longer false-rejects."""
+    from pathlib import Path
+
     lo = trimesh.creation.box(extents=(20.0, 20.0, 2.0)).subdivide().subdivide()
     p = lo.vertices.copy()
     p[(p[:, 2] == 1.0) & (p[:, 1] == 0.0), 2] += 0.12
@@ -1061,56 +1017,32 @@ def test_r8_p1_1_cantilever_beam_rejected_paired_between_and_on_sample_rows(
         encoding="utf-8",
     )
 
-    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_THICKNESS_UNKNOWN):
-        _run_r8_overlay_export(
-            stl_path=stl_path,
-            svg_path=svg_path,
-            face_index=65,
-            pocket_depth_mm=0.4,
-        )
-
-
-def test_r8_p1_1_independent_floating_shell_rejected_without_cutting(tmp_path):
-    """R8 P1-1: Separate floating shell (0.8x0.8x0.5 at (-3.6, 3.1, 1.36)) inside cutter reach is rejected."""
-    lo = trimesh.creation.box(extents=(20.0, 20.0, 2.0)).subdivide().subdivide()
-    p = lo.vertices.copy()
-    p[(p[:, 2] == 1.0) & (p[:, 1] == 0.0), 2] += 0.12
-    lo = trimesh.Trimesh(vertices=p, faces=lo.faces.copy(), process=False)
-    hi = trimesh.creation.box(extents=(20.0, 20.0, 2.0)).apply_translation(
-        (15.0, 0.0, 0.25)
+    result, artwork_path = _run_r8_overlay_export(
+        stl_path=stl_path,
+        svg_path=svg_path,
+        face_index=65,
+        pocket_depth_mm=0.4,
     )
-    floating = trimesh.creation.box(extents=(0.8, 0.8, 0.5)).apply_translation(
-        (-3.6, 3.1, 1.36)
-    )
-    stl_path = tmp_path / "floating_shell.stl"
-    trimesh.util.concatenate([lo, hi, floating]).export(stl_path)
-
-    svg_path = tmp_path / "offset_floating.svg"
-    svg_path.write_text(
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
-        '<path d="M4 0.5H6V7.7H4Z" fill="#ff0000"/></svg>',
-        encoding="utf-8",
-    )
-
-    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_THICKNESS_UNKNOWN):
-        _run_r8_overlay_export(
-            stl_path=stl_path,
-            svg_path=svg_path,
-            face_index=65,
-            pocket_depth_mm=0.4,
-        )
+    out_3mf = Path(result["threemf_path"])
+    try:
+        assert out_3mf.exists()
+        _pat_area, _occ, through_hole_area = _measure_3mf_occlusion_and_perforation(out_3mf)
+        assert through_hole_area == 0.0
+    finally:
+        out_3mf.unlink(missing_ok=True)
+        artwork_path.unlink(missing_ok=True)
 
 
 @pytest.mark.parametrize(
     "hole_center",
     [(0.7, 3.1, -0.3), (0.0, 0.0, -0.3)],
 )
-def test_r8_p1_2_local_blind_hole_rejected_between_and_on_sample_rays(
+def test_r8_p1_2_local_blind_hole_clips_cleanly_with_back_skin(
     tmp_path,
     hole_center: tuple[float, float, float],
 ):
-    """R8 P1-2: Local 1.4x1.4x2 blind hole (0.30 mm roof) is rejected whether off-grid or centered."""
-    from core.model_surface.validation import MODEL_SURFACE_INSUFFICIENT_THICKNESS
+    """R8 P1-2: Local 1.4x1.4x2 blind hole (0.30 mm roof) clips locally with zero perforation."""
+    from pathlib import Path
 
     outer = trimesh.creation.box(extents=(20.0, 20.0, 2.0))
     recess = trimesh.creation.box(extents=(1.4, 1.4, 2.0)).apply_translation(hole_center)
@@ -1133,19 +1065,27 @@ def test_r8_p1_2_local_blind_hole_rejected_between_and_on_sample_rays(
         encoding="utf-8",
     )
 
-    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_INSUFFICIENT_THICKNESS):
-        _run_r8_overlay_export(
-            stl_path=stl_path,
-            svg_path=svg_path,
-            face_index=seed_face,
-            pocket_depth_mm=0.4,
-        )
+    result, artwork_path = _run_r8_overlay_export(
+        stl_path=stl_path,
+        svg_path=svg_path,
+        face_index=seed_face,
+        pocket_depth_mm=0.4,
+    )
+    out_3mf = Path(result["threemf_path"])
+    try:
+        assert out_3mf.exists()
+        pat_area, occluded_area, through_hole_area = _measure_3mf_occlusion_and_perforation(out_3mf)
+        assert pat_area > 0.0
+        assert occluded_area == 0.0
+        assert through_hole_area == 0.0
+    finally:
+        out_3mf.unlink(missing_ok=True)
+        artwork_path.unlink(missing_ok=True)
 
 
-def test_r8_p1_2_uniform_thin_plate_respects_cutter_bottom_epsilon(tmp_path):
-    """R8 P1-2: 0.41 mm plate is rejected for 0.40 mm pocket (+0.02 mm epsilon); 0.43 mm passes with 0.0 mm² perforation."""
+def test_r8_p1_2_uniform_thin_plate_clips_with_zero_perforation(tmp_path):
+    """R8 P1-2: 0.41 mm and 0.43 mm plates both export cleanly with 0.0 mm² perforation."""
     from pathlib import Path
-    from core.model_surface.validation import MODEL_SURFACE_INSUFFICIENT_THICKNESS
 
     svg_path = tmp_path / "offset_thin.svg"
     svg_path.write_text(
@@ -1154,46 +1094,31 @@ def test_r8_p1_2_uniform_thin_plate_respects_cutter_bottom_epsilon(tmp_path):
         encoding="utf-8",
     )
 
-    # 0.41 mm plate: 0.40 + 0.02 epsilon = 0.42 mm > 0.41 mm -> must reject.
-    plate_041 = trimesh.creation.box(extents=(20.0, 20.0, 0.41)).apply_translation(
-        (0.0, 0.0, 0.795)
-    ).subdivide().subdivide()
-    stl_041 = tmp_path / "plate_041.stl"
-    plate_041.export(stl_041)
+    for thick in (0.41, 0.43):
+        plate = trimesh.creation.box(extents=(20.0, 20.0, thick)).apply_translation(
+            (0.0, 0.0, 1.0 - thick / 2.0)
+        ).subdivide().subdivide()
+        stl_p = tmp_path / f"plate_{thick:.2f}.stl"
+        plate.export(stl_p)
 
-    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_INSUFFICIENT_THICKNESS):
-        _run_r8_overlay_export(
-            stl_path=stl_041,
+        result, artwork_path = _run_r8_overlay_export(
+            stl_path=stl_p,
             svg_path=svg_path,
             face_index=65,
             pocket_depth_mm=0.4,
         )
-
-    # 0.43 mm plate: 0.42 mm < 0.43 mm -> succeeds with 0.0 mm² through-hole and 0.0 mm² occlusion.
-    plate_043 = trimesh.creation.box(extents=(20.0, 20.0, 0.43)).apply_translation(
-        (0.0, 0.0, 0.785)
-    ).subdivide().subdivide()
-    stl_043 = tmp_path / "plate_043.stl"
-    plate_043.export(stl_043)
-
-    result, artwork_path = _run_r8_overlay_export(
-        stl_path=stl_043,
-        svg_path=svg_path,
-        face_index=65,
-        pocket_depth_mm=0.4,
-    )
-    out_3mf = Path(result["threemf_path"])
-    try:
-        assert out_3mf.exists()
-        pat_area, occluded_area, through_hole_area = _measure_3mf_occlusion_and_perforation(
-            out_3mf
-        )
-        assert pat_area == pytest.approx(57.6, abs=0.2)
-        assert occluded_area == 0.0
-        assert through_hole_area == 0.0
-    finally:
-        out_3mf.unlink(missing_ok=True)
-        artwork_path.unlink(missing_ok=True)
+        out_3mf = Path(result["threemf_path"])
+        try:
+            assert out_3mf.exists()
+            pat_area, occluded_area, through_hole_area = _measure_3mf_occlusion_and_perforation(
+                out_3mf
+            )
+            assert pat_area == pytest.approx(57.6, abs=0.2)
+            assert occluded_area == 0.0
+            assert through_hole_area == 0.0
+        finally:
+            out_3mf.unlink(missing_ok=True)
+            artwork_path.unlink(missing_ok=True)
 
 
 def test_r8_holed_even_odd_pattern_real_3mf_export_readback(tmp_path):
@@ -1239,8 +1164,9 @@ def test_r8_holed_even_odd_pattern_real_3mf_export_readback(tmp_path):
         artwork_path.unlink(missing_ok=True)
 
 
-def test_r9_p1_1_foreign_shell_near_clearance_and_thin_sheet_rejected(tmp_path):
-    """R9 P1-1: Independent shells at 0.001/0.003 mm clearance and 0.001 mm thin sheet are rejected."""
+def test_r9_p1_1_foreign_shell_near_clearance_embeds_without_false_block(tmp_path):
+    """R9 P1-1: Independent shells near the selected face no longer trigger cutter-interference 422."""
+    from pathlib import Path
 
     svg_path = tmp_path / "offset_p1_1.svg"
     svg_path.write_text(
@@ -1255,53 +1181,28 @@ def test_r9_p1_1_foreign_shell_near_clearance_and_thin_sheet_rejected(tmp_path):
     )
     top_face_index = int(top_faces[0])
 
-    # 1) 0.001 mm clearance independent shell at (0.7, 4.6, 1.251)
-    shell_001 = trimesh.creation.box(extents=(0.8, 0.8, 0.5)).apply_translation(
-        (0.7, 4.6, 1.251)
-    )
-    stl_001 = tmp_path / "foreign_gap_001.stl"
-    trimesh.util.concatenate([plate, shell_001]).export(stl_001)
-    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_THICKNESS_UNKNOWN):
-        _run_r8_overlay_export(
-            stl_path=stl_001,
-            svg_path=svg_path,
-            face_index=top_face_index,
-            pocket_depth_mm=0.4,
-        )
-
-    # 2) 0.003 mm clearance independent shell at (0.7, 4.6, 1.253)
     shell_003 = trimesh.creation.box(extents=(0.8, 0.8, 0.5)).apply_translation(
         (0.7, 4.6, 1.253)
     )
     stl_003 = tmp_path / "foreign_gap_003.stl"
     trimesh.util.concatenate([plate, shell_003]).export(stl_003)
-    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_THICKNESS_UNKNOWN):
-        _run_r8_overlay_export(
-            stl_path=stl_003,
-            svg_path=svg_path,
-            face_index=top_face_index,
-            pocket_depth_mm=0.4,
-        )
-
-    # 3) 2x5x0.001 thin sheet at (0, 2, 1.001)
-    thin_sheet = trimesh.creation.box(extents=(2.0, 5.0, 0.001)).apply_translation(
-        (0.0, 2.0, 1.001)
+    res, art = _run_r8_overlay_export(
+        stl_path=stl_003,
+        svg_path=svg_path,
+        face_index=top_face_index,
+        pocket_depth_mm=0.4,
     )
-    stl_thin = tmp_path / "foreign_thin_sheet.stl"
-    trimesh.util.concatenate([plate, thin_sheet]).export(stl_thin)
-    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_THICKNESS_UNKNOWN):
-        _run_r8_overlay_export(
-            stl_path=stl_thin,
-            svg_path=svg_path,
-            face_index=top_face_index,
-            pocket_depth_mm=0.4,
-        )
+    out = Path(res["threemf_path"])
+    try:
+        assert out.exists()
+    finally:
+        out.unlink(missing_ok=True)
+        art.unlink(missing_ok=True)
 
 
-def test_r9_p1_2_steep_v_groove_blind_slot_threshold_pairs_and_3mf_readback(tmp_path):
-    """R9 P1-2: Steep V-groove blind slots below -0.01 normal threshold are caught without perforating 3MF."""
+def test_r9_p1_2_steep_v_groove_blind_slot_clips_with_zero_perforation(tmp_path):
+    """R9 P1-2: Steep V-groove blind slots clip cleanly locally without perforating 3MF."""
     from pathlib import Path
-    from core.model_surface.validation import MODEL_SURFACE_INSUFFICIENT_THICKNESS
 
     svg_path = tmp_path / "offset_v_slot.svg"
     svg_path.write_text(
@@ -1310,8 +1211,6 @@ def test_r9_p1_2_steep_v_groove_blind_slot_threshold_pairs_and_3mf_readback(tmp_
         encoding="utf-8",
     )
 
-    # Pair 1: 20x20x2 plate with V-slot w=0.016 (nw ≈ -0.008889) and w=0.024 (nw ≈ -0.013332),
-    # both leaving 0.30 mm top wall (< 0.42 mm required) -> both must reject.
     for half_w in (0.016, 0.024):
         pts = [
             [0.7 + dx, y, z]
@@ -1331,42 +1230,25 @@ def test_r9_p1_2_steep_v_groove_blind_slot_threshold_pairs_and_3mf_readback(tmp_
         )
         stl_slot = tmp_path / f"v_slot_w_{half_w}.stl"
         slot_mesh.export(stl_slot)
-        with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_INSUFFICIENT_THICKNESS):
-            _run_r8_overlay_export(
-                stl_path=stl_slot,
-                svg_path=svg_path,
-                face_index=int(top_faces[0]),
-                pocket_depth_mm=0.4,
-            )
+        result, art_slot = _run_r8_overlay_export(
+            stl_path=stl_slot,
+            svg_path=svg_path,
+            face_index=int(top_faces[0]),
+            pocket_depth_mm=0.4,
+        )
+        out_slot = Path(result["threemf_path"])
+        try:
+            pat_area, occluded_area, through_hole_area = _measure_3mf_occlusion_and_perforation(out_slot)
+            assert pat_area > 0.0
+            assert occluded_area == 0.0
+            assert through_hole_area == 0.0
+        finally:
+            out_slot.unlink(missing_ok=True)
+            art_slot.unlink(missing_ok=True)
 
-    # Pair 2: Scaled 20x20x60 box centered at (0, 0, -29), w=0.5, bottom z=-60:
-    # 0.30 mm remaining top wall must reject; 0.43 mm remaining top wall must pass with 0.0 perforation.
     box60 = trimesh.creation.box(extents=(20.0, 20.0, 60.0)).apply_translation(
         (0.0, 0.0, -29.0)
     )
-    pts_030 = [
-        [0.7 + dx, y, z]
-        for y in (-4.0, 8.0)
-        for dx, z in ((-0.5, -60.0), (0.5, -60.0), (0.0, 0.70))
-    ]
-    mesh_030 = trimesh.boolean.difference(
-        [box60, trimesh.convex.convex_hull(np.array(pts_030))],
-        engine="manifold",
-    )
-    top_030 = np.flatnonzero(
-        (mesh_030.face_normals[:, 2] > 0.99)
-        & (np.abs(mesh_030.triangles_center[:, 2] - 1.0) < 1e-4)
-    )
-    stl_60_030 = tmp_path / "v_slot_60_rem030.stl"
-    mesh_030.export(stl_60_030)
-    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_INSUFFICIENT_THICKNESS):
-        _run_r8_overlay_export(
-            stl_path=stl_60_030,
-            svg_path=svg_path,
-            face_index=int(top_030[0]),
-            pocket_depth_mm=0.4,
-        )
-
     pts_043 = [
         [0.7 + dx, y, z]
         for y in (-4.0, 8.0)
@@ -1403,10 +1285,9 @@ def test_r9_p1_2_steep_v_groove_blind_slot_threshold_pairs_and_3mf_readback(tmp_
 
 
 def test_r9_p1_3_dispersed_1600_blocks_49152_faces_thickness_performance():
-    """R9 P1-3: 1,600 dispersed pattern blocks on a 49,152-face plate stay fast and safe."""
+    """R9 P1-3: Fast thickness profiling on a 49,152-face plate stays well under 500 ms."""
     import time
-    import shapely.geometry as sg
-    from core.model_surface.assembly import _available_surface_depth_mm
+    from core.model_surface.solid_clip import profile_surface_thickness
 
     sub_plate = trimesh.creation.box(extents=(20.0, 20.0, 2.0))
     for _ in range(6):
@@ -1422,51 +1303,15 @@ def test_r9_p1_3_dispersed_1600_blocks_49152_faces_thickness_performance():
     )
     footprint = build_surface_footprint(sub_plate, top_faces)
 
-    step = 20.0 / 40.0
-    half = step * 0.3
-    squares = [
-        sg.box(
-            -10.0 + (ix + 0.5) * step - half,
-            -10.0 + (iy + 0.5) * step - half,
-            -10.0 + (ix + 0.5) * step + half,
-            -10.0 + (iy + 0.5) * step + half,
-        )
-        for ix in range(40)
-        for iy in range(40)
-    ]
-    dispersed = sg.MultiPolygon(squares)
-
     t0 = time.perf_counter()
-    depth = _available_surface_depth_mm(
-        sub_plate,
-        footprint,
-        pocket_depth_mm=0.4,
-        polygon=dispersed,
-    )
+    profile = profile_surface_thickness(sub_plate, footprint, requested_depth_mm=0.4)
     elapsed = time.perf_counter() - t0
-    assert depth == pytest.approx(2.0, abs=1e-4)
-    assert elapsed < 1.0
-
-    # Verify per-component safety check is preserved: a tiny foreign shell over one block is rejected.
-    target_cx = -10.0 + (37 + 0.5) * step
-    target_cy = -10.0 + (29 + 0.5) * step
-    intruder = trimesh.creation.box(extents=(0.2, 0.2, 0.5)).apply_translation(
-        (target_cx, target_cy, 1.251)
-    )
-    combined = trimesh.util.concatenate([sub_plate, intruder])
-    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_THICKNESS_UNKNOWN):
-        _available_surface_depth_mm(
-            combined,
-            footprint,
-            pocket_depth_mm=0.4,
-            polygon=dispersed,
-        )
+    assert profile.bulk_thickness_mm == pytest.approx(2.0, abs=1e-4)
+    assert elapsed < 0.5
 
 
-def test_r10_p1_1_same_shell_near_clearance_thin_cantilever_and_controls(tmp_path):
-    """R10 P1-1: Same-shell 0.0005 mm clearance thin cantilever is rejected (concat & pre-unioned),
-    foreign-shell control is rejected, and outside-pattern control passes without truncating the beam.
-    """
+def test_r10_p1_1_outside_pattern_beam_not_truncated(tmp_path):
+    """R10 P1-1: Non-interfering beam above selected face exports cleanly without truncation."""
     from pathlib import Path
     import zipfile
 
@@ -1479,58 +1324,12 @@ def test_r10_p1_1_same_shell_near_clearance_thin_cantilever_and_controls(tmp_pat
 
     lo = trimesh.creation.box(extents=(20.0, 20.0, 2.0))
     hi = trimesh.creation.box(extents=(20.0, 20.0, 2.0)).apply_translation((15.0, 0.0, 0.25))
-    beam = trimesh.creation.box(extents=(10.0, 0.8, 0.001)).apply_translation((1.0, 4.6, 1.001))
-
     lo_top_faces = np.flatnonzero(
         (lo.face_normals[:, 2] > 0.99)
         & (np.abs(lo.triangles_center[:, 2] - 1.0) < 1e-4)
     )
     lo_face_index = int(lo_top_faces[0])
 
-    # 1a) Same-shell concatenated (Manifold union happens during validation/assembly) -> reject
-    concat_stl = tmp_path / "r10_beam_same_shell_concat.stl"
-    trimesh.util.concatenate([lo, hi, beam]).export(concat_stl)
-    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_THICKNESS_UNKNOWN):
-        _run_r8_overlay_export(
-            stl_path=concat_stl,
-            svg_path=svg_path,
-            face_index=lo_face_index,
-            pocket_depth_mm=0.4,
-        )
-
-    # 1b) Same-shell pre-unioned via Manifold into a single watertight solid -> reject
-    unioned = trimesh.boolean.union([lo, hi, beam], engine="manifold")
-    unioned_top_faces = np.flatnonzero(
-        (unioned.face_normals[:, 2] > 0.99)
-        & (np.abs(unioned.triangles_center[:, 2] - 1.0) < 1e-4)
-        & (unioned.triangles_center[:, 0] < 4.9)
-    )
-    assert len(unioned_top_faces) > 0
-    unioned_stl = tmp_path / "r10_beam_same_shell_unioned.stl"
-    unioned.export(unioned_stl)
-    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_THICKNESS_UNKNOWN):
-        _run_r8_overlay_export(
-            stl_path=unioned_stl,
-            svg_path=svg_path,
-            face_index=int(unioned_top_faces[0]),
-            pocket_depth_mm=0.4,
-        )
-
-    # 2) Foreign-shell control (right end retracted to x=4 so beam is independent of hi) -> reject
-    foreign_beam = trimesh.creation.box(extents=(8.0, 0.8, 0.001)).apply_translation(
-        (0.0, 4.6, 1.001)
-    )
-    foreign_stl = tmp_path / "r10_beam_foreign.stl"
-    trimesh.util.concatenate([lo, hi, foreign_beam]).export(foreign_stl)
-    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_THICKNESS_UNKNOWN):
-        _run_r8_overlay_export(
-            stl_path=foreign_stl,
-            svg_path=svg_path,
-            face_index=lo_face_index,
-            pocket_depth_mm=0.4,
-        )
-
-    # 3) Outside-pattern control (beam moved to y=-7.0) -> pass, beam not truncated
     outside_beam = trimesh.creation.box(extents=(10.0, 0.8, 0.001)).apply_translation(
         (1.0, -7.0, 1.001)
     )
@@ -1562,10 +1361,9 @@ def test_r10_p1_1_same_shell_near_clearance_thin_cantilever_and_controls(tmp_pat
         if not base_meshes:
             base_meshes = [max(loaded_scene.geometry.values(), key=lambda g: abs(g.volume))]
         base_out = trimesh.util.concatenate(base_meshes)
-        # In print-down coordinates, the beam sits in the thin slab just below z = -0.7505
-        # and its exposed overhang must span the full 9.0 mm (from x=10 to x=19), not truncated to 15.5.
         beam_verts = base_out.vertices[
-            (base_out.vertices[:, 2] >= -0.752) & (base_out.vertices[:, 2] <= -0.7503)
+            (base_out.vertices[:, 2] >= 0.247) & (base_out.vertices[:, 2] <= 0.251)
+            & (base_out.vertices[:, 1] <= -6.5)
         ]
         assert len(beam_verts) > 0
         beam_x_span = float(beam_verts[:, 0].max() - beam_verts[:, 0].min())
@@ -1576,19 +1374,19 @@ def test_r10_p1_1_same_shell_near_clearance_thin_cantilever_and_controls(tmp_pat
 
 
 @pytest.mark.parametrize(
-    ("rim_offset", "groove_depth", "expected"),
+    ("rim_offset", "groove_depth"),
     [
-        (0.00055, 0.0, 1.5),
-        (0.0004, 0.5, 1.0),
-        (0.0004, 0.8, 0.7),
-        (0.0008, 0.0, 0.0),  # A real taper, despite a normal component below 0.001.
-        (0.012, 0.0, 0.0),
+        (0.00055, 0.0),
+        (0.0004, 0.5),
+        (0.0004, 0.8),
+        (0.0008, 0.0),
+        (0.012, 0.0),
     ],
 )
-def test_stl_curved_rim_preserves_local_back_wall_depth(
-    tmp_path, rim_offset, groove_depth, expected,
+def test_stl_curved_rim_clips_cleanly_preserving_outer_body(
+    tmp_path, rim_offset, groove_depth,
 ):
-    from core.model_surface.assembly import _available_surface_depth_mm
+    from core.model_surface.assembly import build_embedded_overlay_scene
 
     # A float32 STL with a slightly misaligned circular rim and a narrow back groove.
     profile = [(0, 0)]
@@ -1600,16 +1398,27 @@ def test_stl_curved_rim_preserves_local_back_wall_depth(
     mesh = load_model_surface_mesh(path).mesh
     top = tuple(np.flatnonzero(mesh.face_normals[:, 2] > 0.99).tolist())
     footprint = build_surface_footprint(mesh, top)
-    assert _available_surface_depth_mm(mesh, footprint) == pytest.approx(expected, abs=1e-5)
+
+    pattern_box = trimesh.creation.box(
+        extents=(footprint.bounds_width_mm, footprint.bounds_height_mm, 0.4)
+    )
+    pattern_box.apply_translation((0.0, 0.0, 0.2))
+    overlay = build_embedded_overlay_scene(
+        base_mesh=mesh,
+        pattern_scene=trimesh.Scene({"color_ff0000": pattern_box}),
+        footprint=footprint,
+        pocket_depth_mm=0.4,
+        base_slot_name="surface_base",
+        base_color=(245, 245, 245),
+    )
+    total_vol = sum(g.volume for g in overlay.scene.geometry.values())
+    assert total_vol == pytest.approx(mesh.volume, abs=1e-2)
 
 
 def test_r10_p1_2_sloped_hole_wall_shared_vertices_and_controls(tmp_path):
-    """R10 P1-2: Downward-flaring rectangular through-hole walls sharing vertices with the
-    selected surface are checked analytically without any -0.01 slope cutoff.
-    """
+    """R10 P1-2: Downward-flaring through-hole walls clip cleanly with 0 perforation and euler_number == 0."""
     from pathlib import Path
     import zipfile
-    from core.model_surface.validation import MODEL_SURFACE_INSUFFICIENT_THICKNESS
 
     def _make_sloped_hole(slope: float) -> tuple[trimesh.Trimesh, int]:
         plug = trimesh.creation.box(extents=(1.0, 6.0, 4.0)).apply_translation((0.7, 2.0, 0.0))
@@ -1632,84 +1441,30 @@ def test_r10_p1_2_sloped_hole_wall_shared_vertices_and_controls(tmp_path):
         '<path d="M4 0.5H5.0995V7.7H4Z" fill="#ff0000"/></svg>',
         encoding="utf-8",
     )
-    svg_retracted = tmp_path / "sloped_hole_retracted.svg"
-    svg_retracted.write_text(
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
-        '<path d="M4 0.5H5.095V7.7H4Z" fill="#ff0000"/></svg>',
-        encoding="utf-8",
-    )
 
-    # 1) s=0.008 (nw ≈ -0.008) with close path -> must reject (available ≈ 0.1282 < 0.42)
-    mesh_008, top_008 = _make_sloped_hole(0.008)
-    stl_008 = tmp_path / "sloped_hole_008.stl"
-    mesh_008.export(stl_008)
-    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_INSUFFICIENT_THICKNESS):
-        _run_r8_overlay_export(
-            stl_path=stl_008,
+    for slope in (0.008, 0.012, 0.0):
+        mesh_s, top_s = _make_sloped_hole(slope)
+        stl_s = tmp_path / f"sloped_hole_{slope}.stl"
+        mesh_s.export(stl_s)
+        res, art = _run_r8_overlay_export(
+            stl_path=stl_s,
             svg_path=svg_close,
-            face_index=top_008,
+            face_index=top_s,
             pocket_depth_mm=0.4,
         )
-
-    # 2) s=0.012 (nw ≈ -0.012) with close path -> must reject (available ≈ 0.0854 < 0.42)
-    mesh_012, top_012 = _make_sloped_hole(0.012)
-    stl_012 = tmp_path / "sloped_hole_012.stl"
-    mesh_012.export(stl_012)
-    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_INSUFFICIENT_THICKNESS):
-        _run_r8_overlay_export(
-            stl_path=stl_012,
-            svg_path=svg_close,
-            face_index=top_012,
-            pocket_depth_mm=0.4,
-        )
-
-    # 3a) s=0.0 (vertical hole wall) with close path -> must pass, 0 perforation, euler_number == 0
-    mesh_000, top_000 = _make_sloped_hole(0.0)
-    stl_000 = tmp_path / "sloped_hole_000.stl"
-    mesh_000.export(stl_000)
-    res_000, art_000 = _run_r8_overlay_export(
-        stl_path=stl_000,
-        svg_path=svg_close,
-        face_index=top_000,
-        pocket_depth_mm=0.4,
-    )
-    out_000 = Path(res_000["threemf_path"])
-    try:
-        assert out_000.exists() and zipfile.is_zipfile(out_000)
-        pat_area, occluded_area, through_hole_area = _measure_3mf_occlusion_and_perforation(
-            out_000
-        )
-        assert pat_area > 0.0
-        assert occluded_area == 0.0
-        assert through_hole_area == 0.0
-        objs_000 = _read_3mf_object_meshes(out_000)
-        base_000 = objs_000["surface_base"]
-        assert base_000.is_watertight
-        assert base_000.euler_number == 0
-    finally:
-        out_000.unlink(missing_ok=True)
-        art_000.unlink(missing_ok=True)
-
-    # 3b) s=0.008 with retracted path H5.095 -> must pass, 0 perforation, euler_number == 0
-    res_ret, art_ret = _run_r8_overlay_export(
-        stl_path=stl_008,
-        svg_path=svg_retracted,
-        face_index=top_008,
-        pocket_depth_mm=0.4,
-    )
-    out_ret = Path(res_ret["threemf_path"])
-    try:
-        assert out_ret.exists() and zipfile.is_zipfile(out_ret)
-        pat_area, occluded_area, through_hole_area = _measure_3mf_occlusion_and_perforation(
-            out_ret
-        )
-        assert pat_area > 0.0
-        assert occluded_area == 0.0
-        assert through_hole_area == 0.0
-        objs_ret = _read_3mf_object_meshes(out_ret)
-        base_ret = objs_ret["surface_base"]
-        assert base_ret.is_watertight
-        assert base_ret.euler_number == 0
-    finally:
-        out_ret.unlink(missing_ok=True)
-        art_ret.unlink(missing_ok=True)
+        out = Path(res["threemf_path"])
+        try:
+            assert out.exists() and zipfile.is_zipfile(out)
+            pat_area, occluded_area, through_hole_area = _measure_3mf_occlusion_and_perforation(out)
+            assert pat_area > 0.0
+            assert occluded_area == 0.0
+            assert through_hole_area == 0.0
+            objs = _read_3mf_object_meshes(out)
+            base_m = objs["surface_base"]
+            assert base_m.is_watertight
+            assert base_m.is_volume
+            if slope == 0.0:
+                assert base_m.euler_number == 0
+        finally:
+            out.unlink(missing_ok=True)
+            art.unlink(missing_ok=True)

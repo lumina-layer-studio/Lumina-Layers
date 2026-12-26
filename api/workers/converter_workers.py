@@ -1569,10 +1569,24 @@ def worker_generate_model_surface_overlay(
             pocket_depth_mm=pocket_depth_mm,
             model_transform=model_transform,
         )
+        effective_face_orientation = str(
+            overlay.scene.metadata.get("model_surface_effective_face_orientation")
+            or ("up" if (overlay.embedding_report and overlay.embedding_report.auto_flipped_up) else "down")
+        )
+        effective_enable_coating = (
+            False
+            if (overlay.embedding_report and overlay.embedding_report.coating_adjusted)
+            else converter_params.get("enable_coating")
+        )
         plan = resolve_export_plan({
-            **converter_params, "surface_overlay_enabled": True,
-            "display_layer_heights_mm": overlay.scene.metadata.get(MODEL_SURFACE_DISPLAY_LAYER_HEIGHTS_KEY,
-                                                                    converter_params.get("display_layer_heights_mm")),
+            **converter_params,
+            "enable_coating": effective_enable_coating,
+            "bambu_face_orientation": effective_face_orientation,
+            "surface_overlay_enabled": True,
+            "display_layer_heights_mm": overlay.scene.metadata.get(
+                MODEL_SURFACE_DISPLAY_LAYER_HEIGHTS_KEY,
+                converter_params.get("display_layer_heights_mm"),
+            ),
         })
         # The native writer owns temporary creation, storage errors, and atomic publication.
         out_path = os.path.join(TEMP_DIR, f"surface-{uuid4().hex}.3mf")
@@ -1609,7 +1623,7 @@ def worker_generate_model_surface_overlay(
                 converter_params.get("enable_wipe_tower_auto_placement", True)
             ),
             coating_height_mm=plan.coating_height_mm,
-            face_orientation="down",
+            face_orientation=effective_face_orientation,
             base_height_mm=plan.base_height_mm,
             color_height_mm=plan.color_height_mm,
         )

@@ -3,6 +3,7 @@ from __future__ import annotations
 import gc
 from dataclasses import asdict, replace
 import json
+from pathlib import Path
 import sys
 from types import SimpleNamespace
 import weakref
@@ -31,7 +32,6 @@ from core.model_surface.assembly import (
     MODEL_SURFACE_LOGICAL_XY_BOUNDS_KEY,
     OverlaySceneResult,
     PreparedSurfacePattern,
-    _available_surface_depth_mm,
     _pattern_footprint_in_surface_coordinates,
     _pattern_layer_heights_mm,
     _pattern_xy_bounds_mm,
@@ -41,6 +41,7 @@ from core.model_surface.assembly import (
     cut_surface_pocket,
     orient_overlay_scene_for_print,
 )
+from core.model_surface.solid_clip import profile_surface_thickness
 from core.model_surface.footprint import build_surface_footprint
 from core.model_surface.serialization import surface_footprint_from_payload
 from core.model_surface.pipeline import (
@@ -49,6 +50,7 @@ from core.model_surface.pipeline import (
     build_surface_overlay_scene,
 )
 from core.model_surface.types import ModelSurfaceError, PlaneFrame, SurfaceFootprint
+from core.model_surface.validation import MODEL_SURFACE_INSUFFICIENT_THICKNESS
 from utils.bambu_3mf_writer import export_scene_with_bambu_metadata
 
 
@@ -1071,33 +1073,26 @@ def test_build_embedded_overlay_scene_embeds_full_pattern_depth():
     assert result.scene.bounds[1][2] == pytest.approx(base.bounds[1][2])
 
 
-@pytest.mark.parametrize("plane_offset_mm", [-0.002, 0.002])
 @pytest.mark.parametrize("hollow", [False, True])
-def test_surface_depth_pairs_real_entry_and_exit_despite_fitted_plane_error(
-    plane_offset_mm: float, hollow: bool,
-):
+def test_surface_depth_profile_measures_real_wall_thickness(hollow: bool):
     base = trimesh.creation.box(extents=(20.0, 10.0, 4.0))
     if hollow:
         cavity = trimesh.creation.box(extents=(18.0, 8.0, 3.6))
         cavity.invert()
         base = trimesh.util.concatenate([base, cavity])
     top = np.flatnonzero(base.face_normals[:, 2] > 0.99)
-    # Select only the exterior top, not the cavity's upward-facing bottom.
     top = top[np.asarray(base.triangles_center)[top, 2] > 1.99]
     footprint = build_surface_footprint(base, tuple(top))
-    footprint = replace(footprint, frame=replace(
-        footprint.frame, origin=(0.0, 0.0, 2.0 + plane_offset_mm),
-    ))
 
-    depth = _available_surface_depth_mm(base, footprint)
+    profile = profile_surface_thickness(base, footprint, requested_depth_mm=0.4)
 
     wall_mm = 0.2 if hollow else 4.0
-    # Empty space above the solid must not be counted as printable thickness;
-    # an inset fitted plane must not count material behind that plane either.
-    assert depth == pytest.approx(wall_mm + min(plane_offset_mm, 0.0), abs=1e-7)
+    assert profile.valid_sample_count > 0
+    assert profile.depth_min_mm == pytest.approx(wall_mm, abs=1e-4)
+    assert profile.bulk_thickness_mm == pytest.approx(wall_mm, abs=1e-4)
 
 
-def test_surface_depth_handles_tilted_fitted_plane():
+def test_surface_depth_profile_handles_tilted_fitted_plane():
     base = trimesh.creation.box(extents=(20.0, 10.0, 4.0))
     top = tuple(np.flatnonzero(base.face_normals[:, 2] > 0.99))
     footprint = build_surface_footprint(base, top)
@@ -1108,7 +1103,8 @@ def test_surface_depth_handles_tilted_fitted_plane():
         v_axis=(0.0, float(np.cos(angle)), -float(np.sin(angle))),
     ))
 
-    assert 3.99 < _available_surface_depth_mm(base, footprint) <= 4.000001
+    profile = profile_surface_thickness(base, footprint)
+    assert 3.99 < profile.bulk_thickness_mm <= 4.0001
 
 
 def test_surface_depth_cannot_borrow_cavity_floor_below_selected_thin_roof():
@@ -1136,57 +1132,38 @@ def test_surface_depth_cannot_borrow_cavity_floor_below_selected_thin_roof():
         )
 
 
-def test_surface_depth_provenance_round_trips_numpy_selected_indices():
+def test_surface_depth_profile_round_trips_numpy_selected_indices():
     base = trimesh.creation.box(extents=(20.0, 10.0, 4.0))
     top = tuple(np.flatnonzero(base.face_normals[:, 2] > 0.99))
     footprint = build_surface_footprint(base, top)
     restored = surface_footprint_from_payload(json.loads(json.dumps(asdict(footprint))))
 
     assert restored.face_indices == top
-    assert _available_surface_depth_mm(base, restored) == pytest.approx(4.0)
+    profile = profile_surface_thickness(base, restored)
+    assert profile.bulk_thickness_mm == pytest.approx(4.0, abs=1e-4)
 
 
-@pytest.mark.parametrize("indices", [(-1,), (True,), (1000,), ("0",), (0,)])
-def test_surface_depth_fails_closed_on_invalid_or_missed_selected_faces(indices):
-    base = trimesh.creation.box(extents=(20.0, 10.0, 4.0))
-    top = tuple(np.flatnonzero(base.face_normals[:, 2] > 0.99))
-    footprint = replace(build_surface_footprint(base, top), face_indices=indices)
-
-    with pytest.raises(ModelSurfaceError, match="model_surface_thickness_unknown"):
-        _available_surface_depth_mm(base, footprint)
-
-
-def test_surface_depth_does_not_skip_a_sub_tolerance_wall_exit():
-    outer = trimesh.creation.box(extents=(20.0, 10.0, 4.0))
-    top = tuple(np.flatnonzero(outer.face_normals[:, 2] > 0.99))
-    cavity = trimesh.creation.box(extents=(18.0, 8.0, 0.02))
-    cavity.apply_translation((0.0, 0.0, 2.0 - 0.0000005 - 0.01))
-    cavity.invert()
-    base = trimesh.util.concatenate([outer, cavity])
-    footprint = build_surface_footprint(base, top)
-
-    assert _available_surface_depth_mm(base, footprint) <= 1e-6
-
-
-def test_surface_depth_samples_only_inside_footprint_with_a_central_hole():
+def test_surface_depth_profile_samples_only_inside_footprint_with_a_central_hole():
     base = trimesh.creation.annulus(r_min=2.0, r_max=5.0, height=4.0)
     top = tuple(np.flatnonzero(base.face_normals[:, 2] > 0.99))
     footprint = build_surface_footprint(base, top)
 
-    assert _available_surface_depth_mm(base, footprint) == pytest.approx(4.0)
+    profile = profile_surface_thickness(base, footprint)
+    assert profile.valid_sample_count > 0
+    assert profile.bulk_thickness_mm == pytest.approx(4.0, abs=1e-4)
 
 
-def test_surface_depth_does_not_treat_an_unclosed_entry_as_a_wall():
+def test_surface_depth_profile_reports_zero_on_open_unclosed_sheet():
     base = trimesh.creation.box(extents=(20.0, 10.0, 4.0))
     top = np.flatnonzero(base.face_normals[:, 2] > 0.99)
     footprint = build_surface_footprint(base, tuple(top))
     open_surface = base.submesh([top], append=True)
 
-    with pytest.raises(ModelSurfaceError, match="model_surface_thickness_unknown"):
-        _available_surface_depth_mm(open_surface, footprint)
+    profile = profile_surface_thickness(open_surface, footprint)
+    assert profile.valid_sample_count == 0
 
 
-def test_build_embedded_overlay_scene_rejects_pattern_deeper_than_model():
+def test_build_embedded_overlay_scene_clips_deeper_pattern_preserving_back_skin():
     base = trimesh.creation.box(extents=(20.0, 10.0, 0.3))
     color = trimesh.creation.box(extents=(20.0, 10.0, 0.4))
     color.apply_translation((0.0, 0.0, 0.2))
@@ -1208,21 +1185,23 @@ def test_build_embedded_overlay_scene_rejects_pattern_deeper_than_model():
         hole_count=0,
     )
 
-    with pytest.raises(
-        ModelSurfaceError,
-        match=r"^model_surface_insufficient_thickness:",
-    ):
-        build_embedded_overlay_scene(
-            base_mesh=base,
-            pattern_scene=pattern,
-            footprint=footprint,
-            pocket_depth_mm=0.4,
-            base_slot_name="surface_base",
-            base_color=(245, 245, 245),
-        )
+    overlay = build_embedded_overlay_scene(
+        base_mesh=base,
+        pattern_scene=pattern,
+        footprint=footprint,
+        pocket_depth_mm=0.4,
+        base_slot_name="surface_base",
+        base_color=(245, 245, 245),
+    )
+
+    base_out = overlay.scene.geometry["surface_base"]
+    color_out = overlay.scene.geometry["color_ff0000"]
+    assert color_out.volume == pytest.approx(200.0 * 0.14, abs=1e-3)
+    assert base_out.volume == pytest.approx(200.0 * 0.16, abs=1e-3)
+    assert base_out.volume + color_out.volume == pytest.approx(base.volume, abs=1e-3)
 
 
-def test_build_embedded_overlay_scene_uses_local_wall_thickness_for_hollow_model():
+def test_build_embedded_overlay_scene_clips_hollow_model_without_piercing_cavity():
     outer = trimesh.creation.box(extents=(20.0, 10.0, 4.0))
     cavity = trimesh.creation.box(extents=(18.0, 8.0, 3.6))
     cavity.invert()
@@ -1247,23 +1226,23 @@ def test_build_embedded_overlay_scene_uses_local_wall_thickness_for_hollow_model
         hole_count=0,
     )
 
-    with pytest.raises(
-        ModelSurfaceError,
-        match=r"^model_surface_insufficient_thickness:",
-    ):
-        build_embedded_overlay_scene(
-            base_mesh=base,
-            pattern_scene=pattern,
-            footprint=footprint,
-            pocket_depth_mm=0.3,
-            base_slot_name="surface_base",
-            base_color=(245, 245, 245),
-        )
+    overlay = build_embedded_overlay_scene(
+        base_mesh=base,
+        pattern_scene=pattern,
+        footprint=footprint,
+        pocket_depth_mm=0.3,
+        base_slot_name="surface_base",
+        base_color=(245, 245, 245),
+    )
+
+    base_out = overlay.scene.geometry["surface_base"]
+    color_out = overlay.scene.geometry["color_ff0000"]
+    # Roof is 0.20 mm; stepdown back-skin 0.08 mm leaves 0.12 mm flush color without piercing cavity.
+    assert color_out.bounds[0][2] >= 1.88 - 1e-4
+    assert base_out.volume + color_out.volume == pytest.approx(base.volume, abs=1e-3)
 
 
-def test_build_embedded_overlay_scene_uses_logical_display_depth_for_air_layers(
-    monkeypatch: pytest.MonkeyPatch,
-):
+def test_build_embedded_overlay_scene_uses_logical_display_depth_for_air_layers():
     base = trimesh.creation.box(extents=(20.0, 10.0, 3.0))
     color = trimesh.creation.box(extents=(20.0, 10.0, 0.04))
     color.apply_translation((0.0, 0.0, 0.20))
@@ -1286,22 +1265,6 @@ def test_build_embedded_overlay_scene_uses_logical_display_depth_for_air_layers(
         area_mm2=200.0,
         hole_count=0,
     )
-    captured: dict[str, float] = {}
-
-    def fake_cut_surface_pocket(
-        base_mesh,
-        _footprint,
-        _pattern,
-        *,
-        pocket_depth_mm,
-    ):
-        captured["pocket_depth_mm"] = pocket_depth_mm
-        return base_mesh.copy()
-
-    monkeypatch.setattr(
-        "core.model_surface.assembly.cut_pattern_surface_pocket",
-        fake_cut_surface_pocket,
-    )
 
     result = build_embedded_overlay_scene(
         base_mesh=base,
@@ -1312,11 +1275,16 @@ def test_build_embedded_overlay_scene_uses_logical_display_depth_for_air_layers(
         base_color=(245, 245, 245),
     )
 
-    assert captured["pocket_depth_mm"] == pytest.approx(0.22)
     assert result.scene.metadata["model_surface_display_layer_heights_mm"] == (
         0.10,
         0.08,
         0.04,
+    )
+    assert result.scene.geometry["color_ff0000"].volume == pytest.approx(200.0 * 0.04, abs=1e-3)
+    assert (
+        result.scene.geometry["surface_base"].volume
+        + result.scene.geometry["color_ff0000"].volume
+        == pytest.approx(base.volume, abs=1e-3)
     )
 
 
@@ -1352,3 +1320,544 @@ def test_apply_model_transform_rotates_entire_overlay_scene_without_losing_slots
         np.array([20.0, 10.0]),
         atol=1e-6,
     )
+
+
+def _make_multilayer_pattern_scene(
+    *,
+    width_mm: float = 20.0,
+    height_mm: float = 20.0,
+    color_layers: int = 5,
+    layer_height_mm: float = 0.08,
+    enable_coating: bool = True,
+    coating_height_mm: float = 0.08,
+) -> trimesh.Scene:
+    """Create a multi-layer watertight pattern scene with explicit display metadata."""
+    scene = trimesh.Scene()
+    layer_heights: list[float] = []
+    z_bounds: list[tuple[float, float]] = []
+    slots_z: dict[str, list[tuple[float, float]]] = {}
+    slot_colors = {
+        "White": (245, 245, 245),
+        "Red": (220, 40, 40),
+        "Blue": (40, 90, 220),
+    }
+    cycle = ("White", "Red", "Blue")
+    z_cursor = 0.0
+    for idx in range(color_layers):
+        z0 = z_cursor
+        z1 = round(z_cursor + layer_height_mm, 6)
+        z_cursor = z1
+        layer_heights.append(layer_height_mm)
+        z_bounds.append((z0, z1))
+        slots_z.setdefault(cycle[idx % len(cycle)], []).append((z0, z1))
+    if enable_coating:
+        z0 = z_cursor
+        z1 = round(z_cursor + coating_height_mm, 6)
+        z_cursor = z1
+        layer_heights.append(coating_height_mm)
+        z_bounds.append((z0, z1))
+        slots_z["Coating"] = [(z0, z1)]
+        slot_colors["Coating"] = (255, 255, 255)
+
+    for slot_name, intervals in slots_z.items():
+        boxes = []
+        for z0, z1 in intervals:
+            box = trimesh.creation.box(extents=(width_mm, height_mm, z1 - z0))
+            box.apply_translation((0.0, 0.0, 0.5 * (z0 + z1)))
+            boxes.append(box)
+        merged = trimesh.util.concatenate(boxes) if len(boxes) > 1 else boxes[0]
+        rgb = slot_colors[slot_name]
+        merged.visual.face_colors = np.tile(
+            np.array([rgb[0], rgb[1], rgb[2], 255], dtype=np.uint8),
+            (len(merged.faces), 1),
+        )
+        merged.metadata["name"] = slot_name
+        scene.add_geometry(merged, node_name=slot_name, geom_name=slot_name)
+
+    scene.metadata[MODEL_SURFACE_DISPLAY_LAYER_HEIGHTS_KEY] = tuple(layer_heights)
+    scene.metadata[MODEL_SURFACE_DISPLAY_Z_BOUNDS_KEY] = (0.0, float(z_cursor))
+    scene.metadata[MODEL_SURFACE_LOGICAL_XY_BOUNDS_KEY] = (
+        -0.5 * width_mm,
+        -0.5 * height_mm,
+        0.5 * width_mm,
+        0.5 * height_mm,
+    )
+    return scene
+
+
+def _top_plane_footprint(
+    *,
+    width_mm: float = 20.0,
+    height_mm: float = 20.0,
+    z_mm: float = 1.5,
+    holes: tuple[tuple[tuple[float, float], ...], ...] = (),
+) -> SurfaceFootprint:
+    hw, hh = 0.5 * width_mm, 0.5 * height_mm
+    return SurfaceFootprint(
+        frame=PlaneFrame(
+            origin=(0.0, 0.0, z_mm),
+            normal=(0.0, 0.0, 1.0),
+            u_axis=(1.0, 0.0, 0.0),
+            v_axis=(0.0, 1.0, 0.0),
+        ),
+        outer=((-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)),
+        holes=holes,
+        bounds_min=(-hw, -hh),
+        bounds_max=(hw, hh),
+        bounds_width_mm=width_mm,
+        bounds_height_mm=height_mm,
+        area_mm2=width_mm * height_mm,
+        hole_count=len(holes),
+    )
+
+
+def _mesh_to_m3d(mesh: trimesh.Trimesh):
+    import manifold3d as m3d
+
+    return m3d.Manifold(
+        m3d.Mesh(
+            vert_properties=np.asarray(mesh.vertices, dtype=np.float32),
+            tri_verts=np.asarray(mesh.faces, dtype=np.uint32),
+        )
+    )
+
+
+@pytest.mark.parametrize("color_layers", [5, 10])
+def test_pr1_chamfered_side_b_succeeds_5_and_10_layers_with_back_skin(color_layers: int):
+    import manifold3d as m3d
+
+    # 20x20x1.50 plate with a 45 deg back-side chamfer leaving a 0.50 mm edge lip
+    plate = m3d.Manifold.cube((20.0, 20.0, 1.5), center=False).translate((-10.0, -10.0, 0.0))
+    # Remove diagonal wedge along +x edge on back side (z=0..1.0 at x=10, sloping to z=0 at x=9)
+    cutter = m3d.Manifold.cube((4.0, 24.0, 4.0), center=True).rotate((0.0, 45.0, 0.0))
+    cutter = cutter.translate((11.0, 0.0, -0.4))
+    chamfered = plate - cutter
+    mesh_out = chamfered.to_mesh()
+    base = trimesh.Trimesh(vertices=mesh_out.vert_properties[:, :3], faces=mesh_out.tri_verts, process=True)
+
+    pattern = _make_multilayer_pattern_scene(
+        width_mm=20.0, height_mm=20.0, color_layers=color_layers, enable_coating=True,
+    )
+    footprint = _top_plane_footprint(width_mm=20.0, height_mm=20.0, z_mm=1.5)
+    pocket_depth = round(color_layers * 0.08 + 0.08, 4)
+
+    result = build_embedded_overlay_scene(
+        base_mesh=base,
+        pattern_scene=pattern,
+        footprint=footprint,
+        pocket_depth_mm=pocket_depth,
+        _take_pattern_ownership=True,
+    )
+
+    assert "surface_base" in result.scene.geometry
+    assert abs(float(result.scene.bounds[1, 2] - result.scene.bounds[0, 2]) - 1.5) < 1e-4
+    # Chamfer region near x=9.5..10 has <0.5mm total Z, so R_base preserves a solid 0.16mm back skin
+    base_mesh_out = result.scene.geometry["surface_base"]
+    chamfer_pts = np.asarray(base_mesh_out.vertices)[np.asarray(base_mesh_out.vertices)[:, 0] > 9.4]
+    assert len(chamfer_pts) > 0
+    # Viewing face spans full pocket depth on thick interior
+    non_base_z_mins = [float(result.scene.geometry[s].bounds[0, 2]) for s in result.slot_names if s != "surface_base"]
+    assert min(non_base_z_mins) == pytest.approx(1.5 - pocket_depth, abs=1e-3)
+
+
+def test_pr1_thin_bookmark_040mm_adapts_before_converter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from core.model_surface.pipeline import build_surface_overlay_scene
+
+    stl_path = tmp_path / "bookmark_040.stl"
+    bookmark = trimesh.creation.box(extents=(30.0, 12.0, 0.40))
+    bookmark.apply_translation((0.0, 0.0, 0.20))
+    bookmark.export(stl_path)
+
+    img_path = tmp_path / "art.png"
+    from PIL import Image
+    Image.new("RGBA", (32, 16), (220, 40, 40, 255)).save(img_path)
+
+    observed_calls: list[dict] = []
+
+    def _fake_build_ctx(**kwargs):
+        observed_calls.append(dict(kwargs))
+        n_layers = int(kwargs.get("color_layers") or 1)
+        scene = _make_multilayer_pattern_scene(
+            width_mm=30.0,
+            height_mm=12.0,
+            color_layers=n_layers,
+            layer_height_mm=0.08,
+            enable_coating=False,
+        )
+        return {
+            "bambu_face_orientation": "down",
+            "material_source": "lut",
+            "slot_names": ["White", "Red"],
+            "material_types": {"White": "PLA", "Red": "PLA"},
+            "_pre_built_pattern": scene,
+        }
+
+    def _fake_pattern_builder(ctx, **_kwargs):
+        from core.model_surface.pipeline import _certify_surface_pattern_scene
+
+        sc = ctx["_pre_built_pattern"]
+        for g in sc.geometry.values():
+            g.apply_translation((15.0, 6.0, 0.0))
+        layer_hs = tuple(sc.metadata[MODEL_SURFACE_DISPLAY_LAYER_HEIGHTS_KEY])
+        dom = LayeredCoordinateDomain.from_canvas_and_layers(
+            width_mm=30.0,
+            height_mm=12.0,
+            xy_grid_mm=0.1,
+            layer_heights_mm=layer_hs,
+        )
+        _certify_surface_pattern_scene(sc, dom)
+        return PreparedSurfacePattern(
+            scene=sc,
+            printable_footprint=sg.box(0.0, 0.0, 30.0, 12.0),
+        )
+
+    monkeypatch.setattr("core.model_surface.pipeline.build_image_model_context", _fake_build_ctx)
+    monkeypatch.setattr("core.model_surface.pipeline._build_pattern_scene", _fake_pattern_builder)
+
+    caller_params = {
+        "target_width_mm": 30.0,
+        "structure_mode": "Single-sided",
+        "color_mode": "4-Color",
+        "modeling_mode": "high-fidelity",
+        "color_layers": 10,
+        "layer_height_mm": 0.08,
+        "enable_coating": True,
+        "coating_height_mm": 0.08,
+    }
+    footprint = _top_plane_footprint(width_mm=30.0, height_mm=12.0, z_mm=0.40)
+    result = build_surface_overlay_scene(
+        model_path=str(stl_path),
+        artwork_image_path=str(img_path),
+        lut_path="",
+        converter_params=caller_params,
+        footprint=footprint,
+        pocket_depth_mm=0.88,
+    )
+
+    assert len(observed_calls) == 1
+    assert observed_calls[0]["color_layers"] == 2
+    assert observed_calls[0]["enable_coating"] is True
+    assert caller_params["color_layers"] == 10
+    assert result.embedding_report is not None
+    assert result.embedding_report.requested_layers == 11
+    assert result.embedding_report.effective_layers_max <= 3
+    assert abs(float(result.scene.bounds[1, 2] - result.scene.bounds[0, 2]) - 0.40) < 1e-4
+
+
+def test_pr1_ultra_thin_wafer_stepdown_and_sublayer_block():
+    # 0.16 mm wafer steps back-skin down 0.16 -> 0.08 mm to preserve 1 color layer + 0.08 mm backing
+    wafer_16 = trimesh.creation.box(extents=(20.0, 10.0, 0.16))
+    wafer_16.apply_translation((0.0, 0.0, 0.08))
+    pattern_16 = _make_multilayer_pattern_scene(
+        width_mm=20.0, height_mm=10.0, color_layers=2, enable_coating=False,
+    )
+    footprint_16 = _top_plane_footprint(width_mm=20.0, height_mm=10.0, z_mm=0.16)
+    res_16 = build_embedded_overlay_scene(
+        base_mesh=wafer_16,
+        pattern_scene=pattern_16,
+        footprint=footprint_16,
+        pocket_depth_mm=0.16,
+        _take_pattern_ownership=True,
+    )
+    assert res_16.embedding_report is not None
+    assert res_16.embedding_report.back_skin_mm == pytest.approx(0.08, abs=1e-6)
+    assert sum(float(m.volume) for m in res_16.scene.geometry.values()) == pytest.approx(float(wafer_16.volume), abs=1e-2)
+
+    # 0.08 mm single-layer wafer steps all the way down to 0.00 mm (full through-color, surface_base omitted)
+    wafer_08 = trimesh.creation.box(extents=(20.0, 10.0, 0.08))
+    wafer_08.apply_translation((0.0, 0.0, 0.04))
+    pattern_08 = _make_multilayer_pattern_scene(
+        width_mm=20.0, height_mm=10.0, color_layers=1, enable_coating=False,
+    )
+    footprint_08 = _top_plane_footprint(width_mm=20.0, height_mm=10.0, z_mm=0.08)
+    result = build_embedded_overlay_scene(
+        base_mesh=wafer_08,
+        pattern_scene=pattern_08,
+        footprint=footprint_08,
+        pocket_depth_mm=0.08,
+        _take_pattern_ownership=True,
+    )
+    assert "surface_base" not in result.slot_names
+    assert result.embedding_report is not None
+    assert result.embedding_report.back_skin_mm == pytest.approx(0.0, abs=1e-6)
+    total_vol = sum(float(m.volume) for m in result.scene.geometry.values())
+    assert total_vol == pytest.approx(float(wafer_08.volume), abs=1e-2)
+
+    sublayer = trimesh.creation.box(extents=(20.0, 10.0, 0.03))
+    sublayer.apply_translation((0.0, 0.0, 0.015))
+    tiny_pattern = _make_multilayer_pattern_scene(
+        width_mm=20.0, height_mm=10.0, color_layers=1, enable_coating=False,
+    )
+    tiny_fp = _top_plane_footprint(width_mm=20.0, height_mm=10.0, z_mm=0.03)
+    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_INSUFFICIENT_THICKNESS):
+        build_embedded_overlay_scene(
+            base_mesh=sublayer,
+            pattern_scene=tiny_pattern,
+            footprint=tiny_fp,
+            pocket_depth_mm=0.08,
+            _take_pattern_ownership=True,
+        )
+
+
+def test_pr1_raised_bezel_concave_guard_and_smart_auto_flip():
+    import manifold3d as m3d
+
+    # Base plate 24x24x2.0 with a 1.0mm tall raised peripheral rim (z=2.0..3.0 around 20x20 pocket)
+    outer_blk = m3d.Manifold.cube((24.0, 24.0, 3.0), center=False).translate((-12.0, -12.0, 0.0))
+    inner_cut = m3d.Manifold.cube((20.0, 20.0, 1.5), center=False).translate((-10.0, -10.0, 2.0))
+    bezel_m3d = outer_blk - inner_cut
+    bezel_mesh = trimesh.Trimesh(
+        vertices=bezel_m3d.to_mesh().vert_properties[:, :3],
+        faces=bezel_m3d.to_mesh().tri_verts,
+        process=True,
+    )
+    # Deliberately oversized artwork in pattern (22x22) to confirm concave rim is NEVER bitten
+    pattern = _make_multilayer_pattern_scene(
+        width_mm=22.0, height_mm=22.0, color_layers=4, enable_coating=False,
+    )
+    footprint = _top_plane_footprint(width_mm=20.0, height_mm=20.0, z_mm=2.0)
+    overlay = build_embedded_overlay_scene(
+        base_mesh=bezel_mesh,
+        pattern_scene=pattern,
+        footprint=footprint,
+        pocket_depth_mm=0.32,
+        _take_pattern_ownership=True,
+    )
+    # All color meshes must remain strictly inside [-10, 10] in XY (bezel untouched)
+    for slot in overlay.slot_names:
+        if slot == "surface_base":
+            continue
+        b = overlay.scene.geometry[slot].bounds
+        assert b[0, 0] >= -10.0 - 1e-4 and b[1, 0] <= 10.0 + 1e-4
+        assert b[0, 1] >= -10.0 - 1e-4 and b[1, 1] <= 10.0 + 1e-4
+
+    # Face orientation 'down' sees the 1.0mm raised lip lifting decorated face -> auto flips to 'up'
+    oriented = orient_overlay_scene_for_print(overlay, "down", footprint=footprint)
+    assert oriented.embedding_report is not None
+    assert oriented.embedding_report.auto_flipped_up is True
+    assert float(oriented.scene.bounds[0, 2]) == pytest.approx(0.0, abs=1e-4)
+    # Bottom (flat back) should sit cleanly on z=0, bezel rim top at z=3.0
+    assert float(oriented.scene.bounds[1, 2]) == pytest.approx(3.0, abs=1e-4)
+
+
+def test_pr1_holed_curved_plate_edge_to_edge_zero_overhang():
+    import math
+    import shapely.geometry as sg
+
+    outer_r = 12.0
+    hole_r = 4.0
+    pts_outer = [(outer_r * math.cos(2 * math.pi * i / 64), outer_r * math.sin(2 * math.pi * i / 64)) for i in range(64)]
+    pts_hole = [(hole_r * math.cos(-2 * math.pi * i / 48), hole_r * math.sin(-2 * math.pi * i / 48)) for i in range(48)]
+    poly_2d = sg.Polygon(pts_outer, holes=[pts_hole])
+    disc = trimesh.creation.extrude_polygon(poly_2d, height=1.5)
+
+    pattern = _make_multilayer_pattern_scene(
+        width_mm=24.0, height_mm=24.0, color_layers=4, enable_coating=False,
+    )
+    footprint = SurfaceFootprint(
+        frame=PlaneFrame(
+            origin=(0.0, 0.0, 1.5),
+            normal=(0.0, 0.0, 1.0),
+            u_axis=(1.0, 0.0, 0.0),
+            v_axis=(0.0, 1.0, 0.0),
+        ),
+        outer=tuple(pts_outer),
+        holes=(tuple(pts_hole),),
+        bounds_min=(-outer_r, -outer_r),
+        bounds_max=(outer_r, outer_r),
+        bounds_width_mm=2.0 * outer_r,
+        bounds_height_mm=2.0 * outer_r,
+        area_mm2=float(poly_2d.area),
+        hole_count=1,
+    )
+    result = build_embedded_overlay_scene(
+        base_mesh=disc,
+        pattern_scene=pattern,
+        footprint=footprint,
+        pocket_depth_mm=0.32,
+        _take_pattern_ownership=True,
+    )
+    for slot in result.slot_names:
+        if slot == "surface_base":
+            continue
+        verts = np.asarray(result.scene.geometry[slot].vertices)
+        radii = np.hypot(verts[:, 0], verts[:, 1])
+        assert float(np.min(radii)) >= hole_r - 0.03
+        assert float(np.max(radii)) <= outer_r + 0.03
+    total_vol = sum(float(m.volume) for m in result.scene.geometry.values())
+    assert total_vol == pytest.approx(float(disc.volume), abs=1e-2)
+
+
+def test_pr1_tilted_17_3_deg_bed_rotation_det_plus_one():
+    tilt = trimesh.transformations.rotation_matrix(
+        np.deg2rad(17.3), np.asarray([1.0, 0.5, 0.0]) / np.linalg.norm([1.0, 0.5, 0.0]),
+    )
+    base = trimesh.creation.box(extents=(20.0, 14.0, 2.0))
+    base.apply_transform(tilt)
+
+    def _rot(v: tuple[float, float, float]) -> tuple[float, float, float]:
+        return tuple((tilt @ np.asarray([*v, 0.0]))[:3])
+
+    origin = tuple((tilt @ np.asarray([0.0, 0.0, 1.0, 1.0]))[:3])
+    footprint = SurfaceFootprint(
+        frame=PlaneFrame(
+            origin=origin,
+            normal=_rot((0.0, 0.0, 1.0)),
+            u_axis=_rot((1.0, 0.0, 0.0)),
+            v_axis=_rot((0.0, 1.0, 0.0)),
+        ),
+        outer=((-10.0, -7.0), (10.0, -7.0), (10.0, 7.0), (-10.0, 7.0)),
+        holes=(),
+        bounds_min=(-10.0, -7.0),
+        bounds_max=(10.0, 7.0),
+        bounds_width_mm=20.0,
+        bounds_height_mm=14.0,
+        area_mm2=280.0,
+        hole_count=0,
+    )
+    pattern = _make_multilayer_pattern_scene(
+        width_mm=20.0, height_mm=14.0, color_layers=4, enable_coating=False,
+    )
+    overlay = build_embedded_overlay_scene(
+        base_mesh=base,
+        pattern_scene=pattern,
+        footprint=footprint,
+        pocket_depth_mm=0.32,
+        _take_pattern_ownership=True,
+    )
+    oriented = orient_overlay_scene_for_print(overlay, "down", footprint=footprint)
+    assert float(oriented.scene.bounds[0, 2]) == pytest.approx(0.0, abs=1e-4)
+    assert float(oriented.scene.bounds[1, 2]) == pytest.approx(2.0, abs=1e-3)
+    # Non-base artwork faces should now touch bed at z=0
+    art_min_z = min(
+        float(oriented.scene.geometry[s].bounds[0, 2])
+        for s in oriented.slot_names
+        if s != "surface_base"
+    )
+    assert art_min_z == pytest.approx(0.0, abs=1e-4)
+    total_vol = sum(float(m.volume) for m in oriented.scene.geometry.values())
+    assert total_vol == pytest.approx(float(base.volume), abs=1e-2)
+
+
+def test_pr1_exact_algebraic_invariants_and_zero_internal_void():
+    import manifold3d as m3d
+
+    base = trimesh.creation.box(extents=(20.0, 20.0, 1.5))
+    base.apply_translation((0.0, 0.0, 0.75))
+    pattern = _make_multilayer_pattern_scene(
+        width_mm=16.0, height_mm=16.0, color_layers=5, enable_coating=True,
+    )
+    footprint = _top_plane_footprint(width_mm=20.0, height_mm=20.0, z_mm=1.5)
+    result = build_embedded_overlay_scene(
+        base_mesh=base,
+        pattern_scene=pattern,
+        footprint=footprint,
+        pocket_depth_mm=0.48,
+        _take_pattern_ownership=True,
+    )
+
+    m_orig = _mesh_to_m3d(base)
+    m_base = _mesh_to_m3d(result.scene.geometry["surface_base"])
+    art_solids = [
+        _mesh_to_m3d(result.scene.geometry[s])
+        for s in result.slot_names
+        if s != "surface_base"
+    ]
+
+    # 1. Exact volume conservation
+    sum_vol = float(m_base.volume()) + sum(float(s.volume()) for s in art_solids)
+    assert abs(sum_vol - float(m_orig.volume())) < 1e-3
+    # 2. Pairwise disjoint A_i ^ A_j == 0
+    for i in range(len(art_solids)):
+        for j in range(i + 1, len(art_solids)):
+            assert float((art_solids[i] ^ art_solids[j]).volume()) < 1e-5
+    # 3. Base disjoint with every A_s
+    for s in art_solids:
+        assert float((m_base ^ s).volume()) < 1e-5
+        # 4. Containment A_s \ M == 0
+        assert float((s - m_orig).volume()) < 1e-5
+    # 5. Zero internal Z void between pattern bottom and pocket floor
+    z_floor_art = min(float(result.scene.geometry[s].bounds[0, 2]) for s in result.slot_names if s != "surface_base")
+    assert z_floor_art == pytest.approx(1.5 - 0.48, abs=1e-5)
+
+
+def test_pr1_multi_decal_sequential_partition_contract():
+    from core.model_surface.solid_clip import partition_embedded_overlay_solids
+    from core.model_surface.types import SurfaceDecalSpec
+
+    base = trimesh.creation.box(extents=(20.0, 20.0, 2.0))
+    base.apply_translation((0.0, 0.0, 1.0))
+    fp_top = _top_plane_footprint(width_mm=20.0, height_mm=20.0, z_mm=2.0)
+    fp_bot = SurfaceFootprint(
+        frame=PlaneFrame(
+            origin=(0.0, 0.0, 0.0),
+            normal=(0.0, 0.0, -1.0),
+            u_axis=(1.0, 0.0, 0.0),
+            v_axis=(0.0, -1.0, 0.0),
+        ),
+        outer=((-10.0, -10.0), (10.0, -10.0), (10.0, 10.0), (-10.0, 10.0)),
+        holes=(),
+        bounds_min=(-10.0, -10.0),
+        bounds_max=(10.0, 10.0),
+        bounds_width_mm=20.0,
+        bounds_height_mm=20.0,
+        area_mm2=400.0,
+        hole_count=0,
+    )
+    pat_top = _make_multilayer_pattern_scene(width_mm=14.0, height_mm=14.0, color_layers=4, enable_coating=False)
+    pat_bot = _make_multilayer_pattern_scene(width_mm=14.0, height_mm=14.0, color_layers=4, enable_coating=False)
+
+    partitioned = partition_embedded_overlay_solids(
+        base,
+        decals=[
+            SurfaceDecalSpec(footprint=fp_top, pattern_scene=pat_top, pocket_depth_mm=0.32),
+            SurfaceDecalSpec(footprint=fp_bot, pattern_scene=pat_bot, pocket_depth_mm=0.32),
+        ],
+    )
+    assert "surface_base" in partitioned.slot_names
+    total_vol = sum(float(m.volume) for m in partitioned.scene.geometry.values())
+    assert abs(total_vol - float(base.volume)) < 1e-3
+    # Non-base geometries span both top (z=1.68..2.0) and bottom (z=0.0..0.32)
+    art_z_mins = [float(partitioned.scene.geometry[s].bounds[0, 2]) for s in partitioned.slot_names if s != "surface_base"]
+    art_z_maxs = [float(partitioned.scene.geometry[s].bounds[1, 2]) for s in partitioned.slot_names if s != "surface_base"]
+    assert min(art_z_mins) == pytest.approx(0.0, abs=1e-4)
+    assert max(art_z_maxs) == pytest.approx(2.0, abs=1e-4)
+
+
+def test_prune_micro_dust_and_component_filter_preserve_hollow_cavity_and_remove_dust():
+    import manifold3d as m3d
+
+    from core.model_surface.solid_clip import (
+        _filter_surface_connected_components,
+        _prune_micro_dust,
+    )
+
+    outer = m3d.Manifold.cube((20.0, 10.0, 4.0), center=True)
+    cavity = m3d.Manifold.cube((18.0, 8.0, 2.0), center=True)
+    hollow = outer - cavity
+    assert float(hollow.volume()) == pytest.approx(512.0, abs=1e-3)
+
+    # Add stray positive micro-dust (8e-6 mm^3 < 1e-4 mm^3) away from the hollow shell.
+    dust = m3d.Manifold.cube((0.02, 0.02, 0.02), center=True).translate((30.0, 0.0, 0.0))
+    hollow_with_dust = hollow + dust
+    pruned = _prune_micro_dust(m3d, hollow_with_dust)
+    assert pruned is not None
+    assert float(pruned.volume()) == pytest.approx(512.0, abs=1e-3)
+    # Confirm positive dust far at x=30 was actually removed.
+    verts = np.asarray(pruned.to_mesh64().vert_properties)[:, :3]
+    assert float(np.max(verts[:, 0])) == pytest.approx(10.0, abs=1e-4)
+
+    # Add a disconnected solid island far below the selected top plane (z = +2.0).
+    disconnected = m3d.Manifold.cube((2.0, 2.0, 1.0), center=True).translate((0.0, 0.0, -10.0))
+    filtered = _filter_surface_connected_components(
+        m3d,
+        hollow + disconnected + dust,
+        origin=np.array([0.0, 0.0, 2.0]),
+        normal=np.array([0.0, 0.0, 1.0]),
+        w_min_sel=0.0,
+    )
+    assert filtered is not None
+    assert float(filtered.volume()) == pytest.approx(512.0, abs=1e-3)
+    f_verts = np.asarray(filtered.to_mesh64().vert_properties)[:, :3]
+    assert float(np.min(f_verts[:, 2])) == pytest.approx(-2.0, abs=1e-4)
+    assert float(np.max(f_verts[:, 0])) == pytest.approx(10.0, abs=1e-4)

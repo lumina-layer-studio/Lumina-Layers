@@ -60,12 +60,12 @@ def test_surface_base_remains_closed_when_boolean_edges_collapse_in_writer(
     assert np.all(written.area_faces > 0)
     assert written.is_watertight
     assert written.is_winding_consistent
-    assert written.volume == pytest.approx(base.volume - 4 * 0.42, abs=1e-4)
+    assert written.volume == pytest.approx(base.volume - 4 * 0.40, abs=1e-4)
     np.testing.assert_allclose(written.bounds, base.bounds, atol=1e-5)
     assert source.metadata["bambu_material_name"] == "White"
     assert result.slot_names == ["surface_base", "Red"]
-    # The cavity floor survives; the artwork remains a separate material.
-    assert np.any(np.isclose(written.vertices[:, 2], 2.58 if orientation == "up" else 0.42))
+    # The cavity floor survives with zero buried 0.02 mm gap; the artwork remains a separate material.
+    assert np.any(np.isclose(written.vertices[:, 2], 2.60 if orientation == "up" else 0.40))
     assert result.scene.geometry["Red"].volume == pytest.approx(1.6)
 
 

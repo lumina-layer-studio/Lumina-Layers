@@ -208,13 +208,15 @@ def _measure_base_cut_and_component_gap(
 # ---------------------------------------------------------------------------
 
 
-def test_p1_1_concave_trough_floating_pattern_rejected(tmp_path: Path):
+def test_p1_1_concave_trough_floating_pattern_clipped_without_concavity_block(tmp_path: Path):
+    from core.model_surface.validation import MODEL_SURFACE_INSUFFICIENT_THICKNESS
+
     trough = _build_trough_mesh(trough_depth_mm=1.25)
     stl_path = tmp_path / "trough.stl"
     trough.export(stl_path)
     face_idx = _find_top_wing_face_index(trough)
 
-    # Single centered 6x10 rectangle over the -1.25 mm trough
+    # Single centered 6x10 rectangle over the -1.25 mm trough -> clipped away cleanly.
     svg_single = tmp_path / "single_floating.svg"
     svg_single.write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 70 20" width="70mm" height="20mm">'
@@ -222,7 +224,7 @@ def test_p1_1_concave_trough_floating_pattern_rejected(tmp_path: Path):
         "</svg>",
         encoding="utf-8",
     )
-    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_CONCAVITY_UNSUPPORTED):
+    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_INSUFFICIENT_THICKNESS):
         _run_overlay_export_with_tolerances(
             stl_path=stl_path,
             svg_path=svg_single,
@@ -232,7 +234,7 @@ def test_p1_1_concave_trough_floating_pattern_rejected(tmp_path: Path):
             pocket_depth_mm=0.4,
         )
 
-    # Multi-island: one block embedded on the flat wing + one block floating over the trough
+    # Multi-island: wing block embeds cleanly while floating trough block is clipped away.
     svg_multi = tmp_path / "multi_one_floating.svg"
     svg_multi.write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 70 20" width="70mm" height="20mm">'
@@ -241,15 +243,22 @@ def test_p1_1_concave_trough_floating_pattern_rejected(tmp_path: Path):
         "</svg>",
         encoding="utf-8",
     )
-    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_CONCAVITY_UNSUPPORTED):
-        _run_overlay_export_with_tolerances(
-            stl_path=stl_path,
-            svg_path=svg_multi,
-            face_index=face_idx,
-            angle_tolerance_deg=10.0,
-            plane_tolerance_mm=2.0,
-            pocket_depth_mm=0.4,
-        )
+    out_multi, art_multi = _run_overlay_export_with_tolerances(
+        stl_path=stl_path,
+        svg_path=svg_multi,
+        face_index=face_idx,
+        angle_tolerance_deg=10.0,
+        plane_tolerance_mm=2.0,
+        pocket_depth_mm=0.4,
+    )
+    out_3mf = Path(out_multi["threemf_path"])
+    try:
+        cut_vol, max_gap = _measure_base_cut_and_component_gap(out_3mf, trough.volume)
+        assert cut_vol > 0.0
+        assert max_gap < 1e-4
+    finally:
+        out_3mf.unlink(missing_ok=True)
+        art_multi.unlink(missing_ok=True)
 
 
 def test_p1_1_flat_and_mild_concave_embed_successfully_with_positive_cut_volume(tmp_path: Path):

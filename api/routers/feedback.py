@@ -188,7 +188,13 @@ class BugReportMaterialDynamic(BaseModel):
             raise ValueError("scope and pixel_count must be supplied together")
         if not self.recipes and not self.benefit_curve:
             return self
-        if not self.recipes or not self.benefit_curve:
+        # Full manual coverage retains recipes but leaves no automatic pixels to score.
+        allow_empty_curve = (
+            "benefit_curve" in self.model_fields_set
+            and self.scope == "automatic_pixels"
+            and self.pixel_count == 0
+        )
+        if not self.recipes or (not self.benefit_curve and not allow_empty_curve):
             raise ValueError("recipes and benefit_curve must be supplied together")
 
         expected_caps = [
@@ -202,7 +208,7 @@ class BugReportMaterialDynamic(BaseModel):
         ):
             raise ValueError("all dynamic recipes must expose the same layer caps")
         curve_caps = [point.max_effective_layer_count for point in self.benefit_curve]
-        if curve_caps != expected_caps:
+        if curve_caps and curve_caps != expected_caps:
             raise ValueError("benefit curve caps must match recipe layer caps")
 
         encoded = json.dumps(

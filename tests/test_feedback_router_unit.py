@@ -234,6 +234,106 @@ def test_submit_bug_report_round_trips_dynamic_material_evidence(
     assert context["color_mode"] is None
 
 
+def test_submit_bug_report_after_full_manual_recipe_override(
+    client: TestClient, feedback_root: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Submit the actual converter evidence when no automatic pixels remain."""
+    from io import BytesIO
+
+    from PIL import Image
+
+    from api.dependencies import get_file_registry, get_session_store, get_worker_pool
+    from api.file_registry import FileRegistry
+    from api.session_store import SessionStore
+    from tests.test_dynamic_material_lifecycle_integration_unit import (
+        _FIXTURE_MATERIALS, _InlineWorkerPool, _MATERIALS,
+    )
+
+    store, registry = SessionStore(), FileRegistry()
+    overrides = client.app.dependency_overrides
+    monkeypatch.setitem(overrides, get_session_store, lambda: store)
+    monkeypatch.setitem(overrides, get_file_registry, lambda: registry)
+    monkeypatch.setitem(overrides, get_worker_pool, _InlineWorkerPool)
+    monkeypatch.setattr("core.material_lut_synthesis.MATERIALS_DIR", str(_FIXTURE_MATERIALS))
+    monkeypatch.setattr("api.routers.converter.replace.schedule_glb_build", lambda *a, **kw: None)
+    image = BytesIO()
+    Image.new("RGB", (20, 20), (100, 110, 170)).save(image, format="PNG")
+    try:
+        preview = client.post(
+            "/api/convert/preview",
+            files={"image": ("solid.png", image.getvalue(), "image/png")},
+            data={
+                "target_width_mm": 10, "modeling_mode": "high-fidelity", "quantize_colors": 8,
+                "enable_cleanup": False, "material_source": "material_archive",
+                "selected_materials": json.dumps(_MATERIALS), "material_layer_height_mm": 0.08,
+                "material_backing_material_index": 0, "material_dynamic_layer_count_enabled": True,
+                "material_min_layer_count": 5, "material_max_layer_count": 7,
+                "material_cam16_ucs_tolerance": 0.5, "hue_weight": 0,
+            },
+        )
+        assert preview.status_code == 200, preview.text
+        sid = preview.json()["session_id"]
+        region = client.post("/api/convert/region-detect", json={"session_id": sid, "x": 1, "y": 1})
+        assert region.status_code == 200, region.text
+        override = client.post(
+            "/api/convert/apply-recipe-override",
+            json={
+                "session_id": sid, "region_ids": [region.json()["region_id"]],
+                "recipe": [2, 1, 0, 1, 0], "layer_order": "Top2Bottom",
+                "color_layers": 5, "layer_height_mm": 0.08,
+            },
+        )
+        assert override.status_code == 200, override.text
+        result = override.json()
+        evidence = {
+            "recipes": result["material_dynamic_recipes"],
+            "benefit_curve": result["material_layer_benefit_curve"],
+            "scope": result["material_layer_benefit_scope"],
+            "pixel_count": result["material_layer_benefit_pixel_count"],
+        }
+        assert len(evidence["recipes"]) == 1
+        assert evidence["benefit_curve"] == []
+        assert evidence["scope"] == "automatic_pixels"
+        assert evidence["pixel_count"] == 0
+        payload = _payload()
+        payload["context"].update(
+            active_session_ids={"converter": sid}, source_version="material",
+            material_dynamic_layer_count_enabled=True, material_dynamic=evidence,
+        )
+        response = client.post("/api/feedback/bug-report", json=payload)
+        assert response.status_code == 200, response.text
+        ticket = _read_ticket_json(feedback_root, response.json()["ticket_id"])
+        assert ticket["context"]["material_dynamic"] == evidence
+    finally:
+        store.clear_all()
+        registry.clear_all()
+
+
+@pytest.mark.parametrize(
+    ("scope", "pixel_count", "include_curve"),
+    [
+        ("automatic_pixels", 1, True),
+        ("all_printable_pixels", 0, True),
+        (None, None, True),
+        ("automatic_pixels", 0, False),
+    ],
+)
+def test_submit_bug_report_rejects_unexplained_empty_benefit_curve(
+    client: TestClient, scope: str | None, pixel_count: int | None, include_curve: bool,
+) -> None:
+    evidence = _valid_material_dynamic()
+    evidence.update(benefit_curve=[], scope=scope, pixel_count=pixel_count)
+    if not include_curve:
+        del evidence["benefit_curve"]
+    payload = _payload()
+    payload["context"].update(
+        source_version="material", material_dynamic_layer_count_enabled=True, material_dynamic=evidence,
+    )
+    response = client.post("/api/feedback/bug-report", json=payload)
+    assert response.status_code == 422, response.text
+    assert "recipes and benefit_curve must be supplied together" in response.text
+
+
 def test_submit_bug_report_omits_unsubmitted_dynamic_material_for_old_clients(
     client: TestClient,
     feedback_root: Path,
@@ -1609,7 +1709,10 @@ def test_submit_bug_report_legacy_tolerance_zero_vs_conflict_and_post_close_hash
     assert client.post("/api/feedback/bug-report", json=dyn_payload).status_code == 409
 
 
-def test_bug_report_dynamic_payload_enforces_1mib_before_and_after_alias_expansion() -> None:
+@pytest.mark.parametrize("fully_manual", [False, True])
+def test_bug_report_dynamic_payload_enforces_1mib_before_and_after_alias_expansion(
+    fully_manual: bool,
+) -> None:
     """Legacy short keys cannot bypass the 1 MiB cap during normalization."""
     from fastapi import HTTPException
     from pydantic import ValidationError
@@ -1639,6 +1742,8 @@ def test_bug_report_dynamic_payload_enforces_1mib_before_and_after_alias_expansi
     base["benefit_curve"] = [
         {**base["benefit_curve"][0], "max_effective_layer_count": cap} for cap in range(5, 31)
     ]
+    if fully_manual:
+        base.update(benefit_curve=[], scope="automatic_pixels", pixel_count=0)
     BugReportMaterialDynamic.model_validate(base)
 
     def byte_count(payload: Any) -> int:

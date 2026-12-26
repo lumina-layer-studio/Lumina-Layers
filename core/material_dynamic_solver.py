@@ -9,13 +9,15 @@ import math
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
 from typing import TYPE_CHECKING, Any, Callable, Sequence
 
 import numpy as np
+from scipy.spatial.distance import cdist
 
 from api.worker_diagnostics import report_worker_stage
+from core.color_science import srgb_to_cam16_ucs
 from core._kernel_backend import kernels
-from core.colorchecker.color_metrics import delta_e_2000
 from core.material_cache import MaterialSolverCache, _pack_srgb, canonical_palette_order
 from core.material_candidate_cache import (
     PREVIEW_SAFE_CANDIDATE_BUDGET,
@@ -124,8 +126,8 @@ class DynamicMaterialSolveConfig:
     Attributes:
         min_layer_count: Smallest allowed effective layer count. 最小有效层数。
         max_layer_count: Largest allowed effective layer count. 最大有效层数。
-        delta_e00_tolerance: Allowed CIEDE2000 loss when selecting a shorter
-            recipe. 选择更短配方时允许的 CIEDE2000 损失。
+        delta_e00_tolerance: Allowed CAM16-UCS loss when selecting a shorter
+            recipe. 选择更短配方时允许的 CAM16-UCS 损失。
     """
 
     min_layer_count: int
@@ -192,8 +194,8 @@ class DynamicMaterialLayerOption:
             自底向上实际配方。
         print_recipe_bottom_to_top: Maximum-width Bottom-to-Top print recipe.
             最大宽度的自底向上打印配方。
-        delta_e00: Exact CIEDE2000 distance to the target. 与目标色的精确
-            CIEDE2000 色差。
+        delta_e00: Exact CAM16-UCS distance to the target. 与目标色的精确
+            CAM16-UCS 色差。
     """
 
     max_effective_layer_count: int
@@ -262,8 +264,8 @@ class MaterialLayerBenefitPoint:
 
     Attributes:
         max_effective_layer_count: Effective-layer cap. 有效层数上限。
-        weighted_mean_delta_e00: Pixel-weighted mean exact CIEDE2000.
-            按像素加权的精确 CIEDE2000 均值。
+        weighted_mean_delta_e00: Pixel-weighted mean exact CAM16-UCS.
+            按像素加权的精确 CAM16-UCS 均值。
         marginal_delta_e00_reduction: Reduction from the preceding cap, or
             zero for the first point. 相对前一层数上限的色差降低量；首点为零。
     """
@@ -304,6 +306,8 @@ class DynamicCandidateCatalog:
     source_indices: np.ndarray
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "_ucs_lock", Lock())
+        object.__setattr__(self, "_score_ucs", None)
         arrays = (
             ("score_srgb", self.score_srgb, np.uint8),
             ("score_lab", self.score_lab, np.float64),
@@ -344,6 +348,20 @@ class DynamicCandidateCatalog:
         """
         return self.source_indices
 
+    @property
+    def score_ucs(self) -> np.ndarray:
+        """Lazily derive CAM16-UCS (D65/10°) coordinates without altering disk Lab.
+
+        RGB is authoritative for legacy Lab catalogs.
+        """
+        if self._score_ucs is None:
+            with self._ucs_lock:
+                if self._score_ucs is None:
+                    ucs = srgb_to_cam16_ucs(self.score_srgb, dtype=np.float64)
+                    ucs.setflags(write=False)
+                    object.__setattr__(self, "_score_ucs", ucs)
+        return self._score_ucs
+
 
 @dataclass(frozen=True)
 class ExactDynamicSearchResult:
@@ -354,8 +372,8 @@ class ExactDynamicSearchResult:
     Attributes:
         cumulative_best_candidate_indices: Best catalog index for every target
             and allowed layer cap. 每个目标颜色、每个允许层数上限对应的最佳目录索引。
-        cumulative_best_delta_e00: Exact CIEDE2000 value paired with every best
-            candidate index. 与每个最佳候选索引对应的精确 CIEDE2000 值。
+        cumulative_best_delta_e00: Exact CAM16-UCS value paired with every best
+            candidate index. 与每个最佳候选索引对应的精确 CAM16-UCS 值。
         fixed_max_delta_e00: Exact fixed-maximum baseline for every target.
             每个目标颜色对应的精确固定最大层数基线。
         engine: Exact search backend (native, numba or numpy). 精确搜索引擎。
@@ -435,21 +453,17 @@ class ExactDynamicSearchResult:
         return self.engine
 
 
-def _delta_e00_numpy(lab1: np.ndarray, lab2: np.ndarray) -> np.ndarray:
-    return np.asarray(delta_e_2000(lab1, lab2), dtype=np.float64)
-
-
 def _search_exact_numpy(
-    target_lab: np.ndarray,
-    candidate_lab: np.ndarray,
+    target_ucs: np.ndarray,
+    candidate_ucs: np.ndarray,
     minimum_actual_layer_counts: np.ndarray,
     max_layer_reachable: np.ndarray,
     min_layer_count: int,
     max_layer_count: int,
     candidate_chunk_size: int = _NUMPY_CANDIDATE_CHUNK_SIZE,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    target_count = target_lab.shape[0]
-    candidate_count = candidate_lab.shape[0]
+    target_count = target_ucs.shape[0]
+    candidate_count = candidate_ucs.shape[0]
     cap_count = max_layer_count - min_layer_count + 1
     best_indices = np.full((target_count, cap_count), -1, dtype=np.int64)
     best_values = np.full((target_count, cap_count), np.inf, dtype=np.float64)
@@ -464,14 +478,14 @@ def _search_exact_numpy(
         dtype=np.int16,
     )
     for target_index in range(target_count):
-        target = target_lab[target_index]
+        target = target_ucs[target_index]
         for chunk_start in range(0, candidate_count, candidate_chunk_size):
             chunk_end = min(chunk_start + candidate_chunk_size, candidate_count)
-            chunk_lab = candidate_lab[chunk_start:chunk_end]
-            distances = _delta_e00_numpy(
-                np.broadcast_to(target, chunk_lab.shape),
-                chunk_lab,
-            )
+            chunk_ucs = candidate_ucs[chunk_start:chunk_end]
+            dj = target[0] - chunk_ucs[:, 0]
+            da = target[1] - chunk_ucs[:, 1]
+            db = target[2] - chunk_ucs[:, 2]
+            distances = np.sqrt(dj * dj + da * da + db * db)
             chunk_counts = minimum_actual_layer_counts[chunk_start:chunk_end]
 
             for cap_index, layer_cap in enumerate(layer_caps):
@@ -505,23 +519,53 @@ def _search_exact_numpy(
 
 
 def _search_exact_compiled_block(
-    target_lab: np.ndarray,
-    candidate_lab: np.ndarray,
+    target_ucs: np.ndarray,
+    candidate_ucs: np.ndarray,
     minimum_actual_layer_counts: np.ndarray,
     max_layer_reachable: np.ndarray,
     min_layer_count: int,
     max_layer_count: int,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     with task_parallelism_worker_scope():
-        return kernels.search_exact(
-            target_lab, candidate_lab, minimum_actual_layer_counts,
-            max_layer_reachable, min_layer_count, max_layer_count,
-        )
+        # lumina-kernels 0.1.1 search_exact hardcodes CIEDE2000. Use SciPy's
+        # native Euclidean kernel, preserving the upstream worker plan and
+        # bounding distance scratch independently of catalog and target size.
+        caps = max_layer_count - min_layer_count + 1
+        indices = np.full((len(target_ucs), caps), -1, dtype=np.int64)
+        values = np.full(indices.shape, np.inf)
+        fixed = np.full(len(target_ucs), np.inf)
+        for start in range(0, len(candidate_ucs), _NUMPY_CANDIDATE_CHUNK_SIZE):
+            part = slice(start, start + _NUMPY_CANDIDATE_CHUNK_SIZE)
+            counts = minimum_actual_layer_counts[part]
+            # Group each candidate once, then propagate winners to larger caps.
+            offsets = np.maximum(counts - min_layer_count, 0)
+            groups = [(int(i), np.flatnonzero(offsets == i))
+                      for i in np.unique(offsets) if i < caps]
+            reachable = np.flatnonzero(max_layer_reachable[part])
+            for lo in range(0, len(target_ucs), 16):
+                rows = slice(lo, lo + 16)
+                distances = cdist(target_ucs[rows], candidate_ucs[part])
+                for cap, group in groups:
+                    local = group[np.argmin(distances[:, group], axis=1)]
+                    best = distances[np.arange(len(local)), local]
+                    improve = best < values[rows, cap]
+                    values[rows, cap][improve] = best[improve]
+                    indices[rows, cap][improve] = start + local[improve]
+                if reachable.size:
+                    fixed[rows] = np.minimum(fixed[rows], distances[:, reachable].min(axis=1))
+        for cap in range(1, caps):
+            earlier = (values[:, cap - 1] < values[:, cap]) | (
+                (values[:, cap - 1] == values[:, cap])
+                & (indices[:, cap - 1] < indices[:, cap])
+            )
+            indices[earlier, cap] = indices[earlier, cap - 1]
+            values[earlier, cap] = values[earlier, cap - 1]
+        return indices, values, fixed
 
 
 def _search_exact_compiled(
-    target_lab: np.ndarray,
-    candidate_lab: np.ndarray,
+    target_ucs: np.ndarray,
+    candidate_ucs: np.ndarray,
     minimum_actual_layer_counts: np.ndarray,
     max_layer_reachable: np.ndarray,
     min_layer_count: int,
@@ -533,8 +577,8 @@ def _search_exact_compiled(
     """
     plan = resolve_task_parallelism_plan(
         "material",
-        work_items=len(target_lab),
-        work_units=len(target_lab) * len(candidate_lab),
+        work_items=len(target_ucs),
+        work_units=len(target_ucs) * len(candidate_ucs),
         min_parallel_work_units=_MIN_PARALLEL_SEARCH_COMPARISONS,
         hard_max_workers=None,
         # Synchronous API edits and standalone calls are one task, without a
@@ -542,13 +586,13 @@ def _search_exact_compiled(
         outer_demand=1 if current_demand_snapshot_path() is None else None,
     )
     shared_args = (
-        candidate_lab, minimum_actual_layer_counts, max_layer_reachable,
+        candidate_ucs, minimum_actual_layer_counts, max_layer_reachable,
         min_layer_count, max_layer_count,
     )
     if plan.workers == 1:
-        return _search_exact_compiled_block(target_lab, *shared_args)
+        return _search_exact_compiled_block(target_ucs, *shared_args)
 
-    blocks = np.array_split(target_lab, plan.workers)
+    blocks = np.array_split(target_ucs, plan.workers)
     with ThreadPoolExecutor(max_workers=plan.workers) as executor:
         futures = [executor.submit(_search_exact_compiled_block, block, *shared_args) for block in blocks]
         results = [future.result() for future in futures]
@@ -726,9 +770,9 @@ def search_dynamic_catalog_exact(
     max_layer_count: int,
     prefer_numba: bool = True,
 ) -> ExactDynamicSearchResult:
-    """Search a candidate catalog with exhaustive CIEDE2000 scoring.
+    """Search a candidate catalog with exhaustive CAM16-UCS scoring.
 
-    使用穷举 CIEDE2000 评分搜索候选目录。
+    使用穷举 CAM16-UCS 评分搜索候选目录。
 
     Args:
         target_srgb: Target sRGB rows with shape ``(T, 3)`` and values losslessly
@@ -787,13 +831,13 @@ def search_dynamic_catalog_exact(
         maximum=255,
     )
     if targets.shape[0] == 0:
-        target_lab = np.empty((0, 3), dtype=np.float64)
+        target_ucs = np.empty((0, 3), dtype=np.float64)
     else:
-        target_lab = np.ascontiguousarray(rgb_to_lab(targets), dtype=np.float64)
+        target_ucs = srgb_to_cam16_ucs(targets, dtype=np.float64)
 
     kernel_arguments = (
-        target_lab,
-        catalog.score_lab,
+        target_ucs,
+        catalog.score_ucs,
         catalog.minimum_actual_layer_counts,
         catalog.max_layer_reachable,
         normalized_min,
@@ -1349,9 +1393,9 @@ def solve_dynamic_material_colors(
     material_candidate_budget: int = PREVIEW_SAFE_CANDIDATE_BUDGET,
     catalog_cache_root: str | Path | None = None,
 ) -> DynamicMaterialSolveResult:
-    """Build padded candidates and solve every target with exact CIEDE2000.
+    """Build padded candidates and solve every target with exact CAM16-UCS.
 
-    构建补位后的候选，并以精确 CIEDE2000 求解每个目标颜色。
+    构建补位后的候选，并以精确 CAM16-UCS 求解每个目标颜色。
 
     Args:
         target_srgb: Target sRGB rows shaped ``(T, 3)``. 形状为 ``(T, 3)`` 的
@@ -1507,9 +1551,9 @@ def build_material_layer_benefit_curve(
     matches: Sequence[DynamicMaterialColorMatch],
     pixel_counts: Sequence[int],
 ) -> tuple[MaterialLayerBenefitPoint, ...]:
-    """Build the pixel-weighted exact CIEDE2000 layer-benefit curve.
+    """Build the pixel-weighted exact CAM16-UCS layer-benefit curve.
 
-    构建按像素加权的精确 CIEDE2000 层数收益曲线。
+    构建按像素加权的精确 CAM16-UCS 层数收益曲线。
 
     Args:
         matches: Dynamic matches in target-color order. 按目标颜色顺序排列的

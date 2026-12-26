@@ -13,7 +13,7 @@ import threading
 import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from dataclasses import fields, replace
 from multiprocessing.synchronize import Event as ProcessEvent
 from pathlib import Path
 
@@ -427,8 +427,9 @@ def test_dynamic_build_reduces_prediction_blocks_in_source_order(
         materials, 0, 0.08, "white", config, loader,
     )
     assert before_count == len(recipes)
-    for field in vars(expected):
-        np.testing.assert_array_equal(getattr(result, field), getattr(expected, field))
+    for field in fields(expected):
+        np.testing.assert_array_equal(getattr(result, field.name), getattr(expected, field.name))
+    np.testing.assert_array_equal(result.score_ucs, expected.score_ucs)
 
 
 def test_cache_write_atomically_replaces_payload_and_descriptor_sidecar(

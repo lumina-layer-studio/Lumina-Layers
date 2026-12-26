@@ -3236,7 +3236,7 @@ async def material_solver_cache_suggest_colors(
 
     Fast path: when a persisted :class:`core.material_cache.MaterialSolverCache`
     matches the ``(palette, N, t, substrate)`` parameters the response is
-    served from the KDTree-over-Lab-buckets lookup (microseconds per query).
+    served from the CAM16-UCS lookup over cached recipes.
     Runtime path: when the exact cache is absent but a persisted hybrid
     candidate runtime exists, query that bounded runtime instead of falling
     back to exhaustive MITM. Fallback: no reusable solver data available → runs
@@ -3265,17 +3265,21 @@ async def material_solver_cache_suggest_colors(
 
     target_rgb_arr = np.asarray(target_rgb_tuple, dtype=np.uint8)
 
-    cache = load_material_solver_cache(
-        materials, layer_count, layer_height_mm, substrate,
-        grid_resolution=grid_resolution,
+    cache = await anyio.to_thread.run_sync(
+        lambda: load_material_solver_cache(
+            materials, layer_count, layer_height_mm, substrate,
+            grid_resolution=grid_resolution,
+        )
     )
     if cache is not None:
         try:
-            suggestions = cache.lookup_top_k(
-                target_rgb_arr,
-                materials,
-                top_k=top_k,
-                min_spacing=min_spacing,
+            suggestions = await anyio.to_thread.run_sync(
+                lambda: cache.lookup_top_k(
+                    target_rgb_arr,
+                    materials,
+                    top_k=top_k,
+                    min_spacing=min_spacing,
+                )
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc))
@@ -3285,12 +3289,14 @@ async def material_solver_cache_suggest_colors(
             f"(via solver cache, {cache.valid_cell_count} cells)."
         )
     else:
-        runtime = load_material_candidate_runtime(
-            materials,
-            layer_count,
-            layer_height_mm,
-            substrate,
-            candidate_budget=DEFAULT_PERSISTED_CANDIDATE_BUDGET,
+        runtime = await anyio.to_thread.run_sync(
+            lambda: load_material_candidate_runtime(
+                materials,
+                layer_count,
+                layer_height_mm,
+                substrate,
+                candidate_budget=DEFAULT_PERSISTED_CANDIDATE_BUDGET,
+            )
         )
         if runtime is None and layer_count > _SOLVER_MITM_MAX_LAYER_COUNT:
             # MITM cannot enumerate deep stacks; build a preview runtime
@@ -3308,11 +3314,13 @@ async def material_solver_cache_suggest_colors(
             runtime = await anyio.to_thread.run_sync(_build_preview_runtime)
         if runtime is not None:
             try:
-                suggestions = runtime.lookup_top_k(
-                    target_rgb_arr,
-                    materials,
-                    top_k=top_k,
-                    min_spacing=min_spacing,
+                suggestions = await anyio.to_thread.run_sync(
+                    lambda: runtime.lookup_top_k(
+                        target_rgb_arr,
+                        materials,
+                        top_k=top_k,
+                        min_spacing=min_spacing,
+                    )
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc))

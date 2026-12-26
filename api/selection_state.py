@@ -438,7 +438,7 @@ def _labels_within_delta_e(
     reference_hex: str,
     max_delta_e00: float,
 ) -> list[int]:
-    """Labels of visible blocks whose colour is within the ΔE00 tolerance."""
+    """Labels of visible blocks whose colour is within the CAM16-UCS tolerance."""
     labels_by_hex: dict[str, list[int]] = {}
     for label, component in component_cache["components"].items():
         labels_by_hex.setdefault(str(component["color_hex"]), []).append(int(label))

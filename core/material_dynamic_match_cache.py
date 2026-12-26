@@ -31,7 +31,7 @@ from core.material_dynamic_solver import (
 )
 
 
-DYNAMIC_MATCH_ALGORITHM_VERSION = "dynamic-exact-ciede2000-v2"
+DYNAMIC_MATCH_ALGORITHM_VERSION = "dynamic-exact-cam16-ucs-v3"
 _SCHEMA_VERSION = 2
 _MAX_TARGET_ROWS = 65_536
 _MAX_CACHE_BYTES = 128 * 1024 * 1024

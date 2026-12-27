@@ -18,6 +18,7 @@ from typing import Any, AsyncIterator, Literal, Self
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 from starlette.datastructures import FormData, UploadFile
 from starlette.formparsers import MultiPartException
 
@@ -126,6 +127,13 @@ class BugReportWorkshopContext(BaseModel):
 
 
 _MATERIAL_DYNAMIC_MAX_TOTAL_BYTES = 1_048_576
+_MATERIAL_DYNAMIC_MAX_RECIPES = 256
+
+
+def _dynamic_json_bytes(value: Any) -> int:
+    return len(json.dumps(
+        value, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8"))
 
 
 class BugReportMaterialDynamic(BaseModel):
@@ -145,7 +153,7 @@ class BugReportMaterialDynamic(BaseModel):
 
     recipes: list[DynamicMaterialRecipeResponse] = Field(
         default_factory=list,
-        max_length=256,
+        max_length=_MATERIAL_DYNAMIC_MAX_RECIPES,
     )
     benefit_curve: list[MaterialLayerBenefitPointResponse] = Field(
         default_factory=list,
@@ -162,19 +170,11 @@ class BugReportMaterialDynamic(BaseModel):
         避免对超大嵌套数据做解析、截断或冲突检查。
         """
 
-        try:
-            encoded = json.dumps(
-                value,
-                ensure_ascii=False,
-                separators=(",", ":"),
-                allow_nan=False,
-            ).encode("utf-8")
-        except (TypeError, ValueError):
-            # Let the typed nested models produce the precise shape or
-            # non-finite-number validation error below after alias checks.
-            return normalize_dynamic_material_request(value, feedback_validation=True)
-        if len(encoded) > _MATERIAL_DYNAMIC_MAX_TOTAL_BYTES:
-            raise ValueError("material_dynamic exceeds the 1 MiB JSON limit")
+        recipes = value.get("recipes") if isinstance(value, dict) else None
+        if isinstance(recipes, list) and len(recipes) > _MATERIAL_DYNAMIC_MAX_RECIPES:
+            raise PydanticCustomError("recipe_limit", "material_dynamic exceeds 256 recipes")
+        if _dynamic_json_bytes(value) > _MATERIAL_DYNAMIC_MAX_TOTAL_BYTES:
+            raise PydanticCustomError("byte_limit", "material_dynamic exceeds the 1 MiB JSON limit")
         return normalize_dynamic_material_request(value, feedback_validation=True)
 
     @model_validator(mode="after")
@@ -211,14 +211,10 @@ class BugReportMaterialDynamic(BaseModel):
         if curve_caps and curve_caps != expected_caps:
             raise ValueError("benefit curve caps must match recipe layer caps")
 
-        encoded = json.dumps(
-            self.model_dump(mode="json"),
-            ensure_ascii=False,
-            separators=(",", ":"),
-            allow_nan=False,
-        ).encode("utf-8")
-        if len(encoded) > _MATERIAL_DYNAMIC_MAX_TOTAL_BYTES:
-            raise ValueError("material_dynamic exceeds the 1 MiB JSON limit")
+        if _dynamic_json_bytes(self.model_dump(mode="json")) > _MATERIAL_DYNAMIC_MAX_TOTAL_BYTES:
+            raise PydanticCustomError(
+                "expanded_byte_limit", "material_dynamic exceeds the 1 MiB JSON limit after validation"
+            )
         return self
 
 
@@ -287,18 +283,34 @@ class BugReportContext(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _check_material_tolerance_conflicts(cls, value: Any) -> Any:
+    def _validate_material_context(cls, value: Any) -> Any:
         normalize_material_tolerance_request(value)
-        return value
-
-    @field_validator("material_dynamic", mode="before")
-    @classmethod
-    def _validate_original_evidence(cls, value: Any) -> Any:
-        # Validate both byte limits and the typed projection, but archive the
-        # submitted keys. Older clients used the same spelling for two metrics.
-        if value is not None:
-            BugReportMaterialDynamic.model_validate(value)
-        return value
+        if not isinstance(value, dict):
+            return value
+        context = dict(value)
+        # Only the server may record an omission. Keep accepted evidence verbatim.
+        context.pop("material_dynamic_omission", None)
+        evidence = context.get("material_dynamic")
+        if evidence is None:
+            return context
+        try:
+            BugReportMaterialDynamic.model_validate(evidence)
+        except ValidationError as exc:
+            errors = exc.errors(include_input=False)
+            reason = errors[0]["type"]
+            if len(errors) != 1 or errors[0]["loc"] or reason not in {
+                "recipe_limit", "byte_limit", "expanded_byte_limit",
+            }:
+                raise
+            recipes = evidence.get("recipes") if isinstance(evidence, dict) else None
+            context.pop("material_dynamic")
+            context["material_dynamic_omission"] = {
+                "omitted": True,
+                "reason": reason,
+                "recipe_count": len(recipes) if isinstance(recipes, list) else None,
+                "original_bytes": _dynamic_json_bytes(evidence),
+            }
+        return context
 
     @model_validator(mode="after")
     def _clear_inapplicable_material_dynamic(self) -> Self:

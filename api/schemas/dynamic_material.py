@@ -2,15 +2,9 @@
 动态耗材层数结果的强类型公开 Schema。
 """
 
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-
-from api.dynamic_material_compatibility import (
-    DYNAMIC_MATERIAL_CAM16_UCS_ALIASES,
-    normalize_top_level_aliases,
-)
-
 
 RgbChannel = Annotated[int, Field(ge=0, le=255)]
 MaterialIndex = Annotated[int, Field(ge=0)]
@@ -21,11 +15,6 @@ DynamicBenefitScope = Literal["all_printable_pixels", "automatic_pixels"]
 
 class _DynamicMaterialResponseModel(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _normalize_legacy_distance_fields(cls, value: Any) -> Any:
-        return normalize_top_level_aliases(value, DYNAMIC_MATERIAL_CAM16_UCS_ALIASES)
 
 
 class DynamicMaterialLayerCapOptionResponse(_DynamicMaterialResponseModel):

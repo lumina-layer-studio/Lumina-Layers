@@ -349,6 +349,12 @@ export default function PalettePanel({
   const { canUndo: canUndoHistory, canRedo: canRedoHistory, undo: undoColorRemap, redo: redoColorRemap } = useEditorHistory();
   const dynamicRecipesByTarget = new Map<string, DynamicMaterialRecipe>();
   for (const recipe of materialDynamicRecipes) {
+    if (![
+      recipe.selected_cam16_ucs_distance,
+      recipe.fixed_max_cam16_ucs_distance,
+      recipe.best_range_cam16_ucs_distance,
+      recipe.cam16_ucs_distance_sacrifice,
+    ].every(Number.isFinite)) continue;
     const targetHex = dynamicTargetHex(recipe);
     if (targetHex && !dynamicRecipesByTarget.has(targetHex)) {
       dynamicRecipesByTarget.set(targetHex, recipe);

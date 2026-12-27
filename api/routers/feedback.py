@@ -172,10 +172,10 @@ class BugReportMaterialDynamic(BaseModel):
         except (TypeError, ValueError):
             # Let the typed nested models produce the precise shape or
             # non-finite-number validation error below after alias checks.
-            return normalize_dynamic_material_request(value)
+            return normalize_dynamic_material_request(value, feedback_validation=True)
         if len(encoded) > _MATERIAL_DYNAMIC_MAX_TOTAL_BYTES:
             raise ValueError("material_dynamic exceeds the 1 MiB JSON limit")
-        return normalize_dynamic_material_request(value)
+        return normalize_dynamic_material_request(value, feedback_validation=True)
 
     @model_validator(mode="after")
     def _validate_dynamic_evidence(self) -> "BugReportMaterialDynamic":

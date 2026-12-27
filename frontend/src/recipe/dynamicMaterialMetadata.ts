@@ -42,7 +42,7 @@ function aliasValuesEqual(left: unknown, right: unknown): boolean {
 }
 
 /**
- * Live receipts support both wire spellings. A historical card with only
+ * A receipt or share card with only
  * legacy measurements cannot establish which metric the solver used.
  */
 export function normalizeLegacyDynamicMaterialAliases<T>(
@@ -69,7 +69,7 @@ export function normalizeLegacyDynamicMaterialAliases<T>(
             `Invalid ${source}: conflicting ${key} and ${canonical} at ${path}.${canonical}`,
           );
         }
-      } else if (source === "share-card") {
+      } else if (!key.endsWith("_tolerance")) {
         // Discard the entire linked recipe/curve snapshot after checking
         // every field for conflicts. A fresh preview will repopulate both.
         unverified = true;

@@ -18,7 +18,13 @@ export default function MaterialLayerBenefitCurve({
   pixelCount,
 }: MaterialLayerBenefitCurveProps) {
   const { t } = useI18n();
-  if (points.length === 0) {
+  if (
+    points.length === 0 ||
+    points.some((point) =>
+      !Number.isFinite(point.weighted_mean_cam16_ucs_distance) ||
+      !Number.isFinite(point.marginal_cam16_ucs_distance_reduction)
+    )
+  ) {
     return null;
   }
 

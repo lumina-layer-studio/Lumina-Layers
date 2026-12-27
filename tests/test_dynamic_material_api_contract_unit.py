@@ -675,56 +675,54 @@ def test_tolerance_dual_read_preserves_explicit_zero_omission_and_rejects_confli
     assert form_exc.value.status_code == 409
 
 
-def test_dynamic_material_aliases_normalize_and_reject_nested_conflict() -> None:
-    """Strict response schemas accept legacy keys and reject disagreeing duplicates."""
-    from api.dynamic_material_compatibility import normalize_dynamic_material_request
-    from api.schemas.dynamic_material import DynamicMaterialResultResponse
+def test_undo_keeps_print_layers_and_edits_without_relabeling_measurements() -> None:
+    from api.dynamic_material_response import dynamic_material_result_from_cache
+    from api.replacement_history import restore_from_history
+    from api.session_store import SessionStore
 
-    legacy_recipe = {
-        "target_srgb": [10, 20, 30],
-        "matched_srgb": [11, 22, 33],
-        "actual_layer_count": 5,
-        "padding_layer_count": 2,
-        "actual_recipe_top_to_bottom": [0, 1, 2, 3, 0],
-        "print_recipe_top_to_bottom": [0, 1, 2, 3, 0, 4, 4],
+    store = SessionStore()
+    sid = store.create()
+    layers = [0, 1, 2, 3, 0, 4, 4]
+    recipe = {
+        "print_recipe_top_to_bottom": layers,
         "selected_delta_e00": 0.2,
         "best_range_delta_e00": 0.1,
         "fixed_max_delta_e00": 0.3,
         "delta_e00_sacrifice": 0.1,
-        "layer_cap_options": [
-            {
-                "max_effective_layer_count": cap,
-                "actual_layer_count": 5,
-                "matched_srgb": [11, 22, 33],
-                "actual_recipe_top_to_bottom": [0, 1, 2, 3, 0],
-                "print_recipe_top_to_bottom": [0, 1, 2, 3, 0, 4, 4],
-                "delta_e00": 0.2,
-            }
-            for cap in (5, 6, 7)
-        ],
+        "layer_cap_options": [{"delta_e00": 0.2, "print_recipe_top_to_bottom": layers}],
     }
-    parsed = DynamicMaterialResultResponse.model_validate(
-        {
-            "material_dynamic_recipes": [legacy_recipe],
-            "material_layer_benefit_curve": [
-                {
-                    "max_effective_layer_count": cap,
-                    "weighted_mean_delta_e00": 0.2,
-                    "marginal_delta_e00_reduction": 0.0,
-                }
-                for cap in (5, 6, 7)
-            ],
+    info = {
+        "colors": [recipe],
+        "benefit_curve": [{"weighted_mean_delta_e00": 0.2, "marginal_delta_e00_reduction": 0.0}],
+        "max_delta_e00": 0.5, "best_delta_e00": 0.1, "fixed_delta_e00": 0.4,
+    }
+    edits = [{"region_id": "saved", "recipe": layers}]
+    checkpoint = {
+        "preview_cache_arrays": {
+            "material_dynamic_layer_info": info,
+            "original_material_dynamic_layer_info": info,
+            "material_matrix": np.array([[layers]]),
+        },
+        "session_fields": {"recipe_overrides": edits},
+    }
+    store.put(sid, "replacement_undo_stack", [checkpoint])
+    data = store.get(sid)
+    restore_from_history(sid, store, data, action="undo")
+    cache = data["preview_cache"]
+    assert data["recipe_overrides"] == edits
+    np.testing.assert_array_equal(cache["material_matrix"], [[layers]])
+    for key in ("material_dynamic_layer_info", "original_material_dynamic_layer_info"):
+        assert cache[key] == {
+            "colors": [{
+                "print_recipe_top_to_bottom": layers,
+                "layer_cap_options": [{"print_recipe_top_to_bottom": layers}],
+            }],
+            "benefit_curve": [{}],
         }
-    )
-    assert parsed.material_dynamic_recipes[0].selected_cam16_ucs_distance == 0.2
-    assert parsed.material_dynamic_recipes[0].layer_cap_options[0].cam16_ucs_distance == 0.2
-    assert "delta_e00" not in parsed.model_dump_json()
-
-    conflicting = dict(legacy_recipe)
-    conflicting["selected_cam16_ucs_distance"] = 0.9
-    with pytest.raises(HTTPException) as exc_info:
-        normalize_dynamic_material_request({"recipes": [conflicting]})
-    assert exc_info.value.status_code == 409
+    assert recipe["selected_delta_e00"] == 0.2
+    result = dynamic_material_result_from_cache(cache)
+    assert result.material_dynamic_recipes == []
+    assert result.material_layer_benefit_curve == []
 
 
 def test_require_session_cold_read_migrates_legacy_tolerance_and_cache() -> None:
@@ -774,7 +772,7 @@ def test_require_session_cold_read_migrates_legacy_tolerance_and_cache() -> None
         not in data["preview_cache"]["metadata"]["material_dynamic_layer_info"]
     )
     metadata = data["preview_cache"]["metadata"]
-    assert metadata["original_material_dynamic_layer_info"] == {"selected_cam16_ucs_distance": 0.3}
+    assert metadata["original_material_dynamic_layer_info"] == {}
     assert metadata["material_solver_info"] == {"dynamic_cam16_ucs_tolerance": 0.0}
     assert metadata["original_material_solver_info"] == {"dynamic_cam16_ucs_tolerance": 0.1}
     # Shallow top-level normalization leaves unrelated nested dicts untouched.
@@ -888,7 +886,7 @@ def test_undo_migrates_legacy_snapshot_and_rejects_conflict_before_popping() -> 
     assert data["preview_cache"]["material_solver_info"] == {"dynamic_cam16_ucs_tolerance": 0.0}
 
 
-def test_editor_status_projects_legacy_dynamic_receipts_and_rejects_conflicts() -> None:
+def test_editor_status_clears_legacy_diagnostics_but_keeps_edits() -> None:
     from api.routers.converter.replace import get_editor_commit_status
     from api.session_store import SessionStore
 
@@ -896,19 +894,16 @@ def test_editor_status_projects_legacy_dynamic_receipts_and_rejects_conflicts() 
     sid = store.create()
     recipe = {"selected_delta_e00": 0.3, "layer_cap_options": [{"delta_e00": 0.2}]}
     point = {"weighted_mean_delta_e00": 0.23, "marginal_delta_e00_reduction": 0.0}
-    result = {"material_dynamic_recipes": [recipe], "material_layer_benefit_curve": [point]}
+    result = {
+        "material_dynamic_recipes": [recipe], "material_layer_benefit_curve": [point],
+        "material_layer_benefit_scope": "automatic_pixels", "material_layer_benefit_pixel_count": 5,
+        "recipe_overrides": [{"region_id": "saved", "recipe": [0, 1, 2, 3, 0]}],
+    }
     store.put(sid, "editor_commit_receipts", {"op": {"status": "committed", "result": result}})
     projected = get_editor_commit_status(sid, "op", store).result
-    assert projected.material_dynamic_recipes == [{
-        "selected_cam16_ucs_distance": 0.3,
-        "layer_cap_options": [{"cam16_ucs_distance": 0.2}],
-    }]
-    assert projected.material_layer_benefit_curve == [{
-        "weighted_mean_cam16_ucs_distance": 0.23, "marginal_cam16_ucs_distance_reduction": 0.0,
-    }]
-    for item, key in ((recipe, "selected_cam16_ucs_distance"), (point, "weighted_mean_cam16_ucs_distance")):
-        item[key] = 0.99
-        with pytest.raises(HTTPException) as exc:
-            get_editor_commit_status(sid, "op", store)
-        assert exc.value.status_code == 409
-        del item[key]
+    assert projected.material_dynamic_recipes == []
+    assert projected.material_layer_benefit_curve == []
+    assert projected.material_layer_benefit_scope is None
+    assert projected.material_layer_benefit_pixel_count is None
+    assert projected.recipe_overrides[0].model_dump(exclude_unset=True) == result["recipe_overrides"][0]
+    assert recipe["selected_delta_e00"] == 0.3

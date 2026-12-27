@@ -15,7 +15,7 @@ from typing import Any, Literal
 import numpy as np
 
 from api.dynamic_material_compatibility import (
-    DYNAMIC_MATERIAL_CAM16_UCS_ALIASES,
+    contains_legacy_dynamic_field,
     normalize_dynamic_material_request,
 )
 from api.preview_cache_artifacts import (
@@ -257,24 +257,13 @@ def collect_checkpoint_artifact_paths(session_data: dict[str, Any] | None) -> se
     return paths
 
 
-def _contains_legacy_field(value: Any) -> bool:
-    if isinstance(value, list):
-        return any(_contains_legacy_field(item) for item in value)
-    if isinstance(value, dict):
-        return any(
-            key in DYNAMIC_MATERIAL_CAM16_UCS_ALIASES or _contains_legacy_field(item)
-            for key, item in value.items()
-        )
-    return False
-
-
 def legacy_dynamic_cache_fields(cache: dict[str, Any]) -> dict[str, Any]:
     """Inspect only dynamic metadata without copying arrays or loading artifacts."""
     metadata = cache.get("metadata", {}) if is_preview_cache_artifact_ref(cache) else cache
     return {
         key: metadata[key]
         for key in _DYNAMIC_CACHE_FIELDS
-        if _contains_legacy_field(metadata.get(key))
+        if contains_legacy_dynamic_field(metadata.get(key))
     }
 
 

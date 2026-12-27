@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Literal, Optional, Set, Tuple
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from api.dynamic_material_compatibility import (
-    normalize_dynamic_material_request,
+    contains_legacy_dynamic_field,
     normalize_material_tolerance_request,
 )
 from api.dynamic_material_settings import normalize_dynamic_material_settings
@@ -1100,10 +1100,22 @@ class EditorCommitResult(BaseModel):
     material_layer_benefit_scope: str | None = None
     material_layer_benefit_pixel_count: int | None = Field(None, ge=0)
 
-    @field_validator("material_dynamic_recipes", "material_layer_benefit_curve", mode="before")
+    @model_validator(mode="before")
     @classmethod
-    def _normalize_receipt_dynamic_fields(cls, value: Any) -> Any:
-        return normalize_dynamic_material_request(value)
+    def _invalidate_legacy_receipt_metrics(cls, value: Any) -> Any:
+        if isinstance(value, dict) and any(
+            contains_legacy_dynamic_field(value.get(key), measurements_only=True)
+            for key in ("material_dynamic_recipes", "material_layer_benefit_curve")
+        ):
+            # Explicit empty arrays clear a previous preview on receipt replay.
+            return {
+                **value,
+                "material_dynamic_recipes": [],
+                "material_layer_benefit_curve": [],
+                "material_layer_benefit_scope": None,
+                "material_layer_benefit_pixel_count": None,
+            }
+        return value
 
 
 class EditorCommitStatusResponse(BaseModel):

@@ -77,8 +77,11 @@ function resetStore(): void {
 describe("dynamic material palette presentation", () => {
   beforeEach(resetStore);
 
-  it("renders the curve and palette after reconciling a legacy receipt", () => {
-    useConverterStore.setState({ sessionId: "legacy" });
+  it("clears stale metrics when reconciling a legacy receipt", () => {
+    useConverterStore.setState({
+      sessionId: "legacy",
+      materialDynamicRecipes: PERMUTED_RECIPES,
+    } as never);
     const receipt = {
       material_dynamic_recipes: [{
         target_srgb: [17, 34, 51],
@@ -105,9 +108,20 @@ describe("dynamic material palette presentation", () => {
 
     render(<PalettePanel />);
     expect(screen.getByRole("button", { name: /颜色 abcdef/ }))
-      .toHaveAccessibleName(/当前 CAM16-UCS 1\.23/);
-    expect(screen.getByRole("region", { name: "全图层数收益" }))
-      .toHaveTextContent(/CAM16-UCS.*0\.23/);
+      .not.toHaveAccessibleName(/CAM16-UCS/);
+    expect(screen.queryByRole("region", { name: "全图层数收益" })).toBeNull();
+    expect(useConverterStore.getState().materialDynamicRecipes).toEqual([]);
+  });
+
+  it("renders the editable palette when a restored snapshot lacks measurements", () => {
+    useConverterStore.setState({
+      materialDynamicRecipes: [{ ...PERMUTED_RECIPES[1], selected_cam16_ucs_distance: undefined }],
+      materialLayerBenefitCurve: [{ max_effective_layer_count: 5 }],
+    } as never);
+    render(<PalettePanel />);
+    expect(screen.getByRole("button", { name: /颜色 abcdef/ }))
+      .not.toHaveAccessibleName(/CAM16-UCS/);
+    expect(screen.queryByRole("region", { name: "全图层数收益" })).toBeNull();
   });
 
   it("joins deliberately permuted recipes by target RGB and shows every exact metric", () => {

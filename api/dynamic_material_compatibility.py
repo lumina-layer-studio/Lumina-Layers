@@ -1,9 +1,4 @@
-"""Compatibility helpers for the CAM16-UCS converter wire contract.
-
-Legacy Delta-E00 names remain readable at API and persistence boundaries. New
-code writes only CAM16-UCS names, so a legacy numeric value is never emitted
-under a Delta-E00 field after it has been produced by the CAM16-UCS solver.
-"""
+"""Keep tolerance aliases separate from historical solver measurements."""
 
 from __future__ import annotations
 
@@ -19,7 +14,7 @@ from api.dynamic_material_settings import DEFAULT_DYNAMIC_MATERIAL_CAM16_UCS_TOL
 MATERIAL_CAM16_UCS_TOLERANCE_FIELD = "material_cam16_ucs_tolerance"
 LEGACY_MATERIAL_DELTA_E00_TOLERANCE_FIELD = "material_delta_e00_tolerance"
 
-DYNAMIC_MATERIAL_CAM16_UCS_ALIASES = {
+_FEEDBACK_DISTANCE_ALIASES = {
     "delta_e00": "cam16_ucs_distance",
     "selected_delta_e00": "selected_cam16_ucs_distance",
     "best_range_delta_e00": "best_range_cam16_ucs_distance",
@@ -27,8 +22,15 @@ DYNAMIC_MATERIAL_CAM16_UCS_ALIASES = {
     "delta_e00_sacrifice": "cam16_ucs_distance_sacrifice",
     "weighted_mean_delta_e00": "weighted_mean_cam16_ucs_distance",
     "marginal_delta_e00_reduction": "marginal_cam16_ucs_distance_reduction",
+}
+_LEGACY_MEASUREMENTS = frozenset(_FEEDBACK_DISTANCE_ALIASES) | {
+    "max_delta_e00", "best_delta_e00", "fixed_delta_e00", "mean_delta_e00",
+    "median_delta_e00", "p95_delta_e00", "min_delta_e00",
+}
+_TOLERANCE_ALIASES = {
     "delta_e00_tolerance": "cam16_ucs_tolerance",
     "dynamic_delta_e00_tolerance": "dynamic_cam16_ucs_tolerance",
+    LEGACY_MATERIAL_DELTA_E00_TOLERANCE_FIELD: MATERIAL_CAM16_UCS_TOLERANCE_FIELD,
 }
 
 _DYNAMIC_MATERIAL_CONFLICT_DETAIL = {
@@ -68,11 +70,28 @@ def _alias_values_equal(legacy: Any, canonical: Any) -> bool:
         return False
 
 
-def normalize_compatibility_aliases(
+def contains_legacy_dynamic_field(value: Any, *, measurements_only: bool = False) -> bool:
+    """Probe only dynamic metadata, without loading or copying cache arrays."""
+    if isinstance(value, list):
+        return any(
+            contains_legacy_dynamic_field(item, measurements_only=measurements_only)
+            for item in value
+        )
+    if isinstance(value, dict):
+        return any(
+            key in _LEGACY_MEASUREMENTS
+            or (not measurements_only and key in _TOLERANCE_ALIASES)
+            or contains_legacy_dynamic_field(item, measurements_only=measurements_only)
+            for key, item in value.items()
+        )
+    return False
+
+
+def _normalize_dynamic_fields(
     value: Any,
-    aliases: Mapping[str, str],
     *,
-    path: str = "payload",
+    path: str,
+    feedback_validation: bool,
 ) -> Any:
     """Recursively replace legacy keys before strict schema validation.
 
@@ -82,8 +101,8 @@ def normalize_compatibility_aliases(
 
     if isinstance(value, list):
         return [
-            normalize_compatibility_aliases(
-                item, aliases, path=f"{path}[{index}]"
+            _normalize_dynamic_fields(
+                item, feedback_validation=feedback_validation, path=f"{path}[{index}]"
             )
             for index, item in enumerate(value)
         ]
@@ -91,10 +110,15 @@ def normalize_compatibility_aliases(
         return value
 
     items = {
-        key: normalize_compatibility_aliases(item, aliases, path=f"{path}.{key}")
+        key: _normalize_dynamic_fields(
+            item, feedback_validation=feedback_validation, path=f"{path}.{key}"
+        )
         for key, item in value.items()
+        if feedback_validation or key not in _LEGACY_MEASUREMENTS
     }
-    return normalize_top_level_aliases(items, aliases, path=path)
+    if feedback_validation:
+        items = normalize_top_level_aliases(items, _FEEDBACK_DISTANCE_ALIASES, path=path)
+    return normalize_top_level_aliases(items, _TOLERANCE_ALIASES, path=path)
 
 
 def normalize_top_level_aliases(
@@ -125,19 +149,14 @@ def normalize_top_level_aliases(
     return normalized
 
 
-def normalize_dynamic_material_payload(value: Any) -> Any:
-    """Accept legacy dynamic-result/cache keys, including nested options."""
-
-    return normalize_compatibility_aliases(
-        value, DYNAMIC_MATERIAL_CAM16_UCS_ALIASES, path="material_dynamic"
-    )
-
-
-def normalize_dynamic_material_request(value: Any) -> Any:
-    """Dual-read dynamic-material payloads and map conflicts to HTTP 409."""
-
+def normalize_dynamic_material_request(value: Any, *, feedback_validation: bool = False) -> Any:
+    """Discard obsolete measurements on restore. Only feedback validates a
+    temporary projection of old keys, archiving the original evidence verbatim.
+    """
     try:
-        return normalize_dynamic_material_payload(value)
+        return _normalize_dynamic_fields(
+            value, path="material_dynamic", feedback_validation=feedback_validation
+        )
     except DynamicMaterialAliasConflict as exc:
         raise HTTPException(
             status_code=409,

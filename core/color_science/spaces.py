@@ -151,8 +151,7 @@ def lab_to_linear_srgb_2deg(lab: np.ndarray, white: str = "D65") -> np.ndarray:
 D65_10_WHITE_XYZ = np.array([0.94811, 1.0, 1.07304])
 D65_2_WHITE_XYZ = WHITE_D65_2DEG
 WHITE_D65 = D65_10_WHITE_XYZ
-# Scale each standard sRGB XYZ channel by the D65 10°/2° white ratio.
-# This approximates the observer change without spectral re-integration.
+# sRGB compatibility via D65/10° white-point scaling, without independent 10° spectral integration.
 RGB_TO_XYZ_D65 = (WHITE_D65 / WHITE_D65_2DEG)[:, None] * RGB_TO_XYZ_D65_2DEG
 XYZ_D65_TO_RGB = np.linalg.inv(RGB_TO_XYZ_D65)
 SRGB_U8_TO_LINEAR = unit_srgb_to_linear(np.arange(256) / 255.0)

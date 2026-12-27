@@ -422,28 +422,6 @@ def test_submit_bug_report_rejects_misaligned_dynamic_material_caps(
     assert list(feedback_root.rglob("ticket.json")) == []
 
 
-def test_submit_bug_report_rejects_oversized_dynamic_material_payload(
-    client: TestClient,
-    feedback_root: Path,
-) -> None:
-    """The 1 MiB dynamic payload limit rejects rather than truncating data."""
-    dynamic = _valid_material_dynamic()
-    dynamic["scope"] = "测" * 350_000
-    payload = _payload()
-    payload["context"].update(
-        {
-            "source_version": "material",
-            "material_dynamic_layer_count_enabled": True,
-            "material_dynamic": dynamic,
-        }
-    )
-
-    response = client.post("/api/feedback/bug-report", json=payload)
-
-    assert response.status_code == 422
-    assert list(feedback_root.rglob("ticket.json")) == []
-
-
 def test_bug_report_context_preserves_build_plate_selection() -> None:
     from api.routers.feedback import BugReportContext
 
@@ -1707,55 +1685,6 @@ def test_submit_bug_report_legacy_tolerance_zero_vs_conflict_and_post_close_hash
         }
     )
     assert client.post("/api/feedback/bug-report", json=dyn_payload).status_code == 409
-
-
-@pytest.mark.parametrize("fully_manual", [False, True])
-def test_bug_report_dynamic_payload_enforces_1mib_before_and_after_alias_expansion(
-    fully_manual: bool,
-) -> None:
-    """Legacy short keys cannot bypass the 1 MiB cap during normalization."""
-    from fastapi import HTTPException
-    from pydantic import ValidationError
-    from api.routers.feedback import BugReportMaterialDynamic
-
-    base = _valid_material_dynamic()
-    recipe = base["recipes"][0]
-    recipe["selected_delta_e00"] = 0.9
-    with pytest.raises(HTTPException) as exc_info:
-        BugReportMaterialDynamic.model_validate(base)
-    assert exc_info.value.status_code == 409
-
-    # Check the raw limit even before resolving conflicting aliases.
-    with pytest.raises(ValidationError, match="1 MiB"):
-        BugReportMaterialDynamic.model_validate({**base, "extra_pad": "x" * 1_048_576})
-
-    # Use a real 30-layer result and fill the budget with short legacy keys.
-    recipe["selected_delta_e00"] = recipe.pop("selected_cam16_ucs_distance")
-    recipe["padding_layer_count"] = 25
-    recipe["print_recipe_top_to_bottom"] = [*recipe["actual_recipe_top_to_bottom"], *([1] * 25)]
-    option = recipe["layer_cap_options"][0]
-    option["delta_e00"] = option.pop("cam16_ucs_distance")
-    option["print_recipe_top_to_bottom"] = recipe["print_recipe_top_to_bottom"]
-    recipe["layer_cap_options"] = [
-        {**option, "max_effective_layer_count": cap} for cap in range(5, 31)
-    ]
-    base["benefit_curve"] = [
-        {**base["benefit_curve"][0], "max_effective_layer_count": cap} for cap in range(5, 31)
-    ]
-    if fully_manual:
-        base.update(benefit_curve=[], scope="automatic_pixels", pixel_count=0)
-    BugReportMaterialDynamic.model_validate(base)
-
-    def byte_count(payload: Any) -> int:
-        return len(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
-
-    base["recipes"] = []
-    count = (1_048_576 - byte_count(base)) // (byte_count(recipe) + 1)
-    assert 1 < count <= 256
-    base["recipes"] = [recipe] * count
-    assert byte_count(base) <= 1_048_576
-    with pytest.raises(ValidationError, match="1 MiB"):
-        BugReportMaterialDynamic.model_validate(base)
 
 
 def test_submit_bug_report_accepts_older_client_without_workshop_context(

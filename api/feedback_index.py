@@ -680,6 +680,10 @@ def generate_index_markdown(
     ):
         snapshot_lines.append(f"- {key}: {_safe_str(context.get(key))}")
 
+    omission = context.get("material_dynamic_omission")
+    if isinstance(omission, dict):
+        snapshot_lines.append(f"- material_dynamic_omission: {_safe_str(omission)}")
+
     session_lines = []
     raw_sessions = list(_iter_list(session_history))
     for entry in raw_sessions[:5]:
@@ -874,6 +878,20 @@ def generate_summary_text(
                 f"选中耗材：{selected_materials}；"
                 f"层数：{layer_count}；层高：{layer_height}mm；底板：{backing}。"
             )
+
+    omission = context.get("material_dynamic_omission")
+    if isinstance(omission, dict):
+        reason = omission.get("reason")
+        label = {
+            "recipe_limit": "配方超过 256 条",
+            "byte_limit": "原始数据超过 1 MiB",
+            "expanded_byte_limit": "展开后超过 1 MiB",
+        }.get(reason, "超出限制")
+        count = omission.get("recipe_count")
+        material_block += (
+            f" 动态耗材证据已省略（{label}），原始配方数：{count if count is not None else '未知'}，"
+            f"原始大小：{omission.get('original_bytes')} 字节。"
+        )
 
     advanced_line = _render_advanced_params_summary_safe(context)
     if context.get("custom_3mf_template_id"):

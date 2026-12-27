@@ -1,4 +1,5 @@
-import { useConverterStore } from "../../stores/converter";
+import { shallow } from "zustand/shallow";
+import { useConverterStore, type ConverterState } from "../../stores/converter";
 import { workshopV3Runtime } from "./loader";
 import {
   buildWorkflowSnapshotFromConverter,
@@ -6,6 +7,18 @@ import {
 } from "./workflowBridge";
 
 let bootstrapped = false;
+
+function selectConverterWorkflowInputs(s: ConverterState) {
+  return {
+    imageFile: s.imageFile,
+    aspectRatio: s.aspectRatio,
+    target_width_mm: s.target_width_mm,
+    face_orientation: s.face_orientation,
+    layer_height_mm: s.layer_height_mm,
+    workshopForm: s.workshopForm,
+    palette: s.palette,
+  };
+}
 
 function readConverterWorkflowSnapshot() {
   const s = useConverterStore.getState();
@@ -34,9 +47,13 @@ export function ensureWorkshopV3Bootstrapped(): Promise<void> {
     workshopV3Runtime.configureWorkflowBridge(
       readConverterWorkflowSnapshot,
       (listener) =>
-        useConverterStore.subscribe(() => {
-          listener(readConverterWorkflowSnapshot());
-        }),
+        useConverterStore.subscribe(
+          selectConverterWorkflowInputs,
+          () => {
+            listener(readConverterWorkflowSnapshot());
+          },
+          { equalityFn: shallow },
+        ),
     );
   }
   return Promise.resolve();

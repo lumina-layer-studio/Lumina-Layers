@@ -267,7 +267,7 @@ def test_quick_preview_restores_only_rendered_geometry_on_the_native_grid(tmp_pa
     assert reasons == ["invalid_geometry"]
 
 
-@pytest.mark.parametrize("count", [20_000, 20_001])
+@pytest.mark.parametrize("count", [100_000, 100_001])
 def test_quick_preview_shape_limit_counts_only_clipped_records(tmp_path: Path, count: int) -> None:
     artifact_path, provenance = _write_quick_preview_source(tmp_path, clipped_count=count)
     reasons = []
@@ -275,7 +275,7 @@ def test_quick_preview_shape_limit_counts_only_clipped_records(tmp_path: Path, c
         str(artifact_path), expected_provenance=provenance,
         on_fallback=reasons.append,
     )
-    if count == 20_000:
+    if count == 100_000:
         assert source is not None and len(source.clipped_shapes) == count
         assert reasons == []
     else:

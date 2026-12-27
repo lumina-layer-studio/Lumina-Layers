@@ -95,6 +95,8 @@ from utils.fatcat_metadata import (
     patch_wipe_tower,
     read_project_layout,
     has_machine_layer_minimum,
+    attach_prusa_orca_compat_project_part,
+    preserve_cross_slicer_project_compatibility,
     preserve_flashstudio_machine_overrides,
     register_machine_layer_minimum,
     set_process_setting,
@@ -1479,6 +1481,8 @@ class Slicer3MFWriter:
             model_metadata, model_request, fatcat_resource_bytes, output_path=self.output_path,
             metadata_date=self.metadata_date, title=self.metadata_title,
         )
+        if self.slicer == "PrusaSlicer":
+            attach_prusa_orca_compat_project_part(model_metadata, project.settings)
         if enamel_ids:
             # Solid infill owns the optical layers. A perimeter around each
             # ink pixel introduces sub-nozzle Arachne return strokes.
@@ -1626,6 +1630,7 @@ class Slicer3MFWriter:
         apply_native_post_compose_settings(final_project, native_post, self.slicer)
         disable_bambu_mixed_color_sublayer(final_project, self.slicer)
         preserve_flashstudio_machine_overrides(final_project, slicer_id=self.slicer)
+        preserve_cross_slicer_project_compatibility(final_project, slicer_id=self.slicer)
 
         # Layout consumes the exact project produced by the one C++ compose
         # call.  The placement result is then patched through Fat Cat's

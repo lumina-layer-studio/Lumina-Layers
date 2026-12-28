@@ -1,9 +1,18 @@
 import { useState } from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import ResourceDialog from "../components/ui/ResourceDialog";
 import TabNavBar from "../components/widget/TabNavBar";
 import SubTabBar from "../components/widget/SubTabBar";
+import { useSettingsStore } from "../stores/settingsStore";
+import { workshopV3Registry } from "../workshop/v3/registry";
+
+const workspaceTabRevokes: Array<() => void> = [];
+
+afterEach(() => {
+  while (workspaceTabRevokes.length > 0) workspaceTabRevokes.pop()?.();
+  useSettingsStore.setState({ language: "zh" });
+});
 
 it.each(["", "incomplete-url"])("reveals nested folded fields when native validation rejects %j", async value => {
   const submitted = vi.fn();
@@ -61,3 +70,26 @@ it.each(["material-cloud-sync", "lut-library", "converter"] as const)(
     for (const tab of screen.getAllByRole("tab")) expect(tab).toHaveAccessibleName();
   },
 );
+
+it("renders no extra primary tabs when no workspace plugin is registered", () => {
+  render(<TabNavBar activeTab="converter" onTabChange={vi.fn()} />);
+  expect(screen.getAllByRole("button")).toHaveLength(6);
+  expect(screen.queryByTestId(/tab-workshop-plugin-/)).toBeNull();
+});
+
+it("renders a localized workspace tab and removes it when the instance is revoked", () => {
+  workspaceTabRevokes.push(workshopV3Registry.registerContribution("inst-frame", "lab.frame", "0.0.1", {
+    id: "frame",
+    slot: "workspace.tab",
+    title: "装裱画框",
+    titleByLocale: { zh: "装裱画框", en: "Picture Frame" },
+  }));
+  render(<TabNavBar activeTab="workshop-plugin:lab.frame/frame" onTabChange={vi.fn()} />);
+  expect(screen.getByRole("button", { name: "装裱画框" })).toBeInTheDocument();
+  expect(screen.getByTestId("tab-settings")).toBeInTheDocument();
+  act(() => useSettingsStore.setState({ language: "en" }));
+  expect(screen.getByRole("button", { name: "Picture Frame" })).toBeInTheDocument();
+  act(() => workspaceTabRevokes.pop()?.());
+  expect(screen.queryByRole("button", { name: "Picture Frame" })).toBeNull();
+  expect(screen.getAllByRole("button")).toHaveLength(6);
+});

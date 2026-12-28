@@ -52,6 +52,9 @@ import {
 import { V3PluginErrorBoundary } from "./v3/V3PluginErrorBoundary";
 import { ensureWorkshopV3Bootstrapped } from "./v3/bootstrap";
 import { workshopV3Runtime } from "./v3/loader";
+import { workshopV3Registry } from "./v3/registry";
+import { useMaterialTabs } from "./v3/useMaterialTabs";
+import { useWorkspaceTabs } from "./v3/useWorkspaceTabs";
 import { workshopSerialCoordinator } from "./serial/serialBridge";
 import type { DesktopSerialIpcBridge, HelloProbeOutcome } from "./serial/types";
 import Button from "../components/ui/Button";
@@ -68,6 +71,7 @@ import {
 import { useWorkspaceMode } from "../hooks/useWorkspaceMode";
 import { useI18n } from "../i18n/context";
 import { useSettingsStore } from "../stores/settingsStore";
+import { useWidgetStore } from "../stores/widgetStore";
 import ModuleDetails from "./ModuleDetails";
 import { MaterialImportDialog } from "./MaterialImportDialog";
 import {
@@ -613,6 +617,8 @@ export function WorkshopPanel({
   FrameComponent = WorkshopFrame,
 }: WorkshopPanelProps) {
   const { t } = useI18n();
+  const workspaceTabs = useWorkspaceTabs();
+  const materialTabs = useMaterialTabs();
   const [activeV3PluginId, setActiveV3PluginId] = useState<string | null>(null);
   const [activeV3InstanceKey, setActiveV3InstanceKey] = useState<string | null>(null);
   const [hardwarePanelOpen, setHardwarePanelOpen] = useState(false);
@@ -1482,6 +1488,7 @@ export function WorkshopPanel({
         };
       }
       await ensureWorkshopV3Bootstrapped();
+      const alreadyActive = workshopV3Runtime.getActiveInstance(module.module_id);
       const instanceKey = await workshopV3Runtime.activate({
         manifestVersion: 3,
         id: module.module_id,
@@ -1490,10 +1497,19 @@ export function WorkshopPanel({
         nativeApi,
         requiredCapabilities,
         source: module.source,
-      });
+      }, alreadyActive?.manifest.version === version ? { reuseActive: true } : undefined);
       activeV3InstanceKeyRef.current = instanceKey;
       setActiveV3PluginId(module.module_id);
       setActiveV3InstanceKey(instanceKey);
+      const workspaceTab = workshopV3Registry.listBySlot("workspace.tab").find((item) => item.moduleId === module.module_id);
+      if (workspaceTab) {
+        useWidgetStore.getState().setActiveTab(`workshop-plugin:${workspaceTab.qualifiedId}`);
+        return;
+      }
+      const materialTab = workshopV3Registry.listBySlot("materials.tab").find((item) => item.moduleId === module.module_id);
+      if (materialTab) {
+        useWidgetStore.getState().setActiveTab(`material-plugin:${materialTab.qualifiedId}`);
+      }
     },
     [api, applyMutation],
   );
@@ -1931,7 +1947,7 @@ export function WorkshopPanel({
           }
         />
 
-        {hardwarePanelOpen || (activeV3PluginId && activeV3InstanceKey) ? (
+        {hardwarePanelOpen || (activeV3PluginId && activeV3InstanceKey && !workspaceTabs.some((tab) => tab.moduleId === activeV3PluginId) && !materialTabs.some((tab) => tab.moduleId === activeV3PluginId)) ? (
           <V3PluginErrorBoundary pluginId="workshop-v3-hardware">
             {hardwarePanelOpen ? (
               <HardwareConnectBar
@@ -1941,7 +1957,7 @@ export function WorkshopPanel({
                 onSelectCandidate={handleSelectHardwareCandidate}
               />
             ) : null}
-            {activeV3PluginId && activeV3InstanceKey ? (
+            {activeV3PluginId && activeV3InstanceKey && !workspaceTabs.some((tab) => tab.moduleId === activeV3PluginId) && !materialTabs.some((tab) => tab.moduleId === activeV3PluginId) ? (
               <div className="mt-3 rounded-[10px] border border-[var(--surface-card-outline)] bg-[var(--surface-card)] p-3 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[var(--text-primary)]">

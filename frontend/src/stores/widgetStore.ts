@@ -22,7 +22,9 @@ import type {
 
 // ===== TAB → Widget 映射 =====
 
-export const TAB_WIDGET_MAP: Record<TabId, WidgetId[]> = {
+type StaticTabId = Exclude<TabId, `material-plugin:${string}` | `workshop-plugin:${string}`>;
+
+export const TAB_WIDGET_MAP: Record<StaticTabId, WidgetId[]> = {
   converter: [
     "model-surface-settings",
     "basic-settings",
@@ -56,6 +58,21 @@ export const TAB_WIDGET_MAP: Record<TabId, WidgetId[]> = {
   workshop: [],
   settings: [],
 };
+
+export function isPersistableTabId(tab: unknown): tab is TabId {
+  return typeof tab === "string" && (
+    tab in TAB_WIDGET_MAP
+    || tab.startsWith("material-plugin:")
+    || tab.startsWith("workshop-plugin:")
+  );
+}
+
+export function widgetsForTab(tab: TabId): WidgetId[] {
+  if (tab.startsWith("material-plugin:") || tab.startsWith("workshop-plugin:")) {
+    return [];
+  }
+  return TAB_WIDGET_MAP[tab];
+}
 
 // ===== Converter sub-tab → Widget 映射 =====
 // 核心设置：只有基础设置、操作栏、高级设置 3 个面板，专注于 3MF 生成所需的主要参数。
@@ -367,9 +384,7 @@ function _sanitizePersistedState(persistedState: unknown): WidgetStore {
     }
   }
 
-  const validTab = (Object.keys(TAB_WIDGET_MAP) as TabId[]).includes(
-    state.activeTab as TabId,
-  );
+  const validTab = isPersistableTabId(state.activeTab);
 
   return {
     ...(state as object),
@@ -533,7 +548,7 @@ export const useWidgetStore = create<WidgetStore>()(
       snapToEdge: (id: WidgetId, edge: "left" | "right") => {
         set((state) => {
           // Find which tab this widget belongs to
-          const ownerTab = (Object.keys(TAB_WIDGET_MAP) as TabId[]).find(
+          const ownerTab = (Object.keys(TAB_WIDGET_MAP) as StaticTabId[]).find(
             (tab) => TAB_WIDGET_MAP[tab].includes(id),
           );
           const tabWidgetIds = ownerTab ? TAB_WIDGET_MAP[ownerTab] : [];
@@ -862,10 +877,7 @@ export const useWidgetStore = create<WidgetStore>()(
       // 确保 UI 不会读到 ``undefined``。
       onRehydrateStorage: () => (state) => {
         if (!state) return;
-        const validTab = (Object.keys(TAB_WIDGET_MAP) as TabId[]).includes(
-          state.activeTab,
-        );
-        if (!validTab) {
+        if (!isPersistableTabId(state.activeTab)) {
           state.activeTab = "converter";
         }
       },

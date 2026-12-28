@@ -107,7 +107,7 @@ function parseWorkspaceSnapshot(raw: unknown): WorkspaceSnapshot | null {
     return null;
   }
   const { activeTab, activeConverterSubTab, openedWidgets } = raw;
-  if (typeof activeTab !== "string" || !(activeTab in TAB_WIDGET_MAP)) {
+  if (typeof activeTab !== "string" || !(activeTab in TAB_WIDGET_MAP || activeTab.startsWith("material-plugin:") || activeTab.startsWith("workshop-plugin:"))) {
     return null;
   }
   if (

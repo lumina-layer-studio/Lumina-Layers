@@ -34,8 +34,8 @@ import { ThemeToggle } from "./components/ThemeToggle";
 import { TutorialHost } from "./components/tutorial/TutorialHost";
 import { useTutorialStore } from "./stores/tutorialStore";
 import { WidgetWorkspace } from "./components/widget/WidgetWorkspace";
-import { useWidgetStore, WIDGET_REGISTRY, TAB_WIDGET_MAP, CONVERTER_SUB_TAB_WIDGET_MAP } from "./stores/widgetStore";
-import TabNavBar, { hasSubTabs } from "./components/widget/TabNavBar";
+import { useWidgetStore, WIDGET_REGISTRY, widgetsForTab, CONVERTER_SUB_TAB_WIDGET_MAP } from "./stores/widgetStore";
+import TabNavBar, { hasSubTabs, isWorkshopPluginTab } from "./components/widget/TabNavBar";
 import SubTabBar from "./components/widget/SubTabBar";
 import AlignedNavStrip from "./components/widget/AlignedNavStrip";
 import {
@@ -74,8 +74,11 @@ import {
   LazySettingsPanel,
   LazyVectorizerPanel,
   LazyWorkshopPanel,
+  LazyWorkshopPluginPanel,
   TAB_DOMAIN_MAP,
 } from "./components/lazyDomains";
+import { hydrateWorkspaceTabs } from "./workshop/v3/hydrateWorkspaceTabs";
+import { useWorkspaceTabs } from "./workshop/v3/useWorkspaceTabs";
 import { useWorkshopProjectRuntime } from "./project/workshopRuntime";
 import { useSingleStageStore } from "./stores/singleStageStore";
 import { useExtractorStore } from "./stores/extractorStore";
@@ -117,7 +120,7 @@ function WidgetToggles() {
   const activeWidgetIds =
     activeTab === "converter"
       ? (CONVERTER_SUB_TAB_WIDGET_MAP[activeConverterSubTab] as readonly import("./types/widget").WidgetId[])
-      : (TAB_WIDGET_MAP[activeTab] ?? []);
+      : widgetsForTab(activeTab);
   const visibleWidgetIds = useWidgetStore(
     useShallow((s) => activeWidgetIds.filter((id) => s.widgets[id]?.visible))
   );
@@ -282,6 +285,8 @@ function AppContent({ connected, feedbackUploadEnabled }: {
     : "px-3 sm:px-4 lg:px-6";
 
   const workshopMounted = useWorkshopProjectRuntime((state) => state.mounted);
+  const workspaceTabs = useWorkspaceTabs();
+  const [workspaceTabsHydrated, setWorkspaceTabsHydrated] = useState(false);
   const [bugReportOpen, setBugReportOpen] = useState(false);
   const [infoPage, setInfoPage] = useState<"about" | "credits" | null>(null);
   const infoOpen = infoPage !== null;
@@ -325,8 +330,16 @@ function AppContent({ connected, feedbackUploadEnabled }: {
   useEffect(() => {
     if (activeTab === "workshop") useWorkshopProjectRuntime.setState({ mounted: true });
   }, [activeTab]);
+  useEffect(() => {
+    void hydrateWorkspaceTabs().finally(() => setWorkspaceTabsHydrated(true));
+  }, []);
   const activeConverterSubTab = useWidgetStore((s) => s.activeConverterSubTab);
   const setActiveTab = useWidgetStore((s) => s.setActiveTab);
+  useEffect(() => {
+    if (!workspaceTabsHydrated || !isWorkshopPluginTab(activeTab)) return;
+    const stillRegistered = workspaceTabs.some((tab) => `workshop-plugin:${tab.qualifiedId}` === activeTab);
+    if (!stillRegistered) setActiveTab("workshop");
+  }, [activeTab, setActiveTab, workspaceTabs, workspaceTabsHydrated]);
   const converterEntrySequence = useRef(0);
   const [deferredConverterEntry, setDeferredConverterEntry] = useState<number | null>(null);
 
@@ -587,7 +600,7 @@ function AppContent({ connected, feedbackUploadEnabled }: {
           </div>
         )}
 
-        {activeTab !== 'converter' && activeTab !== 'workshop' && (
+        {activeTab !== 'converter' && activeTab !== 'workshop' && !isWorkshopPluginTab(activeTab) && (
           <LazyDomainBoundary domain={activeTab.startsWith("material-plugin:") ? "materials" : TAB_DOMAIN_MAP[activeTab]} resetKey={activeTab} variant="panel">
             {activeTab === 'calibration' && <LazyCalibrationPanel />}
             {activeTab === 'gradient-card-generate' && <LazyGradientCardGeneratePanel />}
@@ -634,6 +647,24 @@ function AppContent({ connected, feedbackUploadEnabled }: {
               <LazyWorkshopPanel />
             </LazyDomainBoundary>
           </div>
+        )}
+        {workspaceTabs.length > 0 && (
+          <LazyDomainBoundary
+            domain="workshop"
+            active={isWorkshopPluginTab(activeTab)}
+            resetKey="workshop-plugins"
+            variant="panel"
+          >
+            {workspaceTabs.map((tab) => {
+              const tabId = `workshop-plugin:${tab.qualifiedId}` as const;
+              const isActive = activeTab === tabId;
+              return (
+                <div key={tab.instanceKey} className={isActive ? "h-full min-h-0" : "hidden"}>
+                  <LazyWorkshopPluginPanel tabId={tabId} />
+                </div>
+              );
+            })}
+          </LazyDomainBoundary>
         )}
         </div>
       </main>

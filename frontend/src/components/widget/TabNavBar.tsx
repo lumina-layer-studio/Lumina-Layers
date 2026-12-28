@@ -13,6 +13,8 @@ import { useI18n } from '../../i18n/context';
 import type { TabId } from '../../types/widget';
 import { motion } from 'framer-motion';
 import { prefetchTab } from '../lazyDomains';
+import { useSettingsStore } from '../../stores/settingsStore';
+import { useWorkspaceTabs } from '../../workshop/v3/useWorkspaceTabs';
 import NavTabStrip from './NavTabStrip';
 import {
   NAV_TAB_INDICATOR_CLASS,
@@ -21,6 +23,7 @@ import {
 } from './navTabStyles';
 
 type PrimaryTabId = 'converter' | 'lut-management' | 'material-management' | 'vectorizer' | 'workshop' | 'settings';
+type ResolvedPrimaryTabId = PrimaryTabId | `workshop-plugin:${string}`;
 type LutSubTabId = 'lut-library' | 'calibration' | 'extractor' | 'lut-manager' | 'lut-cloud-sync' | 'lut-details' | 'lut-compare' | 'five-color';
 export type MaterialSubTabId =
   | 'material-measurements'
@@ -92,9 +95,14 @@ export function isMaterialSubTab(tab: TabId): tab is MaterialSubTabId | `materia
   return tab.startsWith("material-plugin:") || MATERIAL_SUB_TAB_IDS.includes(tab as MaterialSubTabId);
 }
 
-export function resolvePrimaryTab(activeTab: TabId): PrimaryTabId {
+export function isWorkshopPluginTab(tab: TabId): tab is `workshop-plugin:${string}` {
+  return tab.startsWith("workshop-plugin:");
+}
+
+export function resolvePrimaryTab(activeTab: TabId): ResolvedPrimaryTabId {
   if (isLutSubTab(activeTab)) return 'lut-management';
   if (isMaterialSubTab(activeTab)) return 'material-management';
+  if (isWorkshopPluginTab(activeTab)) return activeTab;
   return activeTab;
 }
 
@@ -102,6 +110,13 @@ export function hasSubTabs(activeTab: TabId): boolean {
   const primary = resolvePrimaryTab(activeTab);
   return primary === 'converter' || primary === 'lut-management' || primary === 'material-management';
 }
+
+const WORKSPACE_TAB_ICON = (
+  <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
+    <rect x="4" y="5" width="16" height="14" rx="2" />
+    <path strokeLinecap="round" strokeLinejoin="round" d="M8 15l2.5-3 2 2.5L16 10l4 5" />
+  </svg>
+);
 
 interface TabNavBarProps {
   activeTab: TabId;
@@ -114,38 +129,77 @@ interface TabNavBarProps {
 
 export default function TabNavBar({ activeTab, onTabChange, onIndicatorAnimationComplete, compact = false, navRef }: TabNavBarProps) {
   const { t } = useI18n();
+  const language = useSettingsStore((state) => (state.language === "en" ? "en" : "zh"));
+  const workspaceTabs = useWorkspaceTabs();
   const activePrimaryTab = resolvePrimaryTab(activeTab);
+  const leadingTabs = PRIMARY_TAB_LIST.filter((tab) => tab.id !== "settings");
+  const settingsTab = PRIMARY_TAB_LIST.find((tab) => tab.id === "settings");
+
+  const renderStaticTab = ({ id, titleKey }: { id: PrimaryTabId; titleKey: string }) => {
+    const isActive = id === activePrimaryTab;
+    const targetTab: TabId =
+      id === 'lut-management'
+        ? (isLutSubTab(activeTab) ? activeTab : 'lut-library')
+        : id === 'material-management'
+          ? (isMaterialSubTab(activeTab) ? activeTab : 'material-library')
+          : id;
+    const warmTarget = () => prefetchTab(targetTab);
+    return (
+      <button
+        key={id}
+        aria-label={t(titleKey)}
+        data-testid={`tab-${id}`}
+        data-tutorial={`nav-${id}`}
+        onMouseEnter={warmTarget}
+        onFocus={warmTarget}
+        onClick={() => onTabChange(targetTab)}
+        className={primaryNavTabClass(isActive, compact)}
+        style={{ WebkitTapHighlightColor: 'transparent' }}
+      >
+        {isActive && (
+          // Animate only when the selected tab changes; header layout
+          // changes must not replay the slide from the old position.
+          <motion.div
+            layoutId="active-primary-tab-indicator"
+            layoutDependency={id}
+            className={NAV_TAB_INDICATOR_CLASS}
+            transition={NAV_TAB_INDICATOR_TRANSITION}
+            onLayoutAnimationComplete={() => onIndicatorAnimationComplete?.(activeTab)}
+            style={{ zIndex: -1 }}
+          />
+        )}
+        <span className="relative z-10 flex items-center gap-2">
+          <span className="flex items-center justify-center">{PRIMARY_TAB_ICONS[id]}</span>
+          <span className={`whitespace-nowrap ${compact ? "hidden sm:inline" : ""}`}>{t(titleKey)}</span>
+        </span>
+      </button>
+    );
+  };
 
   return (
     // Only the strip is no-drag, so the empty title bar around it still moves the window.
     <NavTabStrip navRef={navRef} tutorialAnchor="primary-tabs" className="desktop-titlebar-controls">
-      {PRIMARY_TAB_LIST.map(({ id, titleKey }) => {
-        const isActive = id === activePrimaryTab;
-        const targetTab: TabId =
-          id === 'lut-management'
-            ? (isLutSubTab(activeTab) ? activeTab : 'lut-library')
-            : id === 'material-management'
-              ? (isMaterialSubTab(activeTab) ? activeTab : 'material-library')
-              : id;
-        const warmTarget = () => prefetchTab(targetTab);
+      {leadingTabs.map(renderStaticTab)}
+      {workspaceTabs.map((tab) => {
+        const tabId = `workshop-plugin:${tab.qualifiedId}` as const;
+        const isActive = tabId === activePrimaryTab;
+        const label = tab.titleByLocale?.[language] ?? tab.title;
+        const warmTarget = () => prefetchTab(tabId);
         return (
           <button
-            key={id}
-            aria-label={t(titleKey)}
-            data-testid={`tab-${id}`}
-            data-tutorial={`nav-${id}`}
+            key={tab.qualifiedId}
+            aria-label={label}
+            data-testid={`tab-workshop-plugin-${tab.qualifiedId}`}
             onMouseEnter={warmTarget}
             onFocus={warmTarget}
-            onClick={() => onTabChange(targetTab)}
+            onClick={() => onTabChange(tabId)}
             className={primaryNavTabClass(isActive, compact)}
             style={{ WebkitTapHighlightColor: 'transparent' }}
           >
             {isActive && (
-              // Animate only when the selected tab changes; header layout
-              // changes must not replay the slide from the old position.
               <motion.div
                 layoutId="active-primary-tab-indicator"
-                layoutDependency={id}
+                layoutDependency={tabId}
                 className={NAV_TAB_INDICATOR_CLASS}
                 transition={NAV_TAB_INDICATOR_TRANSITION}
                 onLayoutAnimationComplete={() => onIndicatorAnimationComplete?.(activeTab)}
@@ -153,12 +207,13 @@ export default function TabNavBar({ activeTab, onTabChange, onIndicatorAnimation
               />
             )}
             <span className="relative z-10 flex items-center gap-2">
-              <span className="flex items-center justify-center">{PRIMARY_TAB_ICONS[id]}</span>
-              <span className={`whitespace-nowrap ${compact ? "hidden sm:inline" : ""}`}>{t(titleKey)}</span>
+              <span className="flex items-center justify-center">{WORKSPACE_TAB_ICON}</span>
+              <span className={`whitespace-nowrap ${compact ? "hidden sm:inline" : ""}`}>{label}</span>
             </span>
           </button>
         );
       })}
+      {settingsTab ? renderStaticTab(settingsTab) : null}
     </NavTabStrip>
   );
 }

@@ -11,10 +11,9 @@
 
 import { describe, it, expect } from "vitest";
 import { WIDGET_REGISTRY, TAB_WIDGET_MAP } from "../stores/widgetStore";
-import type { TabId } from "../types/widget";
 
 describe("Property 1: TAB_WIDGET_MAP resolves to registry widgets", () => {
-  it.each(Object.keys(TAB_WIDGET_MAP) as TabId[])(
+  it.each(Object.keys(TAB_WIDGET_MAP) as Array<keyof typeof TAB_WIDGET_MAP>)(
     "%s lists unique widgets that each have one registry entry",
     (tabId) => {
       const ids = TAB_WIDGET_MAP[tabId];

@@ -1,9 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import type { TabId } from "../types/widget";
 import App from "../App";
 import { useWidgetStore } from "../stores/widgetStore";
+import { workshopV3Runtime } from "../workshop/v3/loader";
 const indicatorCompletions = vi.hoisted(() => [] as Array<(tab: TabId) => void>);
 
 vi.mock("../components/widget/TabNavBar", async (original) => {
@@ -56,6 +57,10 @@ beforeEach(() => {
   // Reset widget store to default layout before each test
   useWidgetStore.getState().resetLayout();
   useWidgetStore.getState().setActiveTab("converter");
+});
+
+afterEach(async () => {
+  await workshopV3Runtime.disposeAll();
 });
 
 describe("App Widget Toggles", () => {
@@ -228,5 +233,50 @@ describe("App Widget Toggles", () => {
     const resetButton = screen.getByTestId("widget-reset-layout");
     expect(resetButton).toBeInTheDocument();
     expect(resetButton.textContent).toContain("重置布局");
+  });
+
+  it("opens a workspace plugin as a top tab and falls back to workshop when disposed", async () => {
+    const unmount = vi.fn();
+    await act(() => workshopV3Runtime.activate({
+      manifestVersion: 3,
+      id: "lab.frame",
+      version: "0.0.1",
+      entry: "index.js",
+      nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" },
+      requiredCapabilities: ["ui"],
+      source: "local",
+    }, {
+      moduleLoader: async () => ({
+        activate(host) {
+          host.ui.register({
+            id: "frame",
+            slot: "workspace.tab",
+            title: "装裱画框",
+            titleByLocale: { zh: "装裱画框", en: "Picture Frame" },
+          });
+        },
+        mount(_slot, container) {
+          container.textContent = "frame-plugin-view";
+          return unmount;
+        },
+      }),
+    }));
+
+    render(<App />);
+    fireEvent.click(await screen.findByTestId("tab-workshop-plugin-lab.frame/frame"));
+    expect(await screen.findByText("frame-plugin-view")).toBeVisible();
+    expect(screen.queryByTestId("scene3d-mock")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("tab-converter"));
+    expect(screen.getByText("frame-plugin-view")).toBeInTheDocument();
+    expect(unmount).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("tab-workshop-plugin-lab.frame/frame"));
+    expect(await screen.findByText("frame-plugin-view")).toBeVisible();
+
+    await act(() => workshopV3Runtime.dispose("lab.frame"));
+    await waitFor(() => expect(useWidgetStore.getState().activeTab).toBe("workshop"));
+    expect(screen.queryByTestId("tab-workshop-plugin-lab.frame/frame")).toBeNull();
+    expect(screen.queryByText("frame-plugin-view")).toBeNull();
   });
 });

@@ -310,28 +310,36 @@ class RegistryClient:
             return f"{self._index_url[:-len('/registry.json')]}/{LEGACY_REGISTRY_V1_FILENAME}"
         return None
 
+    def _try_mirror_asset(self, asset_name: str) -> RegistryRefreshResult | None:
+        if self._mirror is None:
+            return None
+        try:
+            return self._refresh_from(
+                partial(_fetch_mirror_bytes, self._mirror),
+                asset_name,
+                None,
+            )
+        except (WorkshopMirrorUnavailable, WorkshopRegistryError):
+            return None
+
     def refresh(self) -> RegistryRefreshResult:
         """Fetch, cache, and return the Registry catalog with v1 and cache/snapshot fallback."""
 
         cache = self._load_cache()
         self.last_error = None
         try:
-            if self._mirror is not None:
-                for mirror_asset in ("registry.json", LEGACY_REGISTRY_V1_FILENAME):
-                    try:
-                        return self._refresh_from(
-                            partial(_fetch_mirror_bytes, self._mirror),
-                            mirror_asset,
-                            None,
-                        )
-                    except (WorkshopMirrorUnavailable, WorkshopRegistryError):
-                        continue
+            mirrored = self._try_mirror_asset("registry.json")
+            if mirrored is not None:
+                return mirrored
             try:
                 return self._refresh_from(self._fetch_bytes, self._index_url, cache)
             except Exception as primary_exc:
                 legacy_url = self._legacy_v1_url()
                 if legacy_url is None:
                     raise primary_exc
+                mirrored_legacy = self._try_mirror_asset(LEGACY_REGISTRY_V1_FILENAME)
+                if mirrored_legacy is not None:
+                    return mirrored_legacy
                 return self._refresh_from(self._fetch_bytes, legacy_url, cache)
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"[:500]

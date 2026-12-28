@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 
 from core.workshop.errors import WorkshopRegistryError
 from core.workshop.registry_client import (
+    DEFAULT_REGISTRY_INDEX_URL,
     RegistryClient,
     RegistryFetchResponse,
     parse_registry_index,
@@ -280,3 +282,151 @@ def test_registry_client_falls_back_from_404_registry_json_to_v1(tmp_path: Path)
     assert result.index.modules[0].versions[0].version == "1.2.0"
     assert requested_urls[0].endswith("/registry.json")
     assert requested_urls[1].endswith("/registry-v1.json")
+
+
+def _unified_v3_registry_payload() -> bytes:
+    return json.dumps(
+        {
+            "generatedAt": "2026-12-24T00:00:00Z",
+            "modules": [
+                {
+                    "moduleId": "lumina.picture-frame-generator",
+                    "repository": "https://github.com/MOVIBALE/lumina-picture-frame-generator",
+                    "official": False,
+                    "publisher": "MOVIBALE",
+                    "name": {"zh-CN": "装裱画框生成器", "en-US": "Picture Frame Generator"},
+                    "description": {"zh-CN": "画框", "en-US": "Frame"},
+                    "versions": [
+                        {
+                            "version": "0.0.1",
+                            "manifestVersion": 3,
+                            "downloadUrl": (
+                                "https://github.com/MOVIBALE/lumina-picture-frame-generator/"
+                                "releases/download/v0.0.1/"
+                                "lumina.picture-frame-generator-0.0.1.lumina-workshop"
+                            ),
+                            "assetBytes": 178714,
+                            "sha256": "a" * 64,
+                            "nativeApi": {"min": "1.0.0", "maxExclusive": "2.0.0"},
+                            "requiredCapabilities": ["ui"],
+                        }
+                    ],
+                }
+            ],
+        }
+    ).encode("utf-8")
+
+
+def _install_registry_http_mock(
+    monkeypatch: pytest.MonkeyPatch,
+    respond,
+) -> None:
+    original_client = httpx.Client
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        lambda **kwargs: original_client(transport=httpx.MockTransport(respond), **kwargs),
+    )
+
+
+def test_registry_client_prefers_upstream_unified_over_mirror_legacy_v1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mirror = "https://mirror.example/api/workshop-mirror/v1"
+    monkeypatch.setenv("LUMINA_WORKSHOP_MIRROR_URL", mirror)
+    monkeypatch.delenv("LUMINA_WORKSHOP_MIRROR_TOKEN", raising=False)
+    snapshot = tmp_path / "snapshot.json"
+    snapshot.write_bytes(_sample_registry_payload(version="1.0.0"))
+    unified = _unified_v3_registry_payload()
+    legacy = _sample_registry_payload(version="1.2.0")
+    requested: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        requested.append(url)
+        if url == f"{mirror}/registry.json":
+            return httpx.Response(404)
+        if url == f"{mirror}/registry-v1.json":
+            return httpx.Response(200, content=legacy)
+        if url == DEFAULT_REGISTRY_INDEX_URL:
+            return httpx.Response(200, content=unified)
+        return httpx.Response(404)
+
+    _install_registry_http_mock(monkeypatch, respond)
+    client = RegistryClient(cache_dir=tmp_path / "cache", snapshot_path=snapshot)
+    result = client.refresh()
+    assert result.source == "remote"
+    assert [module.module_id for module in result.index.modules] == [
+        "lumina.picture-frame-generator"
+    ]
+    assert result.index.modules[0].versions[0].manifest_version == 3
+    assert requested == [f"{mirror}/registry.json", DEFAULT_REGISTRY_INDEX_URL]
+
+
+def test_registry_client_uses_mirror_unified_registry_json_without_upstream(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mirror = "https://mirror.example/api/workshop-mirror/v1"
+    monkeypatch.setenv("LUMINA_WORKSHOP_MIRROR_URL", mirror)
+    monkeypatch.delenv("LUMINA_WORKSHOP_MIRROR_TOKEN", raising=False)
+    snapshot = tmp_path / "snapshot.json"
+    snapshot.write_bytes(_sample_registry_payload(version="1.0.0"))
+    unified = _unified_v3_registry_payload()
+    requested: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        requested.append(url)
+        if url == f"{mirror}/registry.json":
+            return httpx.Response(200, content=unified)
+        return httpx.Response(500)
+
+    _install_registry_http_mock(monkeypatch, respond)
+    client = RegistryClient(cache_dir=tmp_path / "cache", snapshot_path=snapshot)
+    result = client.refresh()
+    assert result.source == "remote"
+    assert result.index.modules[0].module_id == "lumina.picture-frame-generator"
+    assert requested == [f"{mirror}/registry.json"]
+
+
+def test_registry_client_falls_back_to_legacy_v1_after_unified_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mirror = "https://mirror.example/api/workshop-mirror/v1"
+    monkeypatch.setenv("LUMINA_WORKSHOP_MIRROR_URL", mirror)
+    monkeypatch.delenv("LUMINA_WORKSHOP_MIRROR_TOKEN", raising=False)
+    snapshot = tmp_path / "snapshot.json"
+    snapshot.write_bytes(_sample_registry_payload(version="1.0.0"))
+    legacy = _sample_registry_payload(version="1.2.0")
+    requested: list[str] = []
+    mirror_v1_ok = True
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        requested.append(url)
+        if url == f"{mirror}/registry.json" or url == DEFAULT_REGISTRY_INDEX_URL:
+            return httpx.Response(404)
+        if url == f"{mirror}/registry-v1.json":
+            return httpx.Response(200, content=legacy) if mirror_v1_ok else httpx.Response(404)
+        if url.endswith("/registry-v1.json"):
+            return httpx.Response(200, content=legacy)
+        return httpx.Response(404)
+
+    _install_registry_http_mock(monkeypatch, respond)
+    client = RegistryClient(cache_dir=tmp_path / "cache", snapshot_path=snapshot)
+    mirrored = client.refresh()
+    assert mirrored.source == "remote"
+    assert mirrored.index.modules[0].versions[0].version == "1.2.0"
+    assert requested == [
+        f"{mirror}/registry.json",
+        DEFAULT_REGISTRY_INDEX_URL,
+        f"{mirror}/registry-v1.json",
+    ]
+
+    requested.clear()
+    mirror_v1_ok = False
+    upstream_legacy = client.refresh()
+    assert upstream_legacy.source == "remote"
+    assert upstream_legacy.index.modules[0].versions[0].version == "1.2.0"
+    assert requested[-1].endswith("/registry-v1.json")
+    assert requested[-1] != f"{mirror}/registry-v1.json"

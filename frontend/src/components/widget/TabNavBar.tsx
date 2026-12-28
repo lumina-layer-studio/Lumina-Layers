@@ -113,8 +113,9 @@ export function hasSubTabs(activeTab: TabId): boolean {
 
 const WORKSPACE_TAB_ICON = (
   <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
-    <rect x="4" y="5" width="16" height="14" rx="2" />
-    <path strokeLinecap="round" strokeLinejoin="round" d="M8 15l2.5-3 2 2.5L16 10l4 5" />
+    <rect x="3.5" y="5" width="17" height="14" rx="2" />
+    <path strokeLinecap="round" strokeLinejoin="round" d="M3.5 9h17" />
+    <path strokeLinecap="round" d="M7 7h.01M10 7h.01" />
   </svg>
 );
 

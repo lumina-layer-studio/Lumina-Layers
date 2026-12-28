@@ -263,7 +263,9 @@ describe("App Widget Toggles", () => {
     }));
 
     render(<App />);
-    fireEvent.click(await screen.findByTestId("tab-workshop-plugin-lab.frame/frame"));
+    expect(await screen.findByTestId("tab-workshop-plugin-lab.frame/frame")).toBeInTheDocument();
+    expect(screen.queryByText("frame-plugin-view")).toBeNull();
+    fireEvent.click(screen.getByTestId("tab-workshop-plugin-lab.frame/frame"));
     expect(await screen.findByText("frame-plugin-view")).toBeVisible();
     expect(screen.queryByTestId("scene3d-mock")).toBeNull();
 

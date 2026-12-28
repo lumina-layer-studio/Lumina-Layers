@@ -287,6 +287,7 @@ function AppContent({ connected, feedbackUploadEnabled }: {
   const workshopMounted = useWorkshopProjectRuntime((state) => state.mounted);
   const workspaceTabs = useWorkspaceTabs();
   const [workspaceTabsHydrated, setWorkspaceTabsHydrated] = useState(false);
+  const [mountedWorkspacePluginKeys, setMountedWorkspacePluginKeys] = useState<Record<string, true>>({});
   const [bugReportOpen, setBugReportOpen] = useState(false);
   const [infoPage, setInfoPage] = useState<"about" | "credits" | null>(null);
   const infoOpen = infoPage !== null;
@@ -340,6 +341,25 @@ function AppContent({ connected, feedbackUploadEnabled }: {
     const stillRegistered = workspaceTabs.some((tab) => `workshop-plugin:${tab.qualifiedId}` === activeTab);
     if (!stillRegistered) setActiveTab("workshop");
   }, [activeTab, setActiveTab, workspaceTabs, workspaceTabsHydrated]);
+  useEffect(() => {
+    setMountedWorkspacePluginKeys((current) => {
+      const liveKeys = new Set(workspaceTabs.map((tab) => tab.instanceKey));
+      const next: Record<string, true> = {};
+      let changed = false;
+      for (const key of Object.keys(current)) {
+        if (liveKeys.has(key)) next[key] = true;
+        else changed = true;
+      }
+      if (isWorkshopPluginTab(activeTab)) {
+        const match = workspaceTabs.find((tab) => `workshop-plugin:${tab.qualifiedId}` === activeTab);
+        if (match && !next[match.instanceKey]) {
+          next[match.instanceKey] = true;
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
+  }, [activeTab, workspaceTabs]);
   const converterEntrySequence = useRef(0);
   const [deferredConverterEntry, setDeferredConverterEntry] = useState<number | null>(null);
 
@@ -658,6 +678,7 @@ function AppContent({ connected, feedbackUploadEnabled }: {
             {workspaceTabs.map((tab) => {
               const tabId = `workshop-plugin:${tab.qualifiedId}` as const;
               const isActive = activeTab === tabId;
+              if (!isActive && !mountedWorkspacePluginKeys[tab.instanceKey]) return null;
               return (
                 <div key={tab.instanceKey} className={isActive ? "h-full min-h-0" : "hidden"}>
                   <LazyWorkshopPluginPanel tabId={tabId} />

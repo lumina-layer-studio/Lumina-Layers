@@ -73,18 +73,22 @@ export async function hydrateWorkspaceTabs(): Promise<void> {
       if (workshopV3Runtime.getActiveInstance(module.module_id)) {
         continue;
       }
-      await workshopV3Runtime.activate({
-        manifestVersion: 3,
-        id: module.module_id,
-        version: module.active_version,
-        entry,
-        nativeApi: {
-          min: detail.workshop_api_min,
-          maxExclusive: detail.workshop_api_max_exclusive,
-        },
-        requiredCapabilities,
-        source: module.source,
-      });
+      try {
+        await workshopV3Runtime.activate({
+          manifestVersion: 3,
+          id: module.module_id,
+          version: module.active_version,
+          entry,
+          nativeApi: {
+            min: detail.workshop_api_min,
+            maxExclusive: detail.workshop_api_max_exclusive,
+          },
+          requiredCapabilities,
+          source: module.source,
+        });
+      } catch {
+        // Isolate individual plugin hydration failures.
+      }
     }
   } catch {
     // Cold start must never fail because workshop hydration is unavailable.

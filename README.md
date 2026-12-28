@@ -41,7 +41,7 @@
   <a href="https://wiki.luminastudio.com.cn/"><img src="https://img.shields.io/badge/wiki-guides-2563EB?style=flat-square" alt="Project Wiki"></a>
   <a href="https://b23.tv/CCxxiKC"><img src="https://img.shields.io/badge/Bilibili-Lumina%20Studio-00A1D6?style=flat-square&amp;logo=bilibili&amp;logoColor=white" alt="Bilibili"></a>
   <a href="https://www.youtube.com/channel/UCyP2Euw9whk1j-MT8d652Kw"><img src="https://img.shields.io/badge/YouTube-Lumina%20Studio-FF0000?style=flat-square&amp;logo=youtube&amp;logoColor=white" alt="YouTube"></a>
-  <a href="https://qm.qq.com/q/vocxOMTnj2"><img src="https://img.shields.io/badge/QQ-community-12B7F5?style=flat-square" alt="QQ community"></a>
+  <a href="https://qm.qq.com/q/oKCY9KxLlQ"><img src="https://img.shields.io/badge/QQ-FDM%20Group%203%20(1139548953)-12B7F5?style=flat-square" alt="QQ FDM Group 3 (1139548953)"></a>
   <a href="https://discord.gg/57whRe3C8G"><img src="https://img.shields.io/badge/Discord-community-5865F2?style=flat-square&amp;logo=discord&amp;logoColor=white" alt="Discord"></a>
 </p>
 

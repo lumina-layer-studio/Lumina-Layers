@@ -1,9 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import type { TabId } from "../types/widget";
 import App from "../App";
 import { useWidgetStore } from "../stores/widgetStore";
+import { workshopV3Runtime } from "../workshop/v3/loader";
 const indicatorCompletions = vi.hoisted(() => [] as Array<(tab: TabId) => void>);
 
 vi.mock("../components/widget/TabNavBar", async (original) => {
@@ -56,6 +57,10 @@ beforeEach(() => {
   // Reset widget store to default layout before each test
   useWidgetStore.getState().resetLayout();
   useWidgetStore.getState().setActiveTab("converter");
+});
+
+afterEach(async () => {
+  await workshopV3Runtime.disposeAll();
 });
 
 describe("App Widget Toggles", () => {
@@ -228,5 +233,64 @@ describe("App Widget Toggles", () => {
     const resetButton = screen.getByTestId("widget-reset-layout");
     expect(resetButton).toBeInTheDocument();
     expect(resetButton.textContent).toContain("重置布局");
+  });
+
+  it("opens a workspace plugin as a workshop sub-tab and falls back to workshop when disposed", async () => {
+    const unmount = vi.fn();
+    await act(() => workshopV3Runtime.activate({
+      manifestVersion: 3,
+      id: "lab.frame",
+      version: "0.0.1",
+      entry: "index.js",
+      nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" },
+      requiredCapabilities: ["ui"],
+      source: "local",
+    }, {
+      moduleLoader: async () => ({
+        activate(host) {
+          host.ui.register({
+            id: "frame",
+            slot: "workspace.tab",
+            title: "装裱画框",
+            titleByLocale: { zh: "装裱画框", en: "Picture Frame" },
+          });
+        },
+        mount(_slot, container) {
+          container.textContent = "frame-plugin-view";
+          return unmount;
+        },
+      }),
+    }));
+
+    render(<App />);
+    await screen.findByTestId("tab-converter");
+    expect(screen.getAllByTestId(/^tab-(converter|material-management|lut-management|vectorizer|workshop|settings)$/)).toHaveLength(6);
+    expect(screen.queryByTestId("tab-workshop-plugin-lab.frame/frame")).toBeNull();
+    expect(screen.queryByTestId("subtab-workshop-plugin-lab.frame/frame")).toBeNull();
+    expect(screen.queryByText("frame-plugin-view")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("tab-workshop"));
+    expect(await screen.findByTestId("subtab-workshop-manager")).toBeInTheDocument();
+    expect(screen.getByTestId("subtab-workshop-plugin-lab.frame/frame")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("subtab-workshop-plugin-lab.frame/frame"));
+    expect(await screen.findByText("frame-plugin-view")).toBeVisible();
+    expect(screen.queryByTestId("scene3d-mock")).toBeNull();
+    expect(screen.getByTestId("tab-workshop").className).toContain("nav-tab-selected-text");
+
+    fireEvent.click(screen.getByTestId("tab-converter"));
+    expect(screen.getByText("frame-plugin-view")).toBeInTheDocument();
+    expect(unmount).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("subtab-workshop-manager")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("tab-workshop"));
+    fireEvent.click(screen.getByTestId("subtab-workshop-plugin-lab.frame/frame"));
+    expect(await screen.findByText("frame-plugin-view")).toBeVisible();
+
+    await act(() => workshopV3Runtime.dispose("lab.frame"));
+    await waitFor(() => expect(useWidgetStore.getState().activeTab).toBe("workshop"));
+    expect(screen.queryByTestId("subtab-workshop-plugin-lab.frame/frame")).toBeNull();
+    expect(screen.queryByTestId("subtab-workshop-manager")).toBeNull();
+    expect(screen.queryByText("frame-plugin-view")).toBeNull();
+    expect(screen.getAllByTestId(/^tab-(converter|material-management|lut-management|vectorizer|workshop|settings)$/)).toHaveLength(6);
   });
 });

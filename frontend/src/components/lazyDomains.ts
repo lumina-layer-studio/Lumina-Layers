@@ -120,6 +120,7 @@ export const LazyPuzzleSettingsWidgetContent = createDomainLazy(
 export const LazyColor2DOverlay = createDomainLazy("converterAdvanced", "Color2DOverlay", (m) => m.Color2DOverlay);
 
 export const LazyWorkshopPanel = createDomainLazy("workshop", "WorkshopPanel", (m) => m.WorkshopPanel);
+export const LazyWorkshopPluginPanel = createDomainLazy("workshop", "WorkshopPluginPanel", (m) => m.WorkshopPluginPanel);
 
 export const LazyVectorizerPanel = createDomainLazy("settingsTools", "VectorizerPanel", (m) => m.VectorizerPanel);
 export const LazySettingsPanel = createDomainLazy("settingsTools", "SettingsPanel", (m) => m.SettingsPanel);
@@ -163,7 +164,11 @@ export const TAB_DOMAIN_MAP: Partial<Record<TabId, DomainId>> = {
 };
 
 export function prefetchTab(tab: TabId): void {
-  const domain = TAB_DOMAIN_MAP[tab];
+  const domain = tab.startsWith("workshop-plugin:")
+    ? "workshop"
+    : tab.startsWith("material-plugin:")
+      ? "materials"
+      : TAB_DOMAIN_MAP[tab];
   if (domain) {
     prefetchDomain(domain);
   }

@@ -3092,6 +3092,10 @@ export const translations: Record<string, TranslationEntry> = {
     zh: "创意工坊",
     en: "Creative Workshop",
   },
+  "tab.workshopManager": {
+    zh: "工坊管理",
+    en: "Workshop Manager",
+  },
   "tab.settings": {
     zh: "设置",
     en: "Settings",

@@ -27,6 +27,7 @@ export type TabId =
   | "five-color"
   | "vectorizer"
   | "workshop"
+  | `workshop-plugin:${string}`
   | "settings";
 
 // ===== Converter 二级 sub-tab ID =====

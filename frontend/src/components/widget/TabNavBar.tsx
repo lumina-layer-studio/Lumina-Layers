@@ -92,15 +92,20 @@ export function isMaterialSubTab(tab: TabId): tab is MaterialSubTabId | `materia
   return tab.startsWith("material-plugin:") || MATERIAL_SUB_TAB_IDS.includes(tab as MaterialSubTabId);
 }
 
+export function isWorkshopPluginTab(tab: TabId): tab is `workshop-plugin:${string}` {
+  return tab.startsWith("workshop-plugin:");
+}
+
 export function resolvePrimaryTab(activeTab: TabId): PrimaryTabId {
   if (isLutSubTab(activeTab)) return 'lut-management';
   if (isMaterialSubTab(activeTab)) return 'material-management';
+  if (isWorkshopPluginTab(activeTab)) return 'workshop';
   return activeTab;
 }
 
-export function hasSubTabs(activeTab: TabId): boolean {
+export function hasSubTabs(activeTab: TabId, hasWorkshopSubTabs = false): boolean {
   const primary = resolvePrimaryTab(activeTab);
-  return primary === 'converter' || primary === 'lut-management' || primary === 'material-management';
+  return primary === 'converter' || primary === 'lut-management' || primary === 'material-management' || (primary === 'workshop' && hasWorkshopSubTabs);
 }
 
 interface TabNavBarProps {
@@ -126,7 +131,9 @@ export default function TabNavBar({ activeTab, onTabChange, onIndicatorAnimation
             ? (isLutSubTab(activeTab) ? activeTab : 'lut-library')
             : id === 'material-management'
               ? (isMaterialSubTab(activeTab) ? activeTab : 'material-library')
-              : id;
+              : id === 'workshop'
+                ? (isWorkshopPluginTab(activeTab) ? activeTab : 'workshop')
+                : id;
         const warmTarget = () => prefetchTab(targetTab);
         return (
           <button

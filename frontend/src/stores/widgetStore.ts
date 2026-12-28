@@ -67,8 +67,12 @@ export function isPersistableTabId(tab: unknown): tab is TabId {
   );
 }
 
+function isStaticTabId(tab: TabId): tab is StaticTabId {
+  return tab in TAB_WIDGET_MAP;
+}
+
 export function widgetsForTab(tab: TabId): WidgetId[] {
-  if (tab.startsWith("material-plugin:") || tab.startsWith("workshop-plugin:")) {
+  if (!isStaticTabId(tab)) {
     return [];
   }
   return TAB_WIDGET_MAP[tab];

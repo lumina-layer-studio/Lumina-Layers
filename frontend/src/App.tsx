@@ -485,7 +485,8 @@ function AppContent({ connected, feedbackUploadEnabled }: {
     });
   }, [activeTab, activeConverterSubTab, workspace.mode]);
 
-  const subTabNavigation = hasSubTabs(activeTab) && (
+  const showSubTabBar = hasSubTabs(activeTab, workspaceTabs.length > 0);
+  const subTabNavigation = showSubTabBar && (
     <AlignedNavStrip
       alignment={headerNavAlignment}
       centerShift={`calc((${subTabsCenterShift(headerNavFit)}) + var(--project-actions-width, 0px) / 2)`}
@@ -587,7 +588,7 @@ function AppContent({ connected, feedbackUploadEnabled }: {
       <main inert={backgroundInert || projectOpening} aria-hidden={backgroundInert || undefined} aria-busy={projectOpening || undefined}
         style={{ visibility: infoOpen ? "hidden" : undefined }}
         className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-slate-50 dark:bg-slate-950">
-        {reproMode.enabled && hasSubTabs(activeTab) && (
+        {reproMode.enabled && showSubTabBar && (
           <div
             data-testid="sub-tab-row"
             className={`flex shrink-0 border-b panel-divider bg-slate-200 py-0.5 dark:bg-slate-950 ${headerPaddingXClass} ${subTabRowJustifyClass(headerNavAlignment)}`}

@@ -235,7 +235,7 @@ describe("App Widget Toggles", () => {
     expect(resetButton.textContent).toContain("重置布局");
   });
 
-  it("opens a workspace plugin as a top tab and falls back to workshop when disposed", async () => {
+  it("opens a workspace plugin as a workshop sub-tab and falls back to workshop when disposed", async () => {
     const unmount = vi.fn();
     await act(() => workshopV3Runtime.activate({
       manifestVersion: 3,
@@ -263,22 +263,34 @@ describe("App Widget Toggles", () => {
     }));
 
     render(<App />);
-    expect(await screen.findByTestId("tab-workshop-plugin-lab.frame/frame")).toBeInTheDocument();
+    await screen.findByTestId("tab-converter");
+    expect(screen.getAllByTestId(/^tab-(converter|material-management|lut-management|vectorizer|workshop|settings)$/)).toHaveLength(6);
+    expect(screen.queryByTestId("tab-workshop-plugin-lab.frame/frame")).toBeNull();
+    expect(screen.queryByTestId("subtab-workshop-plugin-lab.frame/frame")).toBeNull();
     expect(screen.queryByText("frame-plugin-view")).toBeNull();
-    fireEvent.click(screen.getByTestId("tab-workshop-plugin-lab.frame/frame"));
+
+    fireEvent.click(screen.getByTestId("tab-workshop"));
+    expect(await screen.findByTestId("subtab-workshop-manager")).toBeInTheDocument();
+    expect(screen.getByTestId("subtab-workshop-plugin-lab.frame/frame")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("subtab-workshop-plugin-lab.frame/frame"));
     expect(await screen.findByText("frame-plugin-view")).toBeVisible();
     expect(screen.queryByTestId("scene3d-mock")).toBeNull();
+    expect(screen.getByTestId("tab-workshop").className).toContain("nav-tab-selected-text");
 
     fireEvent.click(screen.getByTestId("tab-converter"));
     expect(screen.getByText("frame-plugin-view")).toBeInTheDocument();
     expect(unmount).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("subtab-workshop-manager")).toBeNull();
 
-    fireEvent.click(screen.getByTestId("tab-workshop-plugin-lab.frame/frame"));
+    fireEvent.click(screen.getByTestId("tab-workshop"));
+    fireEvent.click(screen.getByTestId("subtab-workshop-plugin-lab.frame/frame"));
     expect(await screen.findByText("frame-plugin-view")).toBeVisible();
 
     await act(() => workshopV3Runtime.dispose("lab.frame"));
     await waitFor(() => expect(useWidgetStore.getState().activeTab).toBe("workshop"));
-    expect(screen.queryByTestId("tab-workshop-plugin-lab.frame/frame")).toBeNull();
+    expect(screen.queryByTestId("subtab-workshop-plugin-lab.frame/frame")).toBeNull();
+    expect(screen.queryByTestId("subtab-workshop-manager")).toBeNull();
     expect(screen.queryByText("frame-plugin-view")).toBeNull();
+    expect(screen.getAllByTestId(/^tab-(converter|material-management|lut-management|vectorizer|workshop|settings)$/)).toHaveLength(6);
   });
 });

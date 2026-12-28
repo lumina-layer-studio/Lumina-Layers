@@ -33,10 +33,8 @@ class WorkshopMirror:
         except httpx.InvalidURL:
             return None
         host = url.host.rstrip(".")
-        is_loopback_http = url.scheme == "http" and host in {"127.0.0.1", "localhost"}
         if (
-            (url.scheme != "https" and not is_loopback_http)
-            or not host or url.userinfo or url.query or url.fragment
+            url.scheme != "https" or not host or url.userinfo or url.query or url.fragment
             or any(host == domain or host.endswith(f".{domain}") for domain in _GITHUB_DOMAINS)
         ):
             return None

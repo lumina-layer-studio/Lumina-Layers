@@ -170,7 +170,12 @@ const V3PluginMountHost: React.FC<{ pluginId: string; instanceKey: string }> = (
     throw mountError;
   }
 
-  return <div ref={containerRef} />;
+  return (
+    <div
+      ref={containerRef}
+      className="h-[min(32rem,calc(100vh-18.5rem))] min-h-[24rem] w-full overflow-hidden"
+    />
+  );
 };
 
 function moduleDisplayName(

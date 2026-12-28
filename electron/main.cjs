@@ -4,6 +4,7 @@ const {
   dialog,
   ipcMain,
   Menu,
+  nativeTheme,
   net: electronNet,
   protocol,
   safeStorage,
@@ -1011,8 +1012,11 @@ const TITLE_BAR_OVERLAYS = {
 };
 
 ipcMain.on("set-titlebar-theme", (event, theme, scrimmed) => {
-  if (process.platform !== "win32" || !isTrustedMainFrameSender(event, win, `${FRONTEND_URL}/`)) return;
+  if (!isTrustedMainFrameSender(event, win, `${FRONTEND_URL}/`)) return;
   if (theme !== "light" && theme !== "dark") return;
+  // Native popups and dialogs follow the app theme, not the system one.
+  nativeTheme.themeSource = theme;
+  if (process.platform !== "win32") return;
   const overlay = TITLE_BAR_OVERLAYS[theme];
   win.setTitleBarOverlay(scrimmed === true
     ? { color: overlay.scrimmed, symbolColor: overlay.scrimmedSymbolColor }

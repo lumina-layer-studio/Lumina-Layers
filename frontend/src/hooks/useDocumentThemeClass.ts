@@ -18,6 +18,10 @@ import { useModalOpen } from "./useModalOpen";
  * On Windows the native window buttons sit above the page, so a modal's scrim
  * cannot cover them; dim the title bar while keeping its buttons visible.
  * Windows 原生窗口按钮画在页面之上，弹窗遮罩盖不住；有弹窗时压暗按钮区，但保留图标可见。
+ *
+ * On every desktop platform the same message makes native popups, such as the
+ * color picker, follow the app theme.
+ * 在所有桌面平台上，同一条消息还会让取色器等原生弹窗跟随应用主题。
  */
 export function useDocumentThemeClass(): void {
   const theme = useSettingsStore((s) => s.theme);
@@ -28,6 +32,6 @@ export function useDocumentThemeClass(): void {
   }, [theme]);
 
   useLayoutEffect(() => {
-    if (electronAPI?.platform === "win32") electronAPI.setTitlebarTheme?.(theme, modalOpen);
+    electronAPI?.setTitlebarTheme?.(theme, modalOpen);
   }, [theme, modalOpen]);
 }

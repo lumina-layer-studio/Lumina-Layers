@@ -100,6 +100,7 @@ export interface SlicerState {
 export interface SlicerActions {
   detectSlicers: () => Promise<void>;
   setSelectedSlicerId: (id: string | null) => void;
+  selectLaunchSlicerId: (id: string | null) => void;
   validateAndSaveCustomSlicerPath: (path: string) => Promise<void>;
   clearCustomSlicerPath: () => void;
   freezeArtifactProvenance: (
@@ -148,6 +149,36 @@ function slicerErrorToVisibleMessage(
   return fallback;
 }
 
+export const FALLBACK_SLICER_PRIORITY: readonly string[] = [
+  "orca_slicer",
+  "snapmaker_orca",
+  "flash_studio",
+  "anycubic_slicer_next",
+  "elegoo_slicer",
+  "qidi_studio",
+  "prusa_slicer",
+  "cura",
+];
+
+export function pickFallbackInstalledSlicer(
+  slicers: SlicerInfo[],
+  preferredSlicerId: string | null,
+): SlicerInfo | null {
+  if (preferredSlicerId) {
+    const matched = slicers.find((slicer) => slicer.id === preferredSlicerId);
+    if (matched) {
+      return matched;
+    }
+  }
+  for (const candidateId of FALLBACK_SLICER_PRIORITY) {
+    const matched = slicers.find((slicer) => slicer.id === candidateId);
+    if (matched) {
+      return matched;
+    }
+  }
+  return slicers[0] ?? null;
+}
+
 export function resolveSelectedSlicerId(
   slicers: SlicerInfo[],
   lastSlicerId: string | null,
@@ -160,12 +191,32 @@ export function resolveSelectedSlicerId(
   if (configuredMatch) {
     return configuredMatch.id;
   }
+  if (preferredConfiguredId === "bambu_studio") {
+    return pickFallbackInstalledSlicer(slicers, lastSlicerId)?.id ?? null;
+  }
   if (preferredConfiguredId) {
     return null;
   }
 
   const restored = slicers.find((slicer) => slicer.id === lastSlicerId);
   return restored ? restored.id : (slicers[0]?.id ?? null);
+}
+
+async function waitForPersistedSettingsHydration(): Promise<void> {
+  const persistApi = useSettingsStore.persist;
+  if (typeof persistApi?.hasHydrated !== "function" || persistApi.hasHydrated()) {
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    const unsub = persistApi.onFinishHydration(() => {
+      unsub();
+      resolve();
+    });
+    if (persistApi.hasHydrated()) {
+      unsub();
+      resolve();
+    }
+  });
 }
 
 export function mergeCustomSlicer(
@@ -197,6 +248,7 @@ export const useSlicerStore = create<SlicerState & SlicerActions>(
     detectSlicers: async () => {
       set({ isDetecting: true, error: null });
       try {
+        await waitForPersistedSettingsHydration();
         const response = await apiDetectSlicers();
         const settingsState = useSettingsStore.getState();
         let slicers = response.slicers;
@@ -214,14 +266,15 @@ export const useSlicerStore = create<SlicerState & SlicerActions>(
         const lastId = settingsState.lastSlicerId;
         const slicerSoftware = settingsState.slicerSoftware;
         const restored = slicers.find((s) => s.id === lastId);
+        const selectedSlicerId = resolveSelectedSlicerId(
+          slicers,
+          restored ? restored.id : null,
+          slicerSoftware,
+        );
         set({
           slicers,
           isDetecting: false,
-          selectedSlicerId: resolveSelectedSlicerId(
-            slicers,
-            restored ? restored.id : null,
-            slicerSoftware,
-          ),
+          selectedSlicerId,
         });
       } catch (err) {
         set({
@@ -242,6 +295,10 @@ export const useSlicerStore = create<SlicerState & SlicerActions>(
         }
         void useSettingsStore.getState().syncToBackend();
       }
+    },
+
+    selectLaunchSlicerId: (id: string | null) => {
+      set({ selectedSlicerId: id });
     },
 
     validateAndSaveCustomSlicerPath: async (path: string) => {

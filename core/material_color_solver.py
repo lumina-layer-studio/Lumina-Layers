@@ -60,6 +60,7 @@ MITM_MAX_LAYER_COUNT: int = 10
 """Upper bound for the exhaustive meet-in-the-middle helpers below, whose
 cost grows as ``M ** (N / 2)``. 下方 MITM 穷举函数的层数上限（代价随 M**(N/2) 增长）。"""
 DEFAULT_BEAM_WIDTH: int = 32
+MAX_OPTICAL_REFLECTANCE: float = 2.5
 
 
 # ---------------------------------------------------------------------------
@@ -1135,7 +1136,15 @@ def find_white_material_index(
     best_idx: int | None = None
     best_distance = float("inf")
     for idx, mat in enumerate(materials):
-        distance = float(np.linalg.norm(mat.E.astype(np.float64) - white_linear))
+        e_arr = mat.E.astype(np.float64)
+        if bool(np.all(e_arr <= 1.0)):
+            distance = float(np.linalg.norm(e_arr - white_linear))
+        elif bool(np.all(e_arr <= MAX_OPTICAL_REFLECTANCE)):
+            deficit = np.maximum(0.0, white_linear - e_arr)
+            chroma = e_arr - float(np.mean(e_arr))
+            distance = float(np.hypot(np.linalg.norm(deficit), np.linalg.norm(chroma)))
+        else:
+            continue
         if distance < best_distance:
             best_distance = distance
             best_idx = idx

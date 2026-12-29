@@ -27,8 +27,9 @@ import type { ConverterState } from "../../stores/converter/types";
 import { DEFAULT_SETTINGS, migrateLegacyMaterialToleranceSetting, useSettingsStore, withExternalSpoolSelection } from "../../stores/settingsStore";
 import { rememberDerivedImageSource, resolveSourceFile } from "../../utils/sourceFileOrigins";
 import { getSvgImageRotation, restoreSvgImageRotation, SVG_ROTATION_MODEL_VERSION, type ImageRotationDegrees } from "../../utils/imageRotation";
-import { fileAsset, projectFile } from "../assets";
-import { newProjectIdentity } from "../identity";
+import { projectFile } from "../assets";
+import { sha256Hex } from "../hash";
+import { createProjectAsset, newProjectIdentity } from "../identity";
 import { captureConverterResources, captureProjectTemplate, restoreProjectTemplate, validateProjectMaterials } from "../resources";
 import type { JsonObject, ProjectAsset, ProjectSnapshot, WorkflowDocument } from "../types";
 import { assertRestoreIsCurrent, type PreparedProjectRestore, type ProjectAdapter, type ProjectRestoreContext } from "./types";
@@ -36,6 +37,44 @@ import { legacyConverterPayload, legacyHasOrderedEdits, replayLegacyConverter } 
 
 const KIND = "converter";
 const SCHEMA = 2;
+const fileSha256Cache = new WeakMap<File, Promise<string>>();
+
+function rememberFileSha256(file: File, buffer?: ArrayBuffer): Promise<string> {
+  const cached = fileSha256Cache.get(file);
+  if (cached) return cached;
+  const source = buffer ? Promise.resolve(buffer) : file.arrayBuffer();
+  const guarded = source
+    .then((bytes) => sha256Hex(bytes))
+    .catch((error) => {
+      if (fileSha256Cache.get(file) === guarded) {
+        fileSha256Cache.delete(file);
+      }
+      throw error;
+    });
+  fileSha256Cache.set(file, guarded);
+  return guarded;
+}
+
+export function getCachedFileSha256(file: File): Promise<string> {
+  return rememberFileSha256(file);
+}
+
+async function cachedFileAsset(
+  id: string,
+  file: File,
+  role: "asset" | "resource" = "asset",
+): Promise<ProjectAsset> {
+  const buffer = await file.arrayBuffer();
+  const sha256 = await rememberFileSha256(file, buffer);
+  return createProjectAsset(
+    id,
+    new Uint8Array(buffer),
+    file.type || "application/octet-stream",
+    file.name,
+    role,
+    sha256,
+  );
+}
 
 export interface ModelSurfaceSelectionSeed {
   version: 1;
@@ -240,7 +279,7 @@ async function capture(options: { allowGenerating?: boolean } = {}) {
   const assets: ProjectAsset[] = [];
   async function add(name: string, file: File | null, resource = false): Promise<string | null> {
     if (!file) return null;
-    const asset = await fileAsset(`converter.${name}`, file, resource ? "resource" : "asset");
+    const asset = await cachedFileAsset(`converter.${name}`, file, resource ? "resource" : "asset");
     assets.push(asset);
     return asset.assetId;
   }

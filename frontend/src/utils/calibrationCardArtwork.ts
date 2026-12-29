@@ -13,7 +13,17 @@ export const lutStack: readonly CardFootprint[] = [
   { x: 3, y: 13, width: 64, height: 64, light: true },
 ];
 const stepLayers = [...Array.from({ length: 17 }, (_, i) => i), 25];
+export const MAX_TEXTURE_CACHE_ENTRIES = 2048;
 const textureCache = new Map<string, string>();
+export function calibrationTextureCacheSize(): number { return textureCache.size; }
+
+function readCachedTexture(key: string): string | undefined {
+  const cached = textureCache.get(key);
+  if (cached === undefined) return undefined;
+  textureCache.delete(key);
+  textureCache.set(key, cached);
+  return cached;
+}
 
 function boardFace(preview: CalibrationPreview, side: 0 | 1): string {
   const colors = side === 0 ? preview.black : preview.white;
@@ -39,7 +49,7 @@ function boardFace(preview: CalibrationPreview, side: 0 | 1): string {
 
 export function calibrationCardTexture(preview: CalibrationPreview): string {
   const key = [preview.kind, ...preview.black, "/", ...preview.white].join("|");
-  const cached = textureCache.get(key);
+  const cached = readCachedTexture(key);
   if (cached) return cached;
   return saveTexture(key, boardFace(preview, 0) + boardFace(preview, 1));
 }
@@ -47,7 +57,7 @@ export function calibrationCardTexture(preview: CalibrationPreview): string {
 function saveTexture(key: string, content: string): string {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80">${content}</svg>`;
   const url = "data:image/svg+xml," + encodeURIComponent(svg);
-  if (textureCache.size >= 512) textureCache.delete(textureCache.keys().next().value!);
+  if (textureCache.size >= MAX_TEXTURE_CACHE_ENTRIES) textureCache.delete(textureCache.keys().next().value!);
   textureCache.set(key, url);
   return url;
 }
@@ -92,7 +102,7 @@ export function lutBoardTexture(preview: CalibrationPreview, pageIndex: number, 
   if (!page) return "";
   const back = stacked ? board?.pages[pageIndex + 1] : undefined;
   const key = JSON.stringify(["lut", board?.family, board?.blockFraction, preview.lutVariant, page, back, board && preview.black]);
-  const cached = textureCache.get(key);
+  const cached = readCachedTexture(key);
   if (cached) return cached;
   const content = back
     ? squareFace(lutStack[0], back, preview) + squareFace(lutStack[1], page, preview)

@@ -7,6 +7,8 @@ import json
 import zipfile
 from pathlib import Path
 
+import pytest
+
 from fastapi.testclient import TestClient
 
 from api.app import create_app
@@ -317,3 +319,61 @@ def test_v3_local_install_manifest_fields_no_warning_and_icon_png(tmp_path: Path
     bad_icon_path.write_bytes(b"not-a-png")
     bad_resp = client.get("/api/workshop/v1/modules/openlab.icon-meter/1.0.0/assets/icon.png")
     assert bad_resp.status_code == 404
+
+
+def test_serial_hello_decoder_accepts_reset_prefixes_and_rejects_malformed_hello() -> None:
+    from core.workshop.serial_hello import HELLO_PROTOCOL, HelloStreamDecoder
+
+    challenge = "c" * 32
+    ack = json.dumps(
+        {
+            "protocol": HELLO_PROTOCOL,
+            "version": 1,
+            "type": "hello_ack",
+            "challenge": challenge,
+            "device_model": "lumina.box-v1",
+            "plugin_id": "lumina.box",
+        }
+    ).encode("utf-8")
+
+    decoder = HelloStreamDecoder(challenge)
+    assert decoder.feed(b"\xff\xfe\x80\r\n\n\xf0\x7b\x99\n").status == "pending"
+    outcome = decoder.feed(b"\x00" + ack + b"\nREADY\n")
+    assert outcome.status == "identified"
+    assert outcome.identity is not None
+    assert outcome.identity.device_model == "lumina.box-v1"
+    assert outcome.trailing_bytes == b"READY\n"
+
+    boot = HelloStreamDecoder(challenge).feed(b"boot ok\x00" + ack + b"\n")
+    assert boot.status == "identified"
+    garbage = HelloStreamDecoder(challenge).feed(b"\xff\xfe\x80" + ack + b"\n")
+    assert garbage.status == "identified"
+
+    bad_hello = (
+        b"\xff\xfe"
+        + (
+            f'{{"protocol":"{HELLO_PROTOCOL}","version":2,"type":"hello_ack",'
+            f'"challenge":"{challenge}","device_model":"lumina.box-v1"}}\n'
+        ).encode("utf-8")
+    )
+    bad_outcome = HelloStreamDecoder(challenge).feed(bad_hello)
+    assert bad_outcome.status == "error"
+    assert bad_outcome.error_code == "invalid_protocol"
+
+
+def test_workshop_v3_materials_accepts_1_30_and_rejects_above_2_5(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LUMINA_WORKSHOP_DATA_DIR", str(tmp_path / "workshop-data"))
+    client = TestClient(create_app())
+    ok_resp = client.post(
+        "/api/workshop/v1/v3/materials/liushuo-super-white",
+        json={"name": "SuperWhite", "reflectance": [1.24, 1.30, 1.34]},
+    )
+    assert ok_resp.status_code == 200
+    bad_resp = client.post(
+        "/api/workshop/v1/v3/materials/out-of-bounds",
+        json={"name": "OutOfRange", "reflectance": [1.30, 2.51, 1.30]},
+    )
+    assert bad_resp.status_code == 422

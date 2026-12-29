@@ -392,15 +392,29 @@ body.lumina-canvas-orbiting [data-widget-id] {
   }
 }
 
+.material-library-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 136px;
+}
+
+.material-picker-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}
+
+.material-picker-card-selected {
+  box-shadow: 0 1px 2px var(--focus-ring);
+}
+
 @keyframes material-picker-card-select {
   0% {
-    filter: drop-shadow(0 0 0 transparent);
+    box-shadow: 0 0 0 transparent;
   }
   55% {
-    filter: drop-shadow(0 0 6px var(--focus-ring));
+    box-shadow: 0 0 6px var(--focus-ring);
   }
   100% {
-    filter: drop-shadow(0 1px 2px var(--focus-ring));
+    box-shadow: 0 1px 2px var(--focus-ring);
   }
 }
 

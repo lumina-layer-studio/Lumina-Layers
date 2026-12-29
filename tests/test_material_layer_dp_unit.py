@@ -267,3 +267,42 @@ def test_dynamic_layer_caps_agree_across_api_and_core():
             cam16_ucs_tolerance=0.5,
             hue_weight=0.0,
         )
+
+
+def test_layer_dp_keeps_super_white_apart_from_unit_white() -> None:
+    from core.material_layer_dp import _cell_keys, _linear_to_lab
+
+    unit_white = _mat("White", (1.0, 1.0, 1.0), (5.0, 5.0, 5.0))
+    super_white = _mat("SuperWhite", (1.34, 1.34, 1.34), (5.0, 5.0, 5.0))
+    result = generate_layer_dp_recipes([unit_white, super_white], 1, 0.08, "white")
+    surviving = {int(row[0]) for row in result.recipes}
+    assert surviving == {0, 1}
+
+    linear = np.array([[1.0, 1.0, 1.0], [1.34, 1.34, 1.34]], dtype=np.float64)
+    lab = _linear_to_lab(linear)
+    keys = _cell_keys(lab, 0.5, linear)
+    assert int(keys[0]) != int(keys[1])
+
+
+def test_layer_dp_unit_range_keys_and_recipes_stay_bit_identical() -> None:
+    import hashlib
+
+    from core.material_layer_dp import _cell_keys, _linear_to_lab
+
+    unit_linear = np.array(
+        [[0.20, 0.30, 0.40], [0.95, 0.95, 0.95], [1.0, 1.0, 1.0]],
+        dtype=np.float64,
+    )
+    unit_lab = _linear_to_lab(unit_linear)
+    assert np.array_equal(
+        _cell_keys(unit_lab, 0.5),
+        _cell_keys(unit_lab, 0.5, unit_linear),
+    )
+
+    clear_layer_dp_memo()
+    result = generate_layer_dp_recipes(PALETTE, 5, 0.08, "white")
+    digest = hashlib.sha256(
+        result.recipes.tobytes() + result.linear_rgb.tobytes() + result.switch_counts.tobytes()
+    ).hexdigest()
+    assert result.linear_rgb.max() <= 1.0
+    assert digest == "e03e5e01826d0da3ed60fbc77883a41a50e1a2cf3bc0c3791b0326236553efba"

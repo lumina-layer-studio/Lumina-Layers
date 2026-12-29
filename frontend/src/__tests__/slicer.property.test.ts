@@ -197,11 +197,15 @@ describe("Property 5: 切片软件偏好恢复与回退", () => {
     );
   });
 
-  it("when known configured slicer is absent, result is null even if lastSlicerId matches", () => {
+  const nonDefaultSlicerSoftwareArb = slicerSoftwareArb.filter(
+    (software) => getDetectedSlicerIdForSoftware(software) !== "bambu_studio",
+  );
+
+  it("when non-default configured slicer is absent, result is null even if lastSlicerId matches", () => {
     fc.assert(
       fc.property(
         slicerListArb.filter((arr) => arr.length > 0),
-        slicerSoftwareArb,
+        nonDefaultSlicerSoftwareArb,
         fc.nat(),
         (slicers, slicerSoftware, indexSeed) => {
           const preferredId = getDetectedSlicerIdForSoftware(slicerSoftware);
@@ -216,9 +220,9 @@ describe("Property 5: 切片软件偏好恢复与回退", () => {
     );
   });
 
-  it("when known configured slicer is absent, result is null instead of the first detected slicer", () => {
+  it("when non-default configured slicer is absent, result is null instead of the first detected slicer", () => {
     fc.assert(
-      fc.property(slicerListArb, slicerSoftwareArb, slicerIdArb, (slicers, slicerSoftware, lastSlicerId) => {
+      fc.property(slicerListArb, nonDefaultSlicerSoftwareArb, slicerIdArb, (slicers, slicerSoftware, lastSlicerId) => {
         const preferredId = getDetectedSlicerIdForSoftware(slicerSoftware);
         const hasConfigured = preferredId ? slicers.some((s) => s.id === preferredId) : false;
         if (hasConfigured) {
@@ -228,6 +232,22 @@ describe("Property 5: 切片软件偏好恢复与回退", () => {
         return result === null;
       }),
       { numRuns: 100 }
+    );
+  });
+
+  it("when default BambuStudio is absent and other slicers exist, result falls back to an installed slicer", () => {
+    fc.assert(
+      fc.property(
+        slicerListArb
+          .map((arr) => arr.filter((s) => s.id !== "bambu_studio"))
+          .filter((arr) => arr.length > 0),
+        fc.option(slicerIdArb, { nil: null }),
+        (slicers, lastSlicerId) => {
+          const result = resolveSelectedSlicerId(slicers, lastSlicerId, "BambuStudio");
+          return result !== null && slicers.some((s) => s.id === result);
+        },
+      ),
+      { numRuns: 100 },
     );
   });
 

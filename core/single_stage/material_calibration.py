@@ -16,6 +16,8 @@ from . import material_files
 from .kit import SINGLE_STAGE_SPEC, SingleStageSpec
 from .processing import _staged_json_output
 
+MAX_OPTICAL_REFLECTANCE: float = 2.5
+
 
 @dataclass(frozen=True)
 class GradientCardStageAResult:
@@ -316,14 +318,19 @@ def _fit_component(
     zero_mask = thickness_mm == float(np.min(thickness_mm))
     max_mask = thickness_mm == float(np.max(thickness_mm))
     # Lock C0 to measured zero-thickness samples (may be multiple; use mean).
-    c0_white = float(np.clip(np.mean(white_obs[zero_mask]), 0.0, 1.0))
-    c0_black = float(np.clip(np.mean(black_obs[zero_mask]), 0.0, 1.0))
+    c0_white = float(np.clip(np.mean(white_obs[zero_mask]), 0.0, MAX_OPTICAL_REFLECTANCE))
+    c0_black = float(np.clip(np.mean(black_obs[zero_mask]), 0.0, MAX_OPTICAL_REFLECTANCE))
+    e_upper = (
+        MAX_OPTICAL_REFLECTANCE
+        if (bool(np.any(white_obs > 1.0)) or bool(np.any(black_obs > 1.0)))
+        else 1.0
+    )
     # Initial E from maximum-thickness samples (closest to equilibrium color).
     e_init = float(
         np.clip(
             np.mean(np.concatenate([white_obs[max_mask], black_obs[max_mask]])),
             0.0,
-            1.0,
+            e_upper,
         )
     )
 
@@ -372,7 +379,7 @@ def _fit_component(
     result = least_squares(
         _residuals,
         init,
-        bounds=(np.array([0.0, 1e-6]), np.array([1.0, 200.0])),
+        bounds=(np.array([0.0, 1e-6]), np.array([e_upper, 200.0])),
         method="trf",
         max_nfev=2000,
     )

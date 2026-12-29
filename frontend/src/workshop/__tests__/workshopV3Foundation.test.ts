@@ -81,6 +81,26 @@ describe("Workshop v3 serial hello protocol & Web Serial adapter (P1-04)", () =>
 
     expect(parseHelloResponseLine(new Uint8Array([0xff, 0xfe]), challenge).status).toBe("invalid");
 
+    const ackBytes = new TextEncoder().encode(JSON.stringify({
+      protocol: HELLO_PROTOCOL, version: 1, type: "hello_ack", challenge, device_model: "lab.one",
+    }));
+    const nulPrefixed = new HelloStreamDecoder(challenge).feed(
+      Uint8Array.from([0x00, ...ackBytes, 0x0a]),
+    );
+    expect(nulPrefixed.status).toBe("identified");
+    const bootPrefixed = new HelloStreamDecoder(challenge).feed(
+      Uint8Array.from([...new TextEncoder().encode("boot ok"), 0x00, ...ackBytes, 0x0a]),
+    );
+    expect(bootPrefixed.status).toBe("identified");
+    const garbagePrefixed = new HelloStreamDecoder(challenge).feed(
+      Uint8Array.from([0xff, 0xfe, 0x80, ...ackBytes, 0x0a]),
+    );
+    expect(garbagePrefixed.status).toBe("identified");
+    const noFrame = new HelloStreamDecoder(challenge).feed(
+      new TextEncoder().encode("boot ok without json\n"),
+    );
+    expect(noFrame.status).toBe("pending");
+
     const f1 = JSON.stringify({ protocol: HELLO_PROTOCOL, version: 1, type: "hello_ack", challenge, device_model: "lab.one" });
     const f2 = JSON.stringify({ protocol: HELLO_PROTOCOL, version: 1, type: "hello_ack", challenge, device_model: "lab.two" });
     const conflict = new HelloStreamDecoder(challenge).feed(new TextEncoder().encode(`${f1}\n${f2}\n`));
@@ -365,6 +385,12 @@ describe("Workshop v3 runtime concurrency, revoke-first teardown, no auto option
       reflectance: [0.1, 1.35, 0.8],
     });
     expect(saved.backupKey).toBeNull();
+    await expect(
+      capturedHost!.materials.saveWithBackup("mat-too-high", {
+        name: "Invalid Reflectance",
+        reflectance: [1.3, 2.6, 1.0],
+      }),
+    ).rejects.toThrow(/\[0, 2\.5\]/);
     await capturedHost!.storage.set("k1", { v: 1 });
     const predicted = await capturedHost!.optical.predictBatch([{ r: 4.2, g: 55, b: 200 }]);
     expect(predicted[0].r).toBeCloseTo(12.5, 2);

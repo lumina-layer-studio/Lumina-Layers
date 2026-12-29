@@ -274,15 +274,23 @@ function RendererDiagnosticsBridge({
  * Helper component rendered inside <Canvas> to expose the gl context
  * for screenshot functionality via a callback ref.
  */
+interface ScreenshotRenderHandle {
+  gl: THREE.WebGLRenderer;
+  scene: THREE.Scene;
+  camera: THREE.Camera;
+}
+
 function ScreenshotHelper({
   onGlReady,
 }: {
-  onGlReady: (gl: THREE.WebGLRenderer) => void;
+  onGlReady: (handle: ScreenshotRenderHandle) => void;
 }) {
-  const { gl } = useThree();
+  const gl = useThree((state) => state.gl);
+  const scene = useThree((state) => state.scene);
+  const camera = useThree((state) => state.camera);
   useEffect(() => {
-    onGlReady(gl);
-  }, [gl, onGlReady]);
+    onGlReady({ gl, scene, camera });
+  }, [camera, gl, onGlReady, scene]);
   return null;
 }
 
@@ -754,7 +762,7 @@ function requireCanvasContext(canvas: HTMLCanvasElement | null) {
     alpha: true,
     antialias: true,
     powerPreference: "high-performance",
-    preserveDrawingBuffer: true,
+    preserveDrawingBuffer: false,
   })) {
     throw new Error("Error creating WebGL context.");
   }
@@ -765,6 +773,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   const themeColors = useThemeConfig();
   const containerRef = useRef<HTMLDivElement>(null);
   const glRef = useRef<THREE.WebGLRenderer | null>(null);
+  const sceneCaptureRef = useRef<{ scene: THREE.Scene; camera: THREE.Camera } | null>(null);
   const projectSettings = useConverterStore((s) => s.projectSettings);
   const getTransitionKey = useCallback(() => {
     const settings = resolveConverterSettings({ projectSettings }, useSettingsStore.getState());
@@ -804,6 +813,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
   };
   const handleSceneError = useCallback((error: Error) => {
     glRef.current = null;
+    sceneCaptureRef.current = null;
     setEnvironmentFailed(false);
     setTransitionSnapshot(null);
     clearSceneTransitionSnapshot();
@@ -1266,8 +1276,9 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
     return () => document.removeEventListener("fullscreenchange", handler);
   }, []);
 
-  const handleGlReady = useCallback((gl: THREE.WebGLRenderer) => {
+  const handleGlReady = useCallback(({ gl, scene, camera }: ScreenshotRenderHandle) => {
     glRef.current = gl;
+    sceneCaptureRef.current = { scene, camera };
     const snapshot = {
       renderer: getRendererInfoSnapshot(gl),
       heap: getHeapMemorySnapshot(),
@@ -1351,8 +1362,11 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
     const gl = glRef.current;
     if (!gl) return;
     setScreenshotNotice(null);
-    // Render one frame with preserveDrawingBuffer behavior
     try {
+      const captureTarget = sceneCaptureRef.current;
+      if (captureTarget && typeof gl.render === "function") {
+        gl.render(captureTarget.scene, captureTarget.camera);
+      }
       const dataUrl = gl.domElement.toDataURL("image/png");
       const bytes = Uint8Array.from(atob(dataUrl.split(',')[1]), char => char.charCodeAt(0));
       const outcome = await saveGeneratedFile(new Blob([bytes], { type: 'image/png' }), `lumina-3d-screenshot-${Date.now()}.png`, 'screenshot');
@@ -1628,7 +1642,7 @@ function Scene3D({ modelUrl, deferInitialization = false, suspended = false }: S
           near: DEFAULT_CAMERA_CLIPPING_PLANES.near,
           far: DEFAULT_CAMERA_CLIPPING_PLANES.far,
         }}
-        gl={{ preserveDrawingBuffer: true, toneMapping: THREE.NeutralToneMapping }}
+        gl={{ preserveDrawingBuffer: false, toneMapping: THREE.NeutralToneMapping }}
         onPointerMissed={() => {
           if (enableFridgeMagnet) {
             selectFridgeMagnet(null);

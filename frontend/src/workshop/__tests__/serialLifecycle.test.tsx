@@ -5,7 +5,7 @@ import { WorkshopPanel } from "../WorkshopPanel";
 import { workshopV3Runtime } from "../v3/loader";
 import { ensureWorkshopV3Bootstrapped } from "../v3/bootstrap";
 import { WorkshopSerialCoordinator, workshopSerialCoordinator } from "../serial/serialBridge";
-import { HELLO_TIMEOUT_MS, HelloStreamDecoder } from "../serial/helloProtocol";
+import { HELLO_RETRY_DELAY_MS, HELLO_TIMEOUT_MS, HelloStreamDecoder } from "../serial/helloProtocol";
 import type { DesktopSerialIpcBridge } from "../serial/types";
 import { WebSerialLeaseController } from "../serial/webSerialAdapter";
 
@@ -61,17 +61,99 @@ it("detaches the native listener on failed open", async () => {
   expect(unsubscribe).toHaveBeenCalledOnce();
 });
 
-it("surfaces a failed release after the 500 ms probe deadline", async () => {
+it("surfaces a failed release after the 2500 ms probe deadline", async () => {
   vi.useFakeTimers();
   const { bridge, coordinator } = desktop();
   bridge.open = async () => ({ status: "ok" });
   bridge.close = vi.fn(async () => ({ status: "error", error: "port_faulted_worker_stuck" }));
   const probe = coordinator.identifyHardwareOnDemand();
-  expect(HELLO_TIMEOUT_MS).toBe(500);
-  await vi.advanceTimersByTimeAsync(499);
+  expect(HELLO_TIMEOUT_MS).toBe(2500);
+  await vi.advanceTimersByTimeAsync(2499);
   expect(bridge.close).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1);
   expect(await probe).toEqual({ status: "error", error: "port_faulted_worker_stuck" });
+});
+
+it("skips CH340/CP2102 reset garbage bytes and completes handshake within an 800 ms response delay", async () => {
+  vi.useFakeTimers();
+  const { bridge, coordinator } = desktop();
+  let emit: Parameters<DesktopSerialIpcBridge["subscribeLease"]>[1] | undefined;
+  bridge.subscribeLease = (_, l) => { emit = l; return () => {}; };
+  bridge.open = async () => ({ status: "ok" });
+  const writeSpy = vi.fn(async (_h: string, bytes: Uint8Array) => {
+    const req = JSON.parse(new TextDecoder().decode(bytes)) as { challenge: string };
+    // Immediate CH340 DTR/RTS boot reset noise (non-UTF-8 lines + empty line).
+    emit?.({ generation: 1, type: "data", data: new Uint8Array([0xff, 0xfe, 0x80, 0x0d, 0x0a, 0x0a]) });
+    setTimeout(() => {
+      const ack = new TextEncoder().encode(JSON.stringify({
+        protocol: "lumina.hardware.hello",
+        version: 1,
+        type: "hello_ack",
+        challenge: req.challenge,
+        device_model: "lumina.box-ch340",
+        plugin_id: "lumina.box",
+      }) + "\n");
+      const withInlineGarbage = new Uint8Array(3 + ack.byteLength);
+      withInlineGarbage.set([0xf8, 0x00, 0xff], 0);
+      withInlineGarbage.set(ack, 3);
+      emit?.({ generation: 1, type: "data", data: withInlineGarbage });
+    }, 800);
+    return { status: "ok" as const };
+  });
+  bridge.write = writeSpy;
+
+  const probe = coordinator.identifyHardwareOnDemand({ conflictWindowMs: 5 });
+  await vi.advanceTimersByTimeAsync(820);
+  const outcome = await probe;
+  expect(writeSpy).toHaveBeenCalledTimes(1);
+  expect(outcome.status).toBe("identified");
+  if (outcome.status === "identified") {
+    expect(outcome.identity).toEqual({
+      deviceModel: "lumina.box-ch340",
+      pluginIdHint: "lumina.box",
+    });
+    await outcome.release();
+  }
+});
+
+it("retries once after MCU boot reset drops the initial hello write and still rejects malformed hello frames", async () => {
+  vi.useFakeTimers();
+  const { bridge, coordinator } = desktop();
+  let emit: Parameters<DesktopSerialIpcBridge["subscribeLease"]>[1] | undefined;
+  bridge.subscribeLease = (_, l) => { emit = l; return () => {}; };
+  bridge.open = async () => ({ status: "ok" });
+  let writes = 0;
+  bridge.write = async (_h, bytes) => {
+    writes += 1;
+    if (writes === 2) {
+      const req = JSON.parse(new TextDecoder().decode(bytes)) as { challenge: string };
+      const ack = new TextEncoder().encode(JSON.stringify({
+        protocol: "lumina.hardware.hello",
+        version: 1,
+        type: "hello_ack",
+        challenge: req.challenge,
+        device_model: "lumina.box-cp2102",
+      }) + "\n");
+      setTimeout(() => emit?.({ generation: 1, type: "data", data: ack }), 50);
+    }
+    return { status: "ok" };
+  };
+
+  const probe = coordinator.identifyHardwareOnDemand({ conflictWindowMs: 5 });
+  await vi.advanceTimersByTimeAsync(HELLO_RETRY_DELAY_MS + 70);
+  const outcome = await probe;
+  expect(writes).toBe(2);
+  expect(outcome.status).toBe("identified");
+  if (outcome.status === "identified") {
+    expect(outcome.identity.deviceModel).toBe("lumina.box-cp2102");
+    await outcome.release();
+  }
+
+  const badDecoder = new HelloStreamDecoder("d".repeat(32));
+  const malformedHello = new TextEncoder().encode(
+    '{"protocol":"lumina.hardware.hello","version":99,"type":"hello_ack"}\n',
+  );
+  expect(badDecoder.feed(malformedHello)).toEqual({ status: "error", reason: "invalid_protocol" });
 });
 
 it("shares Web Serial close and propagates port.close rejection", async () => {

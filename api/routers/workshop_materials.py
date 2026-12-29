@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 import json
+import math
 import os
 import re
 import time
@@ -10,6 +11,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 
 from config import get_workshop_data_dir
+from core.material_color_solver import MAX_OPTICAL_REFLECTANCE
 from core.single_stage import material_files, material_library
 
 router = APIRouter()
@@ -73,12 +75,16 @@ def workshop_v3_materials_save(
     reflectance = payload.get("reflectance")
     if reflectance is not None:
         if not isinstance(reflectance, list) or any(
-            isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0
+            isinstance(v, bool)
+            or not isinstance(v, (int, float))
+            or not math.isfinite(v)
+            or v < 0
+            or v > MAX_OPTICAL_REFLECTANCE
             for v in reflectance
         ):
             raise HTTPException(
                 status_code=422,
-                detail="Material reflectance entries must be finite non-negative numbers.",
+                detail=f"Material reflectance entries must be finite numbers in [0, {MAX_OPTICAL_REFLECTANCE:g}].",
             )
 
     root = _v3_materials_root()

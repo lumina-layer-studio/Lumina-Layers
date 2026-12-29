@@ -17,6 +17,7 @@ from scipy.spatial import cKDTree
 from core.color_science import srgb_to_cam16_ucs
 from core.material_candidate_sampling import generate_candidate_recipes
 from core.material_color_solver import (
+    MAX_OPTICAL_REFLECTANCE,
     MaterialParams,
     UCS_IMPROVEMENT_TOLERANCE,
     _compute_material_affines,
@@ -123,6 +124,7 @@ def required_bottom_color_mask(
     required_bottom: np.ndarray,
     *,
     tolerance: float,
+    upper_bound: float = 1.0,
 ) -> np.ndarray:
     """Return rows whose required bottom color is finite and near gamut.
     返回反推底色有限且没有明显越界的行。
@@ -130,7 +132,7 @@ def required_bottom_color_mask(
     required = np.asarray(required_bottom, dtype=np.float64)
     finite = np.isfinite(required).all(axis=1)
     lower_ok = (required >= -float(tolerance)).all(axis=1)
-    upper_ok = (required <= 1.0 + float(tolerance)).all(axis=1)
+    upper_ok = (required <= float(upper_bound) + float(tolerance)).all(axis=1)
     return finite & lower_ok & upper_ok
 
 
@@ -172,7 +174,11 @@ def _predict_linear_for_recipes(
         materials=materials,
         layer_height_mm=layer_height_mm,
     )
-    return np.clip(alpha * _substrate_linear(substrate).reshape(1, 3) + beta, 0.0, 1.0)
+    return np.clip(
+        alpha * _substrate_linear(substrate).reshape(1, 3) + beta,
+        0.0,
+        MAX_OPTICAL_REFLECTANCE,
+    )
 
 
 def _select_material_subset(
@@ -328,9 +334,15 @@ def _best_refined_row_with_workspace(
         top_alpha,
         top_beta,
     )
+    max_palette_e = (
+        max(1.0, max(float(np.max(mat.E)) for mat in materials))
+        if materials
+        else 1.0
+    )
     valid_top_mask = required_bottom_color_mask(
         required,
         tolerance=float(config.required_color_tolerance),
+        upper_bound=min(MAX_OPTICAL_REFLECTANCE, max_palette_e),
     )
     if not np.any(valid_top_mask):
         baseline_srgb = linear_to_srgb_uint8(

@@ -43,8 +43,10 @@ function createView() {
     maxDistance: 1800,
     update: vi.fn(),
   };
-  fiber.state = { gl: { domElement: canvas }, camera, controls, invalidate: vi.fn() };
-  return { canvas, camera, controls };
+  const scene = new THREE.Scene();
+  const renderScene = vi.fn();
+  fiber.state = { gl: { domElement: canvas, render: renderScene }, scene, camera, controls, invalidate: vi.fn() };
+  return { canvas, camera, controls, scene, renderScene };
 }
 
 beforeEach(() => {
@@ -199,6 +201,23 @@ describe("scene frame handoff", () => {
     currentKey = "different-artwork";
     captureRef.current?.();
     expect(getSceneTransitionSnapshot("different-artwork")).toBeNull();
+    unmount();
+  });
+
+  it("renders synchronously right before departure snapshot capture when preserveDrawingBuffer is false", () => {
+    const { scene, camera, renderScene } = createView();
+    const captureRef = createRef<(() => void) | null>();
+    const { unmount } = render(<SceneTransitionBridge
+      snapshotKey="artwork" getCurrentKey={() => "artwork"} snapshot={null}
+      ready captureRef={captureRef} onFrameReady={vi.fn()}
+    />);
+    act(() => {
+      fiber.frame?.();
+      fiber.after.forEach((callback) => callback());
+    });
+    captureRef.current?.();
+    expect(renderScene).toHaveBeenCalledWith(scene, camera);
+    expect(getSceneTransitionSnapshot("artwork")).not.toBeNull();
     unmount();
   });
 

@@ -95,15 +95,14 @@ const FOCUSABLE_SELECTOR = [
 ].join(",");
 
 const materialPickerCardClass =
-  "rounded-[22px] border px-3.5 py-3 transition-all duration-200";
+  "material-picker-card rounded-[22px] border px-3.5 py-3 transition-[transform,border-color,background-color,box-shadow] duration-200";
 
 const materialPickerIdleCardClass =
   "border-slate-200/80 bg-white/60 shadow-[var(--shadow-control)] " +
   "dark:border-slate-700/80 dark:bg-slate-900/55";
 
 const materialPickerSelectedCardClass =
-  "border-blue-300/80 bg-blue-50/50 " +
-  "drop-shadow-[0_1px_2px_var(--focus-ring)] " +
+  "material-picker-card-selected border-blue-300/80 bg-blue-50/50 " +
   "dark:border-blue-400/60 dark:bg-blue-500/10";
 
 function formatMessage(

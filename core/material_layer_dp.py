@@ -49,7 +49,11 @@ from typing import Any
 import cv2
 import numpy as np
 
-from core.material_color_solver import MaterialParams, linear_to_srgb_float
+from core.material_color_solver import (
+    MAX_OPTICAL_REFLECTANCE,
+    MaterialParams,
+    linear_to_srgb_float,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -113,7 +117,7 @@ class _LayerDpState:
     def result(self) -> LayerDpResult:
         return LayerDpResult(
             recipes=self.recipes,
-            linear_rgb=np.clip(self.colors, 0.0, 1.0),
+            linear_rgb=np.clip(self.colors, 0.0, MAX_OPTICAL_REFLECTANCE),
             switch_counts=self.switches,
             state_cell_lab=self.cell,
             states_per_layer=self.states_per_layer,
@@ -126,12 +130,26 @@ def _linear_to_lab(linear_rgb: np.ndarray) -> np.ndarray:
     return lab.reshape(-1, 3)
 
 
-def _cell_keys(lab: np.ndarray, cell: float) -> np.ndarray:
-    """Pack Lab cell coordinates into one int64 key (21 bits per axis)."""
+def _cell_keys(
+    lab: np.ndarray,
+    cell: float,
+    linear_rgb: np.ndarray | None = None,
+) -> np.ndarray:
+    """Pack Lab cell coordinates into one int64 key (21 bits per axis).
+
+    Lab conversion saturates reflectance above 1.0, so ordinary white and
+    fluorescent / optical-brightener super-white would otherwise share a cell.
+    Headroom above 1.0 is folded into the L index; values in ``[0, 1]`` keep
+    the historical keys unchanged.
+    """
     inv = 1.0 / float(cell)
     l_idx = np.floor(np.clip(lab[:, 0], 0.0, 100.0) * inv).astype(np.int64)
     a_idx = np.floor((np.clip(lab[:, 1], -128.0, 128.0) + 128.0) * inv).astype(np.int64)
     b_idx = np.floor((np.clip(lab[:, 2], -128.0, 128.0) + 128.0) * inv).astype(np.int64)
+    if linear_rgb is not None:
+        peak = np.max(np.asarray(linear_rgb, dtype=np.float64), axis=1)
+        headroom = np.clip(peak - 1.0, 0.0, MAX_OPTICAL_REFLECTANCE - 1.0)
+        l_idx = l_idx + np.floor(headroom * 100.0 * inv).astype(np.int64)
     return (
         ((l_idx & _KEY_MASK) << (2 * _KEY_BITS))
         | ((a_idx & _KEY_MASK) << _KEY_BITS)
@@ -291,16 +309,17 @@ def _generate_layer_dp_state(
 
         # Lab of every candidate, computed in chunks of parents.
         cand_lab = np.empty((cand_total, 3), dtype=np.float32)
+        cand_linear = np.empty((cand_total, 3), dtype=np.float64)
         parents_per_chunk = max(1, _CANDIDATE_CHUNK // m_count)
         for start in range(0, s_count, parents_per_chunk):
             end = min(start + parents_per_chunk, s_count)
             nxt = colors[start:end, None, :] * a[None] + b[None]
-            cand_lab[start * m_count : end * m_count] = _linear_to_lab(
-                nxt.reshape(-1, 3)
-            )
+            flat = nxt.reshape(-1, 3)
+            cand_linear[start * m_count : end * m_count] = flat
+            cand_lab[start * m_count : end * m_count] = _linear_to_lab(flat)
 
         while True:
-            winners = _cell_winners(_cell_keys(cand_lab, cell), cand_switch)
+            winners = _cell_winners(_cell_keys(cand_lab, cell, cand_linear), cand_switch)
             if winners.size <= max_states:
                 break
             cell *= _CELL_GROWTH
@@ -312,6 +331,7 @@ def _generate_layer_dp_state(
                 cell,
             )
         del cand_lab
+        del cand_linear
 
         parent = winners // m_count
         mat = (winners % m_count).astype(np.int64)

@@ -27,8 +27,9 @@ export async function createProjectAsset(
   mediaType: string,
   filename?: string,
   role: "asset" | "resource" = "asset",
+  precomputedSha256?: string,
 ): Promise<ProjectAsset> {
-  const sha256 = await sha256Hex(
+  const sha256 = precomputedSha256 ?? await sha256Hex(
     data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength),
   );
   return {

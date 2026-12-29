@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as converterApi from "../api/converter";
 import {
   createConverterProjectAdapter,
+  getCachedFileSha256,
   type ConverterPayload,
 } from "../project/adapters/converterAdapter";
 import { DEFAULT_STATE, useConverterStore } from "../stores/converter";
@@ -403,4 +404,60 @@ describe("converterAdapter model-surface save/reopen (P1-2)", () => {
       }
     },
   );
+
+  it("reuses WeakMap SHA-256 across repeated captures of the same File and evicts failed digests", async () => {
+    const modelFile = new File(["cached-stl-payload"], "cached.stl", {
+      type: "application/octet-stream",
+    });
+    const digestSpy = vi.spyOn(globalThis.crypto.subtle, "digest");
+    try {
+      const firstHash = await getCachedFileSha256(modelFile);
+      const callsAfterFirst = digestSpy.mock.calls.length;
+      expect(callsAfterFirst).toBe(1);
+      const secondHash = await getCachedFileSha256(modelFile);
+      expect(secondHash).toBe(firstHash);
+      expect(digestSpy.mock.calls.length).toBe(1);
+
+      const flakyFile = new File(["retry-me"], "flaky.stl", {
+        type: "application/octet-stream",
+      });
+      let failOnce = true;
+      const origArrayBuffer = flakyFile.arrayBuffer.bind(flakyFile);
+      vi.spyOn(flakyFile, "arrayBuffer").mockImplementation(async () => {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error("transient read failure");
+        }
+        return origArrayBuffer();
+      });
+
+      await expect(getCachedFileSha256(flakyFile)).rejects.toThrow("transient read failure");
+      const recoveredHash = await getCachedFileSha256(flakyFile);
+      expect(recoveredHash).toMatch(/^[0-9a-f]{64}$/);
+
+      const onceFile = new File(["single-read-payload"], "once.stl", {
+        type: "application/octet-stream",
+      });
+      const readSpy = vi.spyOn(onceFile, "arrayBuffer");
+      const onceHash = await getCachedFileSha256(onceFile);
+      expect(readSpy).toHaveBeenCalledTimes(1);
+      expect(onceHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(await getCachedFileSha256(onceFile)).toBe(onceHash);
+      expect(readSpy).toHaveBeenCalledTimes(1);
+
+      const captureFile = new File(["capture-once"], "capture.stl", {
+        type: "application/octet-stream",
+      });
+      const captureSpy = vi.spyOn(captureFile, "arrayBuffer");
+      useConverterStore.setState({
+        ...DEFAULT_STATE,
+        modelSurfaceEnabled: true,
+        modelSurfaceFile: captureFile,
+      });
+      await converterAdapter.capture();
+      expect(captureSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      digestSpy.mockRestore();
+    }
+  });
 });

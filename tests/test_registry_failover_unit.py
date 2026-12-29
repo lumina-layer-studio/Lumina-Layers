@@ -524,6 +524,52 @@ def test_truncated_download_is_not_reported_as_sha_mismatch(tmp_path, monkeypatc
     assert list(tmp_path.iterdir()) == []
 
 
+def test_encoded_download_skips_content_length_truncation(tmp_path, monkeypatch):
+    import gzip
+
+    monkeypatch.setattr(material_files, "TEMP_DIR", str(tmp_path))
+    monkeypatch.delenv("LUMINA_MATERIAL_REGISTRY_FALLBACK_URL", raising=False)
+    payload = b"complete package"
+
+    def handle(request):
+        return httpx.Response(
+            200,
+            content=gzip.compress(payload),
+            headers={"content-length": str(len(payload) + 20), "content-encoding": "gzip"},
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        path = material_registry_client._download_material_registry_package_to_tempfile(
+            client=client, package_url=PRIMARY + "/packages/a.zip", headers={},
+            expected_package_sha256=hashlib.sha256(payload).hexdigest(), identity_label="m/r",
+            registry_url=PRIMARY,
+        )
+    assert path.read_bytes() == payload
+
+
+def test_package_download_skips_retry_when_deadline_cannot_cover_delay(tmp_path, monkeypatch):
+    monkeypatch.setattr(material_files, "TEMP_DIR", str(tmp_path))
+    monkeypatch.delenv("LUMINA_MATERIAL_REGISTRY_FALLBACK_URL", raising=False)
+    monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_DOWNLOAD_TOTAL_S", "0.05")
+    slept = []
+    monkeypatch.setattr(material_registry_client, "sleep", lambda seconds: slept.append(seconds))
+    calls = []
+
+    def handle(request):
+        calls.append(request)
+        raise httpx.ConnectError("offline", request=request)
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        with pytest.raises(httpx.ConnectError):
+            material_registry_client._download_material_registry_package_to_tempfile(
+                client=client, package_url=PRIMARY + "/packages/a.zip", headers={},
+                expected_package_sha256="a" * 64, identity_label="m/r",
+                registry_url=PRIMARY,
+            )
+    assert len(calls) == 1
+    assert slept == []
+
+
 def test_install_maps_package_404_and_sha_mismatch_separately(tmp_path, monkeypatch):
     from core.errors import MaterialRegistryNotFoundError, MaterialRegistryPackageError
 

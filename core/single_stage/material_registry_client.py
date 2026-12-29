@@ -403,6 +403,8 @@ def _download_material_registry_package_to_tempfile(
     last_error: BaseException | None = None
     for delay in (0.0, *_MATERIAL_REGISTRY_DOWNLOAD_RETRY_DELAYS_S):
         if delay:
+            if time.monotonic() + delay >= deadline:
+                raise last_error
             sleep(delay)
         try:
             return download()
@@ -512,7 +514,7 @@ def _download_material_registry_package_once(
                         digest.update(chunk)
                         handle.write(chunk)
                 remaining()
-                if declared_length and total_bytes < declared_length:
+                if declared_length and total_bytes < declared_length and not response.headers.get("Content-Encoding"):
                     raise httpx.ReadError(
                         "Material package download was truncated",
                         request=response.request,

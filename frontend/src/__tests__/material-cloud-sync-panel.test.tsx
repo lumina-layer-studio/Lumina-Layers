@@ -477,6 +477,17 @@ describe("MaterialCloudSyncPanel", () => {
     expect(banner).not.toHaveTextContent("Request failed with status code 422");
   });
 
+  it("does not show a catalog refresh failure after a single material install fails", async () => {
+    vi.mocked(installMaterialRegistryCatalogEntry).mockRejectedValueOnce({
+      response: { status: 422, data: { detail: { code: "material_registry_package_invalid", message: "server detail" } } },
+    });
+    render(<MaterialCloudSyncPanel />);
+    expect(await screen.findByText("Silk PETG")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /下载到本地|download/i }));
+    expect(await screen.findByTestId("material-cloud-sync-error")).toHaveTextContent("耗材包完整性校验失败。请重新下载；若多次失败，请提交反馈。");
+    expect(screen.queryByText(/当前显示上次缓存的目录/)).not.toBeInTheDocument();
+  });
+
   it("reloads the cloud catalog without exposing an official password", async () => {
     render(<MaterialCloudSyncPanel />);
 

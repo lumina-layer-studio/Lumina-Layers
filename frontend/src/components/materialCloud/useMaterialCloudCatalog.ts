@@ -198,6 +198,7 @@ export function useMaterialCloudCatalog(market: string, onInstalled?: () => void
   const [pendingInstall, setPendingInstall] = useState<string | null>(null);
   const [pendingRollback, setPendingRollback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [catalogRefreshFailed, setCatalogRefreshFailed] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const catalogRequestIdRef = useRef(0);
@@ -295,6 +296,7 @@ export function useMaterialCloudCatalog(market: string, onInstalled?: () => void
           setServerPage({ query, page: requestedPage, pageSize: requestedPageSize, response: { ...available, materials: matches, total_count: matches.length, count: matches.length } });
           if (requestedPageSize === paginationRef.current.pageSize) updatePage(requestedPage);
           setAvailability("ready");
+          setCatalogRefreshFailed(false);
           return { isCurrent: true, hasError: false, hasNotice: available.cached === true };
         }
       }
@@ -327,14 +329,17 @@ export function useMaterialCloudCatalog(market: string, onInstalled?: () => void
         setServerPage({ query, ...catalogResult.value });
         if (requestedPageSize === paginationRef.current.pageSize) updatePage(catalogResult.value.page);
         setAvailability("ready");
+        setCatalogRefreshFailed(false);
       } else if (isNotConfiguredError(catalogResult.reason)) {
         clearCatalog();
         nextNotice = t("mat_sync_catalog_not_configured");
         setServerPage({ query, page: 1, pageSize: requestedPageSize, response: emptyCatalogResponse() });
         updatePage(1);
         setAvailability("not_configured");
+        setCatalogRefreshFailed(false);
       } else {
         failures.push(resolveErrorMessage(catalogResult.reason, t("mat_sync_status_failed")));
+        setCatalogRefreshFailed(true);
         if (changedWhileOffline || [401, 403].includes(readApiErrorStatus(catalogResult.reason) ?? 0)) {
           clearCatalog();
           setAvailability("error");
@@ -446,6 +451,7 @@ export function useMaterialCloudCatalog(market: string, onInstalled?: () => void
             clearCatalog();
             setAvailability("error");
             setError(resolveErrorMessage(err, t("mat_sync_status_failed")));
+            setCatalogRefreshFailed(true);
             return;
           }
           setFullCatalogFailedQuery(query);
@@ -628,6 +634,7 @@ export function useMaterialCloudCatalog(market: string, onInstalled?: () => void
         displayedScopeRef.current = scope;
         setServerPage({ query, ...result });
         if (requestedPageSize === paginationRef.current.pageSize) updatePage(result.page);
+        setCatalogRefreshFailed(false);
       }
     } catch (err) {
       if (requestId === catalogRequestIdRef.current) {
@@ -637,6 +644,7 @@ export function useMaterialCloudCatalog(market: string, onInstalled?: () => void
         }
         if (requestedPageSize === paginationRef.current.pageSize) updatePage(previousPage);
         setError(resolveErrorMessage(err, t("mat_sync_status_failed")));
+        setCatalogRefreshFailed(true);
       }
     } finally {
       if (requestId === catalogRequestIdRef.current) {
@@ -793,9 +801,10 @@ export function useMaterialCloudCatalog(market: string, onInstalled?: () => void
     pendingInstall,
     pendingRollback,
     error,
+    catalogRefreshFailed,
     notice,
     success,
-    dismissError: () => setError(null),
+    dismissError: () => { setError(null); setCatalogRefreshFailed(false); },
     dismissSuccess: () => setSuccess(null),
     resolveEntryInstallState,
     resolveLocalDirectory: (entry: MaterialRegistryCatalogEntry): string | null => {

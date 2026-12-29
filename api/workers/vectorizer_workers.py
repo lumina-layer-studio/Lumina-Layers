@@ -205,6 +205,51 @@ def _transcode_for_native_loader(
     return png_path
 
 
+_NATIVE_FORMAT_RETRY_MESSAGES = frozenset({
+    "failed to decode image buffer",
+    "failed to decode gif image buffer",
+    "unsupported pixel format",
+    "image samples must be uint8 or uint16",
+    "image must be a 2d gray, bgr, or bgra image",
+})
+
+
+def _should_retry_native_with_pillow(exc: Exception) -> bool:
+    """Retry only when the native decoder rejected a file Pillow may still read."""
+    message = str(exc).strip().lower()
+    return message in _NATIVE_FORMAT_RETRY_MESSAGES or message.startswith("failed to read image:")
+
+
+def _pillow_png_handoff(
+    image_path: str, temp_dir: str, pending_cleanup_paths: set[str] | None,
+) -> str | None:
+    """Decode with Pillow and write a PNG the native loader can consume."""
+    from PIL import Image, UnidentifiedImageError
+
+    try:
+        img = Image.open(image_path)
+    except (UnidentifiedImageError, Image.DecompressionBombError, OSError):
+        return None
+
+    with img:
+        try:
+            img.load()
+        except (Image.DecompressionBombError, OSError, SyntaxError):
+            return None
+        if img.mode.startswith("I;16") and img.mode != "I;16":
+            img = img.convert("I").convert("I;16")
+        elif img.mode not in _PNG_NATIVE_MODES:
+            img = img.convert("RGBA" if "A" in img.getbands() else "RGB")
+        fd, png_path = tempfile.mkstemp(suffix=".png", dir=temp_dir)
+        try:
+            os.close(fd)
+            img.save(png_path, "PNG", exif=b"")
+        except Exception:
+            _remove_worker_temp(png_path, pending_cleanup_paths)
+            raise
+    return png_path
+
+
 def _native_image_input(image_path: str) -> str | bytes:
     """Return the input to hand to the native loader for ``image_path``.
     返回交给原生加载器的输入。
@@ -286,7 +331,16 @@ def worker_vectorize(image_path: str, params: dict) -> dict:
             image_path, TEMP_DIR, ignore_native_exif=is_v3,
             pending_cleanup_paths=pending_cleanup_paths,
         )
-        result = nv.vectorize(_native_image_input(native_input_path or image_path), config)
+        try:
+            result = nv.vectorize(_native_image_input(native_input_path or image_path), config)
+        except Exception as native_exc:
+            if native_input_path is not None or not _should_retry_native_with_pillow(native_exc):
+                raise
+            retry_path = _pillow_png_handoff(image_path, TEMP_DIR, pending_cleanup_paths)
+            if retry_path is None:
+                raise
+            native_input_path = retry_path
+            result = nv.vectorize(_native_image_input(native_input_path), config)
 
         svg_content, palette_hex, metadata = read_vectorizer_result(result, is_v3, warnings)
         if "data-lumina-origin=" not in svg_content:

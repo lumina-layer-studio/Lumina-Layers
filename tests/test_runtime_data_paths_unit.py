@@ -201,3 +201,27 @@ def test_shared_cloud_index_round_trips_logical_installed_path(
     )
 
     assert resolved == installed
+
+
+def test_output_override_and_read_only_install(tmp_path, monkeypatch, caplog):
+    import config
+
+    local = tmp_path / "用户"
+    monkeypatch.setattr(config, "_BASE_DIR", str(tmp_path))
+    monkeypatch.setattr(config, "_desktop_user_data_dir", lambda: str(local / "Lumina Studio"))
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.setenv("LUMINA_OUTPUT_DIR", str(local / "自定义"))
+    assert config._resolve_output_dir() == str(local / "自定义")
+    assert not (tmp_path / "output").exists()
+
+    monkeypatch.delenv("LUMINA_OUTPUT_DIR")
+    assert config._resolve_output_dir() == str(tmp_path / "output")
+    assert not list((tmp_path / "output").iterdir())
+
+    def denied(path, mode):
+        assert mode == "xb"
+        raise PermissionError("read-only installation")
+
+    monkeypatch.setattr("builtins.open", denied)
+    assert config._resolve_output_dir() == str(local / "Lumina Studio" / "output")
+    assert "read-only installation" in caplog.text

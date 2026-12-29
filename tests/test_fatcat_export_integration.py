@@ -192,8 +192,8 @@ def test_target_calls_cpp_metadata_and_writer_once(
     assert calls == {
         "select_target": 1,
         "build": 1,
-        "write_to_file": 1,
-        "write_to_buffer": 0,
+        "write_to_file": 0,
+        "write_to_buffer": 1,
         "compose_builtin_project_settings": 1,
         "compose_model_metadata": 1,
         "patch_wipe_tower": 1,

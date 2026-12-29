@@ -170,7 +170,7 @@ async function fixture(t, platform, mode = "healthy", prepareUserData = () => {}
     __dirname: path.dirname(mainPath), console: { log() {} }, URL, Response, Headers, AbortSignal,
     setTimeout(callback, delay) { const timer = setTimeout(callback, delay); timers.add(timer); return timer; },
     clearTimeout,
-    process: { platform, argv, env: { LUMINA_MATERIAL_REGISTRY_URL: "https://custom.example/materials" },
+    process: { platform, argv, env: { LOCALAPPDATA: path.join(root, "Local"), LUMINA_MATERIAL_REGISTRY_URL: "https://custom.example/materials" },
       kill(pid, signal) { signals.push({ pid, signal }); } },
   }, { filename: mainPath });
   await until(() => healthRequests.length || app.quitted);
@@ -332,6 +332,10 @@ for (const platform of ["win32", "darwin", "linux"]) {
     const f = await fixture(t, platform);
     assert.equal(path.basename(f.children[0].args[0]), "api_server.py");
     assert.equal(f.children[0].options.env.LUMINA_API_PORT, "8001");
+    const userData = f.app.getPath("userData");
+    assert.equal(f.children[0].options.env.LUMINA_OUTPUT_DIR, platform === "win32"
+      ? path.join(userData, "Local", "Lumina Studio", "output")
+      : path.join(userData, "output"));
     assert.equal(f.children[0].options.env.LUMINA_MATERIAL_REGISTRY_URL, "https://custom.example/materials");
     assert.equal(fs.existsSync(f.portStatePath), false);
     await f.healthy();

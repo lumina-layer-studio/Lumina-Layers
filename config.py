@@ -6,35 +6,13 @@ import logging
 import os
 import platform
 import sys
+import uuid
 from decimal import Decimal, InvalidOperation
 from enum import Enum
 
 from core.resource_paths import resource_path
 
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-
-OUTPUT_DIR = os.path.join(_BASE_DIR, "output")
-os.makedirs(OUTPUT_DIR, exist_ok=True)
-
-TEMP_DIR = os.path.join(OUTPUT_DIR, "temp")
-os.makedirs(TEMP_DIR, exist_ok=True)
-
-SLICER_WORKING_COPY_DIR = os.path.join(OUTPUT_DIR, "slicer_working_copies")
-os.makedirs(SLICER_WORKING_COPY_DIR, exist_ok=True)
-
-# Bounded image previews used by workflows that must not return full-size
-# source images to the browser.
-IMAGE_PREVIEW_MAX_EDGE = 1600
-IMAGE_PREVIEW_JPEG_QUALITY = 85
-MIN_PRINTABLE_ALPHA = 10
-
-# ColorChecker calibration artifacts.
-COLORCHECKER_PREVIEW_MAX_EDGE = IMAGE_PREVIEW_MAX_EDGE
-COLORCHECKER_PREVIEW_JPEG_QUALITY = IMAGE_PREVIEW_JPEG_QUALITY
-COLORCHECKER_TEMP_TTL_SECONDS = 600
-
-MODELS_DIR = os.path.join(OUTPUT_DIR, "models")
-os.makedirs(MODELS_DIR, exist_ok=True)
 
 
 def _desktop_user_data_dir() -> str:
@@ -58,6 +36,55 @@ def _desktop_user_data_dir() -> str:
     xdg_data_home = os.environ.get("XDG_DATA_HOME")
     root = xdg_data_home or os.path.join(os.path.expanduser("~"), ".local", "share")
     return os.path.join(root, "lumina-studio")
+
+
+def _resolve_output_dir() -> str:
+    override = os.environ.get("LUMINA_OUTPUT_DIR", "").strip()
+    if override:
+        return os.path.abspath(os.path.expanduser(override))
+
+    directory = os.path.join(_BASE_DIR, "output")
+    # Windows tempfile retries permission failures as name collisions.
+    probe = os.path.join(directory, f".probe-{uuid.uuid4().hex}")
+    try:
+        os.makedirs(directory, exist_ok=True)
+        with open(probe, "xb"):
+            pass
+        os.unlink(probe)
+        return directory
+    except OSError as exc:
+        if os.name == "nt":
+            local = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/AppData/Local")
+            fallback = os.path.join(local, "Lumina Studio", "output")
+        else:
+            fallback = os.path.join(_desktop_user_data_dir(), "output")
+        logging.getLogger(__name__).warning(
+            "Cannot write to %s (%s). Using %s for output.", directory, exc, fallback
+        )
+        return fallback
+
+
+OUTPUT_DIR = _resolve_output_dir()
+
+TEMP_DIR = os.path.join(OUTPUT_DIR, "temp")
+os.makedirs(TEMP_DIR, exist_ok=True)
+
+SLICER_WORKING_COPY_DIR = os.path.join(OUTPUT_DIR, "slicer_working_copies")
+os.makedirs(SLICER_WORKING_COPY_DIR, exist_ok=True)
+
+# Bounded image previews used by workflows that must not return full-size
+# source images to the browser.
+IMAGE_PREVIEW_MAX_EDGE = 1600
+IMAGE_PREVIEW_JPEG_QUALITY = 85
+MIN_PRINTABLE_ALPHA = 10
+
+# ColorChecker calibration artifacts.
+COLORCHECKER_PREVIEW_MAX_EDGE = IMAGE_PREVIEW_MAX_EDGE
+COLORCHECKER_PREVIEW_JPEG_QUALITY = IMAGE_PREVIEW_JPEG_QUALITY
+COLORCHECKER_TEMP_TTL_SECONDS = 600
+
+MODELS_DIR = os.path.join(OUTPUT_DIR, "models")
+os.makedirs(MODELS_DIR, exist_ok=True)
 
 
 def get_workshop_data_dir() -> str:

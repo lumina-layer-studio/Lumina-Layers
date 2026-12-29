@@ -587,10 +587,9 @@ def _inject_vector_keychain_loop(
     if "Keychain_Loop" in scene.geometry:
         del scene.geometry["Keychain_Loop"]
     scene.add_geometry(loop_mesh, node_name="Keychain_Loop", geom_name="Keychain_Loop")
-    if "Outline" in scene.geometry:
-        from core.cloisonne_mesh import fit_keychain_loop
+    from core.cloisonne_mesh import fit_keychain_loop
 
-        scene.geometry["Keychain_Loop"] = fit_keychain_loop(scene)
+    scene.geometry["Keychain_Loop"] = fit_keychain_loop(scene)
     preview_colors["Keychain_Loop"] = rgba
     ctx["loop_added"] = True
     return True

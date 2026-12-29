@@ -235,11 +235,19 @@ def validate_keychain_export(scene: trimesh.Scene, *, separate_backing: bool = F
     ring_transform, ring_name = scene.graph["Keychain_Loop"]
     ring_mesh = scene.geometry[ring_name]
     ring = _project_mesh(ring_mesh, ring_transform)
+    if (not isinstance(ring, Polygon) or not ring.interiors) and not ring.is_empty:
+        # Fitted cap triangles can project as touching parts. Close the pinch
+        # with a clearance-scale open/close so the ring stays one polygon.
+        merged = ring.buffer(_CLEARANCE_EPSILON_MM).buffer(-_CLEARANCE_EPSILON_MM)
+        if isinstance(merged, Polygon) and merged.interiors:
+            ring = merged
     if not isinstance(ring, Polygon) or not ring.interiors:
         raise KeychainPlacementError.blocked()
     bore = max((Polygon(hole) for hole in ring.interiors), key=lambda hole: hole.area)
     nominal_area = bore.area
-    window = box(*ring.bounds)
+    # Fitted loops share a flush face with the body. Pad the search window so
+    # touching bounds still count as a candidate joint.
+    window = box(*ring.bounds).buffer(_CLEARANCE_EPSILON_MM)
     ring_z = trimesh.transform_points(trimesh.bounds.corners(ring_mesh.bounds), ring_transform)[:, 2]
     z_min, z_max = ring_z.min(), ring_z.max()
     if separate_backing and not np.allclose((z_min, z_max), model_plate_z_range(scene), atol=1e-5, rtol=0):

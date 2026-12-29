@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import fields, is_dataclass, replace
 from typing import Iterator
 from unittest.mock import patch
 
@@ -692,3 +692,187 @@ def test_disjoint_tool_area_returns_manual_layout_without_effective_bed():
     result = solve_wipe_tower_placement(_request(extruder_areas=(outside,)))
     assert result.bed_bounds is None
     assert result.requires_manual_adjustment
+
+
+# ---------------------------------------------------------------------------
+# The collision prefilter must not change any bit of the selected layout
+# ---------------------------------------------------------------------------
+
+_P1S_EXCLUSION = (((0.0, 0.0), (18.0, 0.0), (18.0, 28.0), (0.0, 28.0)),)
+
+
+def _solve_without_prefilter(request: WipeTowerPlacementRequest):
+    with patch.object(
+        wipe_tower_placement, "_non_colliding_translations",
+        lambda translations, *_args: iter(translations),
+    ):
+        return solve_wipe_tower_placement(request)
+
+
+def _float_bits(value) -> list[str]:
+    if isinstance(value, float):
+        return [float(value).hex()]
+    if isinstance(value, (tuple, list)):
+        return [bits for item in value for bits in _float_bits(item)]
+    if is_dataclass(value):
+        return [bits for field in fields(value) for bits in _float_bits(getattr(value, field.name))]
+    return []
+
+
+def _assert_matches_unfiltered(request: WipeTowerPlacementRequest):
+    from utils.slicer_3mf_support import build_wipe_tower_patch_settings
+
+    expected = _solve_without_prefilter(request)
+    actual = solve_wipe_tower_placement(request)
+    assert repr(actual) == repr(expected)
+    assert _float_bits(actual) == _float_bits(expected)
+    assert repr(build_wipe_tower_patch_settings(actual)) == repr(build_wipe_tower_patch_settings(expected))
+    return actual
+
+
+def _rib_request(model_size: tuple[float, float], **overrides) -> WipeTowerPlacementRequest:
+    request = replace(
+        _request(bed_size=(256.0, 256.0), model_size=model_size, material_count=6,
+                 purge_volume=45.0, model_height=1.6, tower_width=35.0,
+                 tower_x=15.0, tower_y=220.0, exclusions=_P1S_EXCLUSION),
+        tower_infill_spacing_ratio=1.5, tower_square_rib_body=True, tower_rib_width=8.0,
+        tower_wall_types=("rectangle", "rib"), separate_material_bands=True,
+    )
+    return replace(request, **overrides)
+
+
+@pytest.mark.parametrize(
+    ("request_factory", "reason"),
+    [
+        pytest.param(lambda: _request(bed_size=(256.0, 256.0)), None, id="ordinary"),
+        pytest.param(lambda: _rib_request((150.0, 219.3)), "adapted_right_rectangle",
+                     id="rectangle-retry", marks=pytest.mark.slow),
+        pytest.param(lambda: _request(bed_size=(256.0, 256.0), model_size=(150.0, 325.0)),
+                     "model_envelope_exceeds_printable_bounds", id="exceeds-bed"),
+        pytest.param(lambda: _request(model_size=(160.0, 160.0)),
+                     "no_safe_layout_without_scaling_or_disabling_tower", id="no-safe-layout"),
+        pytest.param(lambda: _rib_request((188.0, 250.7)),
+                     "model_brim_requires_native_slice", id="brim-review", marks=pytest.mark.slow),
+        pytest.param(lambda: _rib_request((188.0, 250.7), reserve_model_brim_at_bed_edge=False),
+                     None, id="brim-not-reserved-at-edge"),
+        pytest.param(lambda: replace(_request(bed_size=(256.0, 256.0)), model_translation_locked=True,
+                                     model_bounds=Rect(60.0, 100.0, 180.0, 240.0)),
+                     None, id="locked-translation"),
+        pytest.param(lambda: replace(_request(), model_translation_locked=True,
+                                     model_bounds=Rect(8.0, 8.0, 172.0, 172.0)),
+                     "no_safe_layout_without_scaling_or_disabling_tower", id="locked-impossible"),
+        pytest.param(lambda: _request(model_size=(80.0, 80.0), exclusions=(
+            ((0.0, 140.0), (180.0, 140.0), (180.0, 180.0), (0.0, 180.0)),)), None, id="exclusion"),
+        pytest.param(lambda: replace(_request(bed_size=(270.0, 270.0), model_size=(190.0, 200.0)),
+                                     tower_preview_x_guard_enabled=True, tower_preview_x_guard_margin=6.0),
+                     None, id="preview-x-guard"),
+        pytest.param(lambda: replace(_request(model_size=(70.0, 70.0)), printable_area=(
+            (0.0, 0.0), (180.0, 0.0), (180.0, 180.0), (100.0, 180.0), (100.0, 150.0),
+            (80.0, 150.0), (80.0, 180.0), (0.0, 180.0))), None, id="concave-bed"),
+    ],
+)
+def test_collision_prefilter_matches_unfiltered_search(request_factory, reason) -> None:
+    result = _assert_matches_unfiltered(request_factory())
+    if reason is not None:
+        assert result.reason == reason
+
+
+def _overlap_area(model: Rect, translation, margin: float, tower: Rect) -> float:
+    return model.translated(*translation).expanded(margin).intersection_area(tower)
+
+
+@pytest.mark.parametrize("margin", [0.0, 2.0, 7.0])
+def test_collision_prefilter_is_exact_around_the_overlap_threshold(margin: float) -> None:
+    model = Rect(0.1, 0.3, 40.1, 8.3)
+    tower = Rect(100.7, 50.9, 140.2, 120.4)
+    height = model.height + 2 * margin
+    touching_x = tower.left - margin - model.right
+    dy = tower.bottom + margin - model.bottom
+    translations = []
+    for scale in (0.0, 0.5, 0.99, 1.0, 1.01, 2.0):
+        dx = touching_x + scale * 1e-7 / height
+        translations += [(dx, dy), (math.nextafter(dx, math.inf), dy), (math.nextafter(dx, -math.inf), dy)]
+    areas = [_overlap_area(model, item, margin, tower) for item in translations]
+    assert any(0.0 < area <= 1e-7 for area in areas)
+    assert any(area > 1e-7 for area in areas)
+
+    survivors = list(wipe_tower_placement._non_colliding_translations(translations, model, margin, tower))
+    assert survivors == [item for item, area in zip(translations, areas) if area <= 1e-7]
+
+
+@pytest.mark.parametrize("reserve_brim", [True, False])
+@pytest.mark.parametrize("scale", [0.9, 1.1])
+def test_search_near_overlap_threshold_matches_unfiltered(reserve_brim: bool, scale: float) -> None:
+    request = replace(_request(model_size=(60.0, 60.0), purge_volume=30.0),
+                      reserve_model_brim_at_bed_edge=reserve_brim)
+    original_candidates = wipe_tower_placement._model_position_candidates
+    margin = request.model_brim + request.edge_clearance
+
+    def _near_threshold(req, bed, model_margin, tower, exclusions):
+        model = req.model_bounds
+        height = model.height + 2 * margin
+        width = model.width + 2 * margin
+        area = scale * 1e-7
+        centered_x = tower.center[0] - model.center[0]
+        centered_y = tower.center[1] - model.center[1]
+        probes = [
+            (tower.left - margin - model.right + area / height, centered_y),
+            (tower.right + margin - model.left - area / height, centered_y),
+            (centered_x, tower.bottom - margin - model.top + area / width),
+            (centered_x, tower.top + margin - model.bottom - area / width),
+        ]
+        return probes + original_candidates(req, bed, model_margin, tower, exclusions)
+
+    with patch.object(wipe_tower_placement, "_model_position_candidates", _near_threshold):
+        _assert_safe(_assert_matches_unfiltered(request))
+
+
+@pytest.mark.parametrize("tower_xy", [(60.0, 80.0), (0.0, 0.0)])
+def test_fixed_tower_search_matches_reference_loop(tower_xy) -> None:
+    solver = wipe_tower_placement
+    request = _request(bed_size=(256.0, 256.0), tower_x=tower_xy[0], tower_y=tower_xy[1],
+                       tower_width=60.0, tower_rotation=15.0, exclusions=_P1S_EXCLUSION)
+    geometry = solver._BedGeometry.from_request(request)
+    original = solver._build_result(
+        request, geometry.bounds, translation=(0.0, 0.0), tower_x=request.tower_x,
+        tower_y=request.tower_y, tower_width=request.tower_width,
+        tower_depth=solver._estimate_request_tower_depth(request, request.tower_width),
+        tower_rotation=request.tower_rotation, adapted=False,
+        requires_manual_adjustment=False, reason="template_layout_safe",
+    )
+    expected = replace(original, requires_manual_adjustment=True, reason="no_safe_layout_with_fixed_tower")
+    for dx, dy in solver._model_position_candidates(
+        request, geometry.bounds, request.model_brim + request.edge_clearance,
+        original.tower_outer_bounds, geometry.exclusion_bounds,
+    ):
+        candidate = replace(original, model_translation=(dx, dy),
+                            model_bounds=original.model_bounds.translated(dx, dy),
+                            model_outer_bounds=original.model_outer_bounds.translated(dx, dy))
+        if solver._layout_is_safe(candidate, request):
+            expected = candidate
+            break
+    actual = solver.place_model_around_fixed_tower(request)
+    assert repr(actual) == repr(expected)
+    assert _float_bits(actual) == _float_bits(expected)
+
+
+@pytest.mark.parametrize(
+    ("printer_id", "slicer", "size"),
+    [
+        pytest.param("bambu-p1s", "BambuStudio", (150.0, 200.0), marks=pytest.mark.slow),
+        ("bambu-a1-mini", "OrcaSlicer", (100.0, 120.0)),
+        pytest.param("bambu-h2d", "BambuStudio", (220.0, 240.0), marks=pytest.mark.slow),
+        pytest.param("snapmaker-u1", "SnapmakerOrca", (190.0, 200.0), marks=pytest.mark.slow),
+        pytest.param("flashforge-creator-5", "FlashStudio", (180.0, 203.0), marks=pytest.mark.slow),
+        ("anycubic-kobra-3-v2", "AnycubicSlicerNext", (150.0, 160.0)),
+        pytest.param("qidi-q2", "QIDIStudio", (200.0, 180.0), marks=pytest.mark.slow),
+        ("elegoo-cc2", "ElegooSlicer", (200.0, 115.0)),
+    ],
+)
+def test_collision_prefilter_matches_on_native_machine_profiles(printer_id, slicer, size) -> None:
+    from test_bambu_3mf_wipe_tower_placement_unit import _add_material_boxes, _placement_request
+    from utils.bambu_3mf_writer import BambuStudio3MFWriter
+
+    writer = BambuStudio3MFWriter("prefilter.3mf", printer_id=printer_id, slicer=slicer)
+    _add_material_boxes(writer, width=size[0], depth=size[1], height=1.6)
+    _assert_matches_unfiltered(_placement_request(writer))

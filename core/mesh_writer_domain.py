@@ -16,6 +16,8 @@ _FACE_CHUNK_SIZE = 65_536
 _CONTACT_SHIFT_STEPS_MM = (0.0001, 0.0002, 0.0004)
 _DIRECTION_EPSILON = 1e-12
 _FRAME_NORMAL_TOLERANCE = 1e-6
+_NEGATIVE_ZERO_BITS = np.uint32(0x80000000)
+_VERTEX_HASH_MULTIPLIERS = (2654435761, 2246822519, 3266489917)
 
 
 def _orthogonal_normal_bits(
@@ -69,14 +71,72 @@ def _orthogonal_normal_bits(
     return normal_bits
 
 
+def _duplicate_vertex_mask(vertices: np.ndarray) -> np.ndarray:
+    """Mark each finite float32 vertex whose coordinates another row shares.
+
+    A 32-bit hash only narrows the search; rows in a shared bucket are then
+    compared on all three exact coordinates. Signed zero is folded in the
+    private key columns so the caller's vertex bits stay untouched.
+    标记与其他行坐标完全相同的有限 float32 顶点。哈希只用于缩小范围，同桶
+    行再按三列精确比较；负零仅在临时键中归一，不改动调用方的顶点位型。
+    """
+
+    count = len(vertices)
+    duplicate_mask = np.zeros(count, dtype=bool)
+    if count < 2:
+        return duplicate_mask
+
+    columns = np.array(
+        np.asarray(vertices, dtype=np.float32).T,
+        order="C",
+    ).view(np.uint32)
+    columns[columns == _NEGATIVE_ZERO_BITS] = 0
+    x_bits, y_bits, z_bits = columns
+
+    x_mix, y_mix, z_mix = (np.uint32(value) for value in _VERTEX_HASH_MULTIPLIERS)
+    buckets = (x_bits * x_mix) ^ (y_bits * y_mix) ^ (z_bits * z_mix)
+    buckets ^= buckets >> np.uint32(16)
+    # High 32 bits hold the bucket, low 32 bits the source row.
+    keys = buckets.astype(np.uint64)
+    del buckets
+    keys <<= np.uint64(32)
+    keys |= np.arange(count, dtype=np.uint64)
+    keys.sort()
+
+    shared = ((keys[1:] ^ keys[:-1]) >> np.uint64(32)) == 0
+    if not np.any(shared):
+        return duplicate_mask
+    selected = np.zeros(count, dtype=bool)
+    selected[1:] = shared
+    selected[:-1] |= shared
+
+    rows = None
+    # Dense collisions compare every row in place to bound temporary memory.
+    if np.count_nonzero(selected) <= count // 2:
+        rows = (keys[selected] & np.uint64(0xFFFFFFFF)).astype(np.intp)
+        x_bits, y_bits, z_bits = x_bits[rows], y_bits[rows], z_bits[rows]
+    del keys, shared, selected
+
+    order = np.lexsort((z_bits, y_bits, x_bits))
+    x_bits, y_bits, z_bits = x_bits[order], y_bits[order], z_bits[order]
+    equal = (
+        (x_bits[1:] == x_bits[:-1])
+        & (y_bits[1:] == y_bits[:-1])
+        & (z_bits[1:] == z_bits[:-1])
+    )
+    if rows is not None:
+        order = rows[order]
+    duplicate_mask[order[1:][equal]] = True
+    duplicate_mask[order[:-1][equal]] = True
+    return duplicate_mask
+
+
 def _duplicate_vertex_directions(
     writer_vertices: np.ndarray,
     source_vertices: np.ndarray,
     faces: np.ndarray,
-    inverse: np.ndarray,
-    counts: np.ndarray,
+    duplicate_mask: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
-    duplicate_mask = counts[inverse] > 1
     duplicate_vertices = np.flatnonzero(duplicate_mask)
     local_index = np.full(len(writer_vertices), -1, dtype=np.int64)
     local_index[duplicate_vertices] = np.arange(
@@ -88,7 +148,11 @@ def _duplicate_vertex_directions(
 
     for start in range(0, len(faces), _FACE_CHUNK_SIZE):
         face_chunk = faces[start : start + _FACE_CHUNK_SIZE]
-        face_chunk = face_chunk[np.any(duplicate_mask[face_chunk], axis=1)]
+        face_chunk = face_chunk[
+            duplicate_mask[face_chunk[:, 0]]
+            | duplicate_mask[face_chunk[:, 1]]
+            | duplicate_mask[face_chunk[:, 2]]
+        ]
         if len(face_chunk) == 0:
             continue
         writer_triangles = writer_vertices[face_chunk].astype(
@@ -205,21 +269,15 @@ def prepare_indexed_shells_for_float32_export(
         raise ValueError("Canonical mesh export coordinates are not finite")
     _validate_part_ranges(vertices, faces, part_ranges)
 
-    _unique, inverse, counts = np.unique(
-        vertices,
-        axis=0,
-        return_inverse=True,
-        return_counts=True,
-    )
+    duplicate_mask = _duplicate_vertex_mask(vertices)
     original_vertices = vertices
     prepared = original_vertices
-    if bool(np.any(counts > 1)):
+    if bool(np.any(duplicate_mask)):
         duplicate_vertices, directions = _duplicate_vertex_directions(
             vertices,
             source_vertices,
             faces,
-            inverse,
-            counts,
+            duplicate_mask,
         )
         prepared = None
         for shift_mm in _CONTACT_SHIFT_STEPS_MM:
@@ -229,7 +287,7 @@ def prepare_indexed_shells_for_float32_export(
                 + directions * shift_mm,
                 dtype=np.float32,
             )
-            if len(np.unique(candidate, axis=0)) == len(candidate):
+            if not np.any(_duplicate_vertex_mask(candidate)):
                 prepared = candidate
                 break
         if prepared is None:

@@ -44,6 +44,14 @@ function plateIdMatchingUid(selection: ExportMaterialSelection): string {
   return selection.build_plates.find((plate) => plate.build_plate_uid === selection.build_plate_uid)?.id ?? "";
 }
 
+function plateDisplayName(
+  plate: ExportMaterialSelection["build_plates"][number] | undefined,
+  language: "zh" | "en",
+): string {
+  if (!plate) return "";
+  return language === "zh" && plate.display_name_zh ? plate.display_name_zh : plate.name;
+}
+
 function firstCompatiblePlateId(selection: ExportMaterialSelection): string {
   return selection.build_plates.find((plate) => plate.compatible)?.id ?? "";
 }
@@ -63,7 +71,7 @@ function MaterialSelectionContent({ selection, isEditing }: {
   selection: ExportMaterialSelection;
   isEditing: boolean;
 }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const cancelLabel = t(isEditing ? "native_material_edit_cancel" : "native_material_cancel");
   const templateManaged = selection.ready && selection.materials.length === 0;
   const titleId = useId();
@@ -227,8 +235,9 @@ function MaterialSelectionContent({ selection, isEditing }: {
           )}
           {!isChecking && !selectionError && globalIssues.map((issue) => (
             <p key={issue.code} className="status-banner text-sm" data-tone="error" role="alert">
-              {materialIssueMessage(issue, t,
-                selection.build_plates.find((row) => row.build_plate_uid === issue.build_plate_uid)?.name ?? "")}
+              {materialIssueMessage(issue, t, plateDisplayName(
+                selection.build_plates.find((row) => row.build_plate_uid === issue.build_plate_uid), lang,
+              ))}
             </p>
           ))}
           {templateManaged ? (
@@ -240,8 +249,8 @@ function MaterialSelectionContent({ selection, isEditing }: {
               label={t("native_material_build_plate")}
               value={plateId}
               onChange={changePlate}
-              options={compatiblePlates.map((row) => ({ value: row.id, label: row.name }))}
-              placeholder={plate?.name ?? t("native_material_choose_plate")}
+              options={compatiblePlates.map((row) => ({ value: row.id, label: plateDisplayName(row, lang) }))}
+              placeholder={plateDisplayName(plate, lang) || t("native_material_choose_plate")}
               disabled={compatiblePlates.length === 0}
             />
           )}
@@ -282,7 +291,9 @@ function MaterialSelectionContent({ selection, isEditing }: {
             const message = !isChecking && !selectionError && reportedIssue
               ? materialIssueMessage({
                   ...reportedIssue, material_name: material.name, material_type: material.material_type,
-                }, t, selection.build_plates.find((row) => row.build_plate_uid === reportedIssue.build_plate_uid)?.name ?? "")
+                }, t, plateDisplayName(
+                  selection.build_plates.find((row) => row.build_plate_uid === reportedIssue.build_plate_uid), lang,
+                ))
               : null;
             return (
               <section key={`${index}:${material.name}`} className="panel-divider space-y-2 border-t pt-4">

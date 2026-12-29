@@ -479,6 +479,47 @@ describe("SlicerSelector settings linkage", () => {
       expect(dialog.getByRole("button", { name: "确认并继续生成" })).toBeEnabled();
     });
 
+    it.each([
+      { language: "zh" as const, generate: "生成并下载", plateLabel: "兼容打印板", shown: "纹理PEI打印板", option: "工程材料打印板", hidden: "Engineering Plate" },
+      { language: "en" as const, generate: "Generate & Download", plateLabel: "Compatible build plate", shown: "Textured PEI", option: "Engineering Plate", hidden: "工程材料打印板" },
+    ])("shows $language build plate names without changing the submitted plate id", async ({ language, generate, plateLabel, shown, option, hidden }) => {
+      useSettingsStore.setState({ language });
+      useSlicerStore.setState({ slicers: [], selectedSlicerId: null });
+      const namedPlates = [
+        { ...texturedPlate, display_name_zh: "纹理PEI打印板" },
+        { id: "engineering", build_plate_uid: "engineering-plate", name: "Engineering Plate", display_name_zh: "工程材料打印板", compatible: true },
+      ];
+      vi.mocked(fetchExportMaterialSelection)
+        .mockResolvedValueOnce({
+          ...readyMaterialSelection,
+          ready: false,
+          materials: materialSelection.materials,
+          build_plates: namedPlates,
+        })
+        .mockResolvedValue({
+          ...readyMaterialSelection,
+          build_plate_uid: "engineering-plate",
+          build_plates: namedPlates,
+        });
+      const { submitFullPipeline } = useConverterStore.getState();
+      render(
+        <I18nProvider>
+          <SlicerSelector threemfDiskPath={null} downloadUrl={null} canSubmit onAutoGenerate={submitFullPipeline} />
+          <NativeMaterialSelectionDialog />
+        </I18nProvider>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: generate }));
+      const dialog = within(await screen.findByRole("dialog"));
+      expect(dialog.getByRole("combobox", { name: plateLabel })).toHaveTextContent(shown);
+      expect(dialog.queryByText(hidden)).not.toBeInTheDocument();
+      fireEvent.click(dialog.getByRole("combobox", { name: plateLabel }));
+      fireEvent.click(await screen.findByRole("option", { name: option }));
+      await waitFor(() => expect(vi.mocked(fetchExportMaterialSelection).mock.calls.at(-1)?.[1]).toEqual(
+        expect.objectContaining({ build_plate_id: "engineering" }),
+      ));
+      useSettingsStore.setState({ language: "zh" });
+    });
+
     it("does not refresh again when the default plate is already compatible", async () => {
       useSlicerStore.setState({ slicers: [], selectedSlicerId: null });
       vi.mocked(fetchExportMaterialSelection)

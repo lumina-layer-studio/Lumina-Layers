@@ -544,7 +544,7 @@ describe("SlicerSelector settings linkage", () => {
     useSettingsStore.setState({
       ...DEFAULT_SETTINGS,
       slicerSoftware: "BambuStudio",
-      lastSlicerId: null,
+      lastSlicerId: "",
     });
     useSlicerStore.setState({
       slicers: [
@@ -579,6 +579,7 @@ describe("SlicerSelector settings linkage", () => {
     await waitFor(() => {
       expect(useSlicerStore.getState().selectedSlicerId).toBe("orca_slicer");
     });
+    expect(useSettingsStore.getState().slicerSoftware).toBe("BambuStudio");
     fireEvent.click(openButton);
     await waitFor(() => {
       expect(launchSlicer).toHaveBeenCalledWith(

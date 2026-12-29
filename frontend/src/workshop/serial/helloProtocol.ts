@@ -234,22 +234,37 @@ export function parseHelloResponseLine(lineBytes: Uint8Array, expectedChallenge:
   };
 }
 
+function lineStartsWithJsonObject(lineBytes: Uint8Array): boolean {
+  let idx = 0;
+  while (
+    idx < lineBytes.byteLength
+    && (lineBytes[idx] === 0x20 || lineBytes[idx] === 0x09 || lineBytes[idx] === 0x0d)
+  ) {
+    idx += 1;
+  }
+  return idx < lineBytes.byteLength && lineBytes[idx] === 0x7b;
+}
+
 function decodePreHandshakeLine(
   lineBytes: Uint8Array,
   expectedChallenge: string,
 ): ParseHelloLineResult {
   if (lineBytes.byteLength === 0) return { status: "ignore" };
   if (lineBytes.byteLength > MAX_HELLO_FRAME_BYTES) return { status: "invalid" };
-  const direct = parseHelloResponseLine(lineBytes, expectedChallenge);
-  if (direct.status !== "invalid") return direct;
-  for (let idx = 1; idx < lineBytes.byteLength; idx += 1) {
-    if (lineBytes[idx] === 0x7b) {
-      const candidate = parseHelloResponseLine(lineBytes.subarray(idx), expectedChallenge);
-      if (candidate.status !== "invalid") return candidate;
-    }
+  if (lineStartsWithJsonObject(lineBytes)) {
+    return parseHelloResponseLine(lineBytes, expectedChallenge);
+  }
+  let sawBrace = false;
+  for (let idx = 0; idx < lineBytes.byteLength; idx += 1) {
+    if (lineBytes[idx] !== 0x7b) continue;
+    sawBrace = true;
+    const candidate = parseHelloResponseLine(lineBytes.subarray(idx), expectedChallenge);
+    if (candidate.status === "matched") return candidate;
   }
   const lossyText = new TextDecoder("utf-8", { fatal: false }).decode(lineBytes);
-  return lossyText.includes(HELLO_PROTOCOL) ? { status: "invalid" } : { status: "ignore" };
+  return sawBrace && lossyText.includes(HELLO_PROTOCOL)
+    ? { status: "invalid" }
+    : { status: "ignore" };
 }
 
 export type HelloStreamStep =

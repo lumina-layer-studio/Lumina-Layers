@@ -39,12 +39,12 @@ const KIND = "converter";
 const SCHEMA = 2;
 const fileSha256Cache = new WeakMap<File, Promise<string>>();
 
-export function getCachedFileSha256(file: File): Promise<string> {
+function rememberFileSha256(file: File, buffer?: ArrayBuffer): Promise<string> {
   const cached = fileSha256Cache.get(file);
   if (cached) return cached;
-  const guarded = file
-    .arrayBuffer()
-    .then((buffer) => sha256Hex(buffer))
+  const source = buffer ? Promise.resolve(buffer) : file.arrayBuffer();
+  const guarded = source
+    .then((bytes) => sha256Hex(bytes))
     .catch((error) => {
       if (fileSha256Cache.get(file) === guarded) {
         fileSha256Cache.delete(file);
@@ -55,15 +55,17 @@ export function getCachedFileSha256(file: File): Promise<string> {
   return guarded;
 }
 
+export function getCachedFileSha256(file: File): Promise<string> {
+  return rememberFileSha256(file);
+}
+
 async function cachedFileAsset(
   id: string,
   file: File,
   role: "asset" | "resource" = "asset",
 ): Promise<ProjectAsset> {
-  const [sha256, buffer] = await Promise.all([
-    getCachedFileSha256(file),
-    file.arrayBuffer(),
-  ]);
+  const buffer = await file.arrayBuffer();
+  const sha256 = await rememberFileSha256(file, buffer);
   return createProjectAsset(
     id,
     new Uint8Array(buffer),

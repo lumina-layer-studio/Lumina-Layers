@@ -100,6 +100,7 @@ export interface SlicerState {
 export interface SlicerActions {
   detectSlicers: () => Promise<void>;
   setSelectedSlicerId: (id: string | null) => void;
+  selectLaunchSlicerId: (id: string | null) => void;
   validateAndSaveCustomSlicerPath: (path: string) => Promise<void>;
   clearCustomSlicerPath: () => void;
   freezeArtifactProvenance: (
@@ -201,6 +202,23 @@ export function resolveSelectedSlicerId(
   return restored ? restored.id : (slicers[0]?.id ?? null);
 }
 
+async function waitForPersistedSettingsHydration(): Promise<void> {
+  const persistApi = useSettingsStore.persist;
+  if (typeof persistApi?.hasHydrated !== "function" || persistApi.hasHydrated()) {
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    const unsub = persistApi.onFinishHydration(() => {
+      unsub();
+      resolve();
+    });
+    if (persistApi.hasHydrated()) {
+      unsub();
+      resolve();
+    }
+  });
+}
+
 export function mergeCustomSlicer(
   slicers: SlicerInfo[],
   customSlicer: SlicerInfo | null,
@@ -230,6 +248,7 @@ export const useSlicerStore = create<SlicerState & SlicerActions>(
     detectSlicers: async () => {
       set({ isDetecting: true, error: null });
       try {
+        await waitForPersistedSettingsHydration();
         const response = await apiDetectSlicers();
         const settingsState = useSettingsStore.getState();
         let slicers = response.slicers;
@@ -252,17 +271,6 @@ export const useSlicerStore = create<SlicerState & SlicerActions>(
           restored ? restored.id : null,
           slicerSoftware,
         );
-        if (
-          selectedSlicerId &&
-          getDetectedSlicerIdForSoftware(slicerSoftware) === "bambu_studio" &&
-          !slicers.some((s) => s.id === "bambu_studio")
-        ) {
-          settingsState.setLastSlicerId(selectedSlicerId);
-          const fallbackSoftwareId = getSoftwareIdForDetectedSlicerId(selectedSlicerId);
-          if (fallbackSoftwareId && settingsState.slicerSoftware !== fallbackSoftwareId) {
-            settingsState.setSlicerSoftware(fallbackSoftwareId);
-          }
-        }
         set({
           slicers,
           isDetecting: false,
@@ -287,6 +295,10 @@ export const useSlicerStore = create<SlicerState & SlicerActions>(
         }
         void useSettingsStore.getState().syncToBackend();
       }
+    },
+
+    selectLaunchSlicerId: (id: string | null) => {
+      set({ selectedSlicerId: id });
     },
 
     validateAndSaveCustomSlicerPath: async (path: string) => {

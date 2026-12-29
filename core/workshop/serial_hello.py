@@ -1,7 +1,7 @@
 """Bounded single-shot UTF-8 JSONL ``hello`` hardware identification parser.
 
 Shared protocol contract with the frontend serial prober:
-- 115200 8N1, no flow control, single request frame, zero retries
+- 115200 8N1, no flow control, single request frame, one bounded retry
 - Single frame <= 1 KiB, cumulative stream <= 8 KiB
 - Rejects invalid UTF-8, duplicate JSON keys, depth > 4, challenge mismatch,
   and conflicting ``hello_ack`` frames.
@@ -145,26 +145,34 @@ def parse_hello_response_line(
     return HelloIdentity(device_model=device_model, plugin_id_hint=plugin_id_hint)
 
 
+def _line_starts_with_json_object(line_bytes: bytes) -> bool:
+    stripped = line_bytes.lstrip(b" \t\r")
+    return stripped.startswith(b"{")
+
+
 def _decode_pre_handshake_line(
     line_bytes: bytes,
     expected_challenge: str,
 ) -> HelloIdentity | None:
     if not line_bytes:
         return None
-    try:
+    if _line_starts_with_json_object(line_bytes):
         return parse_hello_response_line(line_bytes, expected_challenge)
-    except HelloProtocolError as exc:
-        if exc.code != "invalid_protocol":
-            raise
-        for idx in range(1, len(line_bytes)):
-            if line_bytes[idx] == 0x7B:
-                try:
-                    return parse_hello_response_line(line_bytes[idx:], expected_challenge)
-                except HelloProtocolError:
-                    continue
-        if HELLO_PROTOCOL in line_bytes.decode("utf-8", errors="ignore"):
-            raise
-        return None
+
+    saw_brace = False
+    for idx, byte in enumerate(line_bytes):
+        if byte != 0x7B:
+            continue
+        saw_brace = True
+        try:
+            identity = parse_hello_response_line(line_bytes[idx:], expected_challenge)
+        except HelloProtocolError:
+            continue
+        if identity is not None:
+            return identity
+    if saw_brace and HELLO_PROTOCOL.encode("ascii") in line_bytes:
+        raise HelloProtocolError("invalid_protocol", "malformed hello frame")
+    return None
 
 
 class HelloStreamDecoder:

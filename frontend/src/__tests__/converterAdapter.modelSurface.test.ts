@@ -434,6 +434,28 @@ describe("converterAdapter model-surface save/reopen (P1-2)", () => {
       await expect(getCachedFileSha256(flakyFile)).rejects.toThrow("transient read failure");
       const recoveredHash = await getCachedFileSha256(flakyFile);
       expect(recoveredHash).toMatch(/^[0-9a-f]{64}$/);
+
+      const onceFile = new File(["single-read-payload"], "once.stl", {
+        type: "application/octet-stream",
+      });
+      const readSpy = vi.spyOn(onceFile, "arrayBuffer");
+      const onceHash = await getCachedFileSha256(onceFile);
+      expect(readSpy).toHaveBeenCalledTimes(1);
+      expect(onceHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(await getCachedFileSha256(onceFile)).toBe(onceHash);
+      expect(readSpy).toHaveBeenCalledTimes(1);
+
+      const captureFile = new File(["capture-once"], "capture.stl", {
+        type: "application/octet-stream",
+      });
+      const captureSpy = vi.spyOn(captureFile, "arrayBuffer");
+      useConverterStore.setState({
+        ...DEFAULT_STATE,
+        modelSurfaceEnabled: true,
+        modelSurfaceFile: captureFile,
+      });
+      await converterAdapter.capture();
+      expect(captureSpy).toHaveBeenCalledTimes(1);
     } finally {
       digestSpy.mockRestore();
     }

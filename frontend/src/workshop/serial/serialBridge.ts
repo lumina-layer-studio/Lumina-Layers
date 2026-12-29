@@ -383,7 +383,7 @@ export class WorkshopSerialCoordinator {
 
   /**
    * On-demand single-shot `hello` hardware identification after explicit user port selection.
-   * Zero background scanning, zero retries, bounded 1 KiB/frame, 8 KiB total, bounded first-response wait.
+   * Zero background scanning, one bounded retry, bounded 1 KiB/frame, 8 KiB total, bounded first-response wait.
    */
   async identifyHardwareOnDemand(options: {
     probeOwnerId?: string;

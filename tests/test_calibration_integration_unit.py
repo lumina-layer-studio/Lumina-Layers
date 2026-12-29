@@ -792,3 +792,76 @@ class TestErrorHandling:
 
         assert response.status_code == 500
         assert private_path in response.text
+
+
+def test_super_unit_reflectance_fit_and_unit_range_remain_bit_identical() -> None:
+    from scipy.optimize import least_squares
+
+    from core.material_color_solver import MAX_OPTICAL_REFLECTANCE
+    from core.material_lut_synthesis import validate_stage_a_solver_parameters
+    from core.single_stage import material_calibration, material_runs
+
+    assert MAX_OPTICAL_REFLECTANCE == 2.5
+    thickness = np.array([0.0, 0.08, 0.16, 0.32, 0.64, 1.28, 2.00], dtype=np.float64)
+    white_super = 1.30 + (1.26 - 1.30) * np.exp(-4.2 * thickness)
+    black_super = 1.30 + (0.04 - 1.30) * np.exp(-4.2 * thickness)
+    e_fit, k_fit, c0_w_fit, c0_b_fit, rmse = material_calibration._fit_component(
+        thickness, white_super, black_super
+    )
+    assert abs(e_fit - 1.30) < 1e-4
+    assert abs(k_fit - 4.2) < 1e-3
+    assert abs(c0_w_fit - 1.26) < 1e-9
+    assert abs(c0_b_fit - 0.04) < 1e-9
+    assert rmse < 1e-6
+
+    white_unit = 0.88 + (0.94 - 0.88) * np.exp(-3.5 * thickness)
+    black_unit = 0.88 + (0.03 - 0.88) * np.exp(-3.5 * thickness)
+    e_u, k_u, c0_wu, c0_bu, rmse_u = material_calibration._fit_component(
+        thickness, white_unit, black_unit
+    )
+    c0_w_ref = float(np.clip(white_unit[0], 0.0, 1.0))
+    c0_b_ref = float(np.clip(black_unit[0], 0.0, 1.0))
+    e_init_ref = float(np.clip(0.5 * (white_unit[-1] + black_unit[-1]), 0.0, 1.0))
+    ratio_ref = (white_unit[1:] - e_init_ref) / (c0_w_ref - e_init_ref)
+    k_init_ref = float(np.median(-np.log(ratio_ref) / thickness[1:]))
+    ref_res = least_squares(
+        lambda x: np.concatenate(
+            [
+                x[0] + (c0_w_ref - x[0]) * np.exp(-x[1] * thickness) - white_unit,
+                x[0] + (c0_b_ref - x[0]) * np.exp(-x[1] * thickness) - black_unit,
+            ]
+        ),
+        np.array([e_init_ref, k_init_ref]),
+        bounds=(np.array([0.0, 1e-6]), np.array([1.0, 200.0])),
+        method="trf",
+        max_nfev=2000,
+    )
+    assert e_u == float(ref_res.x[0])
+    assert k_u == float(ref_res.x[1])
+    assert c0_wu == c0_w_ref
+    assert c0_bu == c0_b_ref
+    assert rmse_u >= 0.0
+
+    stage_a_ok = {
+        "parameters": {
+            "channels": [{"E": [1.28, 1.30, 1.34], "k": [4.0, 4.1, 4.2]}],
+            "substrates": [{"substrate_id": "white", "C0": [1.23, 1.25, 1.27]}],
+        }
+    }
+    e_vec, k_vec, c0_vec = validate_stage_a_solver_parameters(
+        stage_a_ok, material_label="Liushuo_SuperWhite"
+    )
+    np.testing.assert_allclose(e_vec, [1.28, 1.30, 1.34])
+    np.testing.assert_allclose(k_vec, [4.0, 4.1, 4.2])
+    np.testing.assert_allclose(c0_vec, [1.23, 1.25, 1.27])
+
+    archive_super = {
+        "material_summary": {
+            "fit_samples": {
+                "thickness_mm": [0.0, 0.16, 0.64],
+                "black_linear": [[0.03, 0.03, 0.03], [0.70, 0.70, 0.70], [1.30, 1.30, 1.30]],
+                "white_linear": [[1.24, 1.24, 1.24], [1.28, 1.28, 1.28], [1.30, 1.30, 1.30]],
+            }
+        }
+    }
+    assert "preview_swatches" in material_runs.measured_gradient_preview(archive_super)

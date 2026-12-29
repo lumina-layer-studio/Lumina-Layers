@@ -235,4 +235,24 @@ describe("calibration card interaction", () => {
     }
     expect(calibrationTextureCacheSize()).toBeGreaterThanOrEqual(800);
   });
+
+  it("refreshes texture cache order on hit so least-recently-used entries evict first", () => {
+    const first = calibrationCardTexture({
+      kind: "measured",
+      black: ["#101010", "#111111"],
+      white: ["#f4f4f4", "#111111"],
+    });
+    const second = calibrationCardTexture({
+      kind: "measured",
+      black: ["#101010", "#222222"],
+      white: ["#f4f4f4", "#222222"],
+    });
+    expect(calibrationCardTexture({
+      kind: "measured",
+      black: ["#101010", "#111111"],
+      white: ["#f4f4f4", "#111111"],
+    })).toBe(first);
+    expect(second).toBeTruthy();
+    expect(calibrationTextureCacheSize()).toBeGreaterThanOrEqual(2);
+  });
 });

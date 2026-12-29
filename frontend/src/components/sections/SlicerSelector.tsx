@@ -204,6 +204,7 @@ export default function SlicerSelector({
   const error = useSlicerStore((s) => s.error);
   const detectSlicers = useSlicerStore((s) => s.detectSlicers);
   const setSelectedSlicerId = useSlicerStore((s) => s.setSelectedSlicerId);
+  const selectLaunchSlicerId = useSlicerStore((s) => s.selectLaunchSlicerId);
   const launchSlicer = useSlicerStore((s) => s.launchSlicer);
   const clearMessage = useSlicerStore((s) => s.clearMessage);
   const freezeArtifactProvenance = useSlicerStore((s) => s.freezeArtifactProvenance);
@@ -319,7 +320,7 @@ export default function SlicerSelector({
         activeSlicer &&
         selectedSlicerId !== activeSlicer.id
       ) {
-        setSelectedSlicerId(activeSlicer.id);
+        selectLaunchSlicerId(activeSlicer.id);
         return;
       }
       if (syncedSlicerSoftwareRef.current === slicerSoftware) {
@@ -338,7 +339,10 @@ export default function SlicerSelector({
     preferredInstalledSlicer,
     selectedSlicerId,
     setSelectedSlicerId,
+    selectLaunchSlicerId,
     slicerSoftware,
+    preferredDetectedSlicerId,
+    activeSlicer,
   ]);
 
   useEffect(() => {

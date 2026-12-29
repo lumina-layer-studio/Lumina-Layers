@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import math
-from typing import Callable, Iterable, Sequence
+from typing import Callable, Iterable, Iterator, Sequence
 
 
 Point2D = tuple[float, float]
@@ -888,6 +888,57 @@ def _layout_is_safe(
     )
 
 
+def _axis_overlap(
+    low: float,
+    high: float,
+    offset: float,
+    margin: float,
+    tower_low: float,
+    tower_high: float,
+) -> float:
+    """Overlap on one axis, in the evaluation order of ``Rect``."""
+
+    return max(
+        0.0,
+        min((high + offset) + margin, tower_high)
+        - max((low + offset) - margin, tower_low),
+    )
+
+
+def _non_colliding_translations(
+    translations: list[Point2D],
+    model: Rect,
+    margin: float,
+    tower: Rect,
+) -> Iterator[Point2D]:
+    """Skip translations that ``_layout_is_safe`` rejects for tower overlap.
+
+    The overlap area matches ``Rect.translated``, ``expanded`` and
+    ``intersection_area`` bit for bit. Survivors keep their order and still
+    pass through the full safety check.
+    仅跳过必然与擦料塔碰撞的平移；其余候选保持原序并继续完整校验。
+    """
+
+    overlaps_x: dict[float, float] = {}
+    overlaps_y: dict[float, float] = {}
+    for translation in translations:
+        dx, dy = translation
+        overlap_x = overlaps_x.get(dx)
+        if overlap_x is None:
+            overlap_x = overlaps_x[dx] = _axis_overlap(
+                model.left, model.right, dx, margin, tower.left, tower.right,
+            )
+        if overlap_x > 0.0:
+            overlap_y = overlaps_y.get(dy)
+            if overlap_y is None:
+                overlap_y = overlaps_y[dy] = _axis_overlap(
+                    model.bottom, model.top, dy, margin, tower.bottom, tower.top,
+                )
+            if overlap_x * overlap_y > _EPSILON:
+                continue
+        yield translation
+
+
 def _solve_tower_body_placement(
     request: WipeTowerPlacementRequest,
     geometry: _BedGeometry,
@@ -984,6 +1035,14 @@ def _solve_tower_body_placement(
     fallback_candidates: list[WipeTowerPlacementResult] = []
     best_rank_by_orientation: dict[int, tuple[int, int]] = {}
     if bed is not None:
+        # Collision keeps the full brim even when the bed edge may ignore it.
+        collision_margin = max(
+            0.0, float(max(0.0, request.model_brim) + edge_clearance),
+        )
+        collision_expansion = max(
+            0.0,
+            float(request.model_tower_clearance) - 2.0 * edge_clearance,
+        )
         preferred_edge_clearance = max(
             edge_clearance,
             float(request.preferred_edge_clearance),
@@ -1136,11 +1195,7 @@ def _solve_tower_body_placement(
                                 continue
                             collision_tower_outer = (
                                 placeholder.tower_outer_bounds.expanded(
-                                    max(
-                                        0.0,
-                                        float(request.model_tower_clearance)
-                                        - 2.0 * edge_clearance,
-                                    )
+                                    collision_expansion
                                 )
                             )
                             translations = (
@@ -1154,7 +1209,12 @@ def _solve_tower_body_placement(
                                     geometry.exclusion_bounds,
                                 )
                             )
-                            for translation in translations:
+                            for translation in _non_colliding_translations(
+                                translations,
+                                request.model_bounds,
+                                collision_margin,
+                                collision_tower_outer,
+                            ):
                                 candidate = _build_result(
                                     request, bed,
                                     translation=translation,

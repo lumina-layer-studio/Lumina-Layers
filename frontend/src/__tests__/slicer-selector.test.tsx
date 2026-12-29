@@ -368,6 +368,203 @@ describe("SlicerSelector settings linkage", () => {
         expect(onArtifactAction).not.toHaveBeenCalled();
       }
     });
+
+    const coolPlate = { id: "cool", build_plate_uid: "cool-plate", name: "Cool Plate", compatible: false };
+    const texturedPlate = { id: "textured_pei", build_plate_uid: "textured-pei-plate", name: "Textured PEI", compatible: true };
+    const smoothPlate = { id: "smooth", build_plate_uid: "smooth-plate", name: "Smooth PEI", compatible: true };
+
+    async function openGenerateMaterialDialog(): Promise<void> {
+      const { submitFullPipeline } = useConverterStore.getState();
+      render(
+        <I18nProvider>
+          <SlicerSelector threemfDiskPath={null} downloadUrl={null} canSubmit onAutoGenerate={submitFullPipeline} />
+          <NativeMaterialSelectionDialog />
+        </I18nProvider>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "生成并下载" }));
+      await screen.findByRole("dialog");
+    }
+
+    it("syncs the selected plate after a refresh changes build_plate_uid and re-enables confirm", async () => {
+      useSlicerStore.setState({ slicers: [], selectedSlicerId: null });
+      const opened = {
+        ...readyMaterialSelection,
+        ready: false,
+        materials: materialSelection.materials,
+        build_plates: [texturedPlate, smoothPlate],
+      };
+      const refreshed = {
+        ...readyMaterialSelection,
+        build_plate_uid: "smooth-plate",
+        build_plates: [texturedPlate, smoothPlate],
+      };
+      vi.mocked(fetchExportMaterialSelection)
+        .mockResolvedValueOnce(opened)
+        .mockResolvedValueOnce(refreshed);
+      await openGenerateMaterialDialog();
+      const dialog = within(screen.getByRole("dialog"));
+      expect(dialog.getByRole("button", { name: "确认并继续生成" })).toBeDisabled();
+      await act(async () => {
+        await useConverterStore.getState().refreshNativeMaterialSelection({ White: "Generic PLA" }, "textured_pei");
+      });
+      await waitFor(() => expect(dialog.getByRole("combobox", { name: "兼容打印板" })).toHaveTextContent("Smooth PEI"));
+      expect(dialog.getByRole("button", { name: "确认并继续生成" })).toBeEnabled();
+    });
+
+    it("falls back to the first compatible plate when the default plate is incompatible", async () => {
+      useSlicerStore.setState({ slicers: [], selectedSlicerId: null });
+      const opened = {
+        ...readyMaterialSelection,
+        ready: false,
+        build_plate_uid: "cool-plate",
+        materials: materialSelection.materials,
+        build_plates: [coolPlate, texturedPlate],
+      };
+      const refreshed = {
+        ...readyMaterialSelection,
+        build_plates: [{ ...coolPlate, compatible: false }, texturedPlate],
+      };
+      vi.mocked(fetchExportMaterialSelection)
+        .mockResolvedValueOnce(opened)
+        .mockResolvedValueOnce(refreshed);
+      await openGenerateMaterialDialog();
+      const dialog = within(screen.getByRole("dialog"));
+      await waitFor(() => expect(fetchExportMaterialSelection).toHaveBeenCalledTimes(2));
+      expect(vi.mocked(fetchExportMaterialSelection).mock.calls[1][1]).toEqual(
+        expect.objectContaining({ build_plate_id: "textured_pei" }),
+      );
+      await waitFor(() => expect(dialog.getByRole("combobox", { name: "兼容打印板" })).toHaveTextContent("Textured PEI"));
+      expect(dialog.getByRole("button", { name: "确认并继续生成" })).toBeEnabled();
+    });
+
+    it("keeps confirm disabled and explains when every build plate is incompatible", async () => {
+      useSlicerStore.setState({ slicers: [], selectedSlicerId: null });
+      vi.mocked(fetchExportMaterialSelection).mockResolvedValue({
+        ...materialSelection,
+        build_plates: [
+          { ...texturedPlate, compatible: false },
+          { ...smoothPlate, compatible: false },
+        ],
+      });
+      await openGenerateMaterialDialog();
+      const dialog = within(screen.getByRole("dialog"));
+      expect(dialog.getByRole("button", { name: "确认并继续生成" })).toBeDisabled();
+      expect(dialog.getAllByText("当前耗材预设组合没有共同兼容的打印板。请调整耗材预设或设备后重试。")).toHaveLength(1);
+      expect(fetchExportMaterialSelection).toHaveBeenCalledOnce();
+    });
+
+    it("resyncs the selected plate when a refresh keeps the same build_plate_uid", async () => {
+      useSlicerStore.setState({ slicers: [], selectedSlicerId: null });
+      const opened = {
+        ...readyMaterialSelection,
+        ready: false,
+        materials: materialSelection.materials,
+        build_plates: [texturedPlate, smoothPlate],
+      };
+      const readyOnTextured = {
+        ...readyMaterialSelection,
+        build_plates: [texturedPlate, smoothPlate],
+      };
+      vi.mocked(fetchExportMaterialSelection)
+        .mockResolvedValueOnce(opened)
+        .mockResolvedValueOnce(readyOnTextured)
+        .mockResolvedValueOnce({ ...readyOnTextured });
+      await openGenerateMaterialDialog();
+      const dialog = within(screen.getByRole("dialog"));
+      const confirm = await confirmMaterialSelection();
+      expect(confirm).toBeEnabled();
+      fireEvent.click(dialog.getByRole("combobox", { name: "兼容打印板" }));
+      fireEvent.click(await screen.findByRole("option", { name: "Smooth PEI" }));
+      await waitFor(() => expect(dialog.getByRole("combobox", { name: "兼容打印板" })).toHaveTextContent("Textured PEI"));
+      expect(dialog.getByRole("button", { name: "确认并继续生成" })).toBeEnabled();
+    });
+
+    it.each([
+      { language: "zh" as const, generate: "生成并下载", plateLabel: "兼容打印板", shown: "纹理PEI打印板", option: "工程材料打印板", hidden: "Engineering Plate" },
+      { language: "en" as const, generate: "Generate & Download", plateLabel: "Compatible build plate", shown: "Textured PEI", option: "Engineering Plate", hidden: "工程材料打印板" },
+    ])("shows $language build plate names without changing the submitted plate id", async ({ language, generate, plateLabel, shown, option, hidden }) => {
+      useSettingsStore.setState({ language });
+      useSlicerStore.setState({ slicers: [], selectedSlicerId: null });
+      const namedPlates = [
+        { ...texturedPlate, display_name_zh: "纹理PEI打印板" },
+        { id: "engineering", build_plate_uid: "engineering-plate", name: "Engineering Plate", display_name_zh: "工程材料打印板", compatible: true },
+      ];
+      vi.mocked(fetchExportMaterialSelection)
+        .mockResolvedValueOnce({
+          ...readyMaterialSelection,
+          ready: false,
+          materials: materialSelection.materials,
+          build_plates: namedPlates,
+        })
+        .mockResolvedValue({
+          ...readyMaterialSelection,
+          build_plate_uid: "engineering-plate",
+          build_plates: namedPlates,
+        });
+      const { submitFullPipeline } = useConverterStore.getState();
+      render(
+        <I18nProvider>
+          <SlicerSelector threemfDiskPath={null} downloadUrl={null} canSubmit onAutoGenerate={submitFullPipeline} />
+          <NativeMaterialSelectionDialog />
+        </I18nProvider>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: generate }));
+      const dialog = within(await screen.findByRole("dialog"));
+      expect(dialog.getByRole("combobox", { name: plateLabel })).toHaveTextContent(shown);
+      expect(dialog.queryByText(hidden)).not.toBeInTheDocument();
+      fireEvent.click(dialog.getByRole("combobox", { name: plateLabel }));
+      fireEvent.click(await screen.findByRole("option", { name: option }));
+      await waitFor(() => expect(vi.mocked(fetchExportMaterialSelection).mock.calls.at(-1)?.[1]).toEqual(
+        expect.objectContaining({ build_plate_id: "engineering" }),
+      ));
+      useSettingsStore.setState({ language: "zh" });
+    });
+
+    it("does not refresh again when the default plate is already compatible", async () => {
+      useSlicerStore.setState({ slicers: [], selectedSlicerId: null });
+      vi.mocked(fetchExportMaterialSelection)
+        .mockResolvedValueOnce(materialSelection)
+        .mockResolvedValue(readyMaterialSelection);
+      await openGenerateMaterialDialog();
+      expect(fetchExportMaterialSelection).toHaveBeenCalledOnce();
+      const confirm = await confirmMaterialSelection();
+      expect(confirm).toBeEnabled();
+      expect(fetchExportMaterialSelection).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps confirm disabled while a plate refresh is in flight and enables it afterwards", async () => {
+      useSlicerStore.setState({ slicers: [], selectedSlicerId: null });
+      let finishRefresh!: (selection: ExportMaterialSelection) => void;
+      const opened = {
+        ...readyMaterialSelection,
+        ready: false,
+        materials: materialSelection.materials,
+        build_plates: [texturedPlate, smoothPlate],
+      };
+      const readyOnTextured = {
+        ...readyMaterialSelection,
+        build_plates: [texturedPlate, smoothPlate],
+      };
+      vi.mocked(fetchExportMaterialSelection)
+        .mockResolvedValueOnce(opened)
+        .mockResolvedValueOnce(readyOnTextured)
+        .mockReturnValueOnce(new Promise((resolve) => { finishRefresh = resolve; }));
+      await openGenerateMaterialDialog();
+      const dialog = within(screen.getByRole("dialog"));
+      const confirm = await confirmMaterialSelection();
+      expect(confirm).toBeEnabled();
+      fireEvent.click(dialog.getByRole("combobox", { name: "兼容打印板" }));
+      fireEvent.click(await screen.findByRole("option", { name: "Smooth PEI" }));
+      expect(dialog.getByRole("button", { name: "确认并继续生成" })).toBeDisabled();
+      expect(dialog.getByText("正在检查耗材预设和打印板兼容性…")).toBeVisible();
+      await act(async () => finishRefresh({
+        ...readyMaterialSelection,
+        build_plate_uid: "smooth-plate",
+        build_plates: [texturedPlate, smoothPlate],
+      }));
+      await waitFor(() => expect(dialog.getByRole("button", { name: "确认并继续生成" })).toBeEnabled());
+      expect(dialog.getByRole("combobox", { name: "兼容打印板" })).toHaveTextContent("Smooth PEI");
+    });
   });
 
   it.each([

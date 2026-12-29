@@ -268,6 +268,7 @@ export interface ExportMaterialSelection {
     id: string;
     build_plate_uid: string;
     name: string;
+    display_name_zh?: string;
     compatible: boolean;
   }>;
   issues: Array<{

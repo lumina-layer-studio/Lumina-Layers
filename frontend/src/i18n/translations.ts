@@ -554,6 +554,14 @@ export const translations: Record<string, TranslationEntry> = {
     zh: "当前耗材预设组合没有共同兼容的打印板。请调整耗材预设或设备后重试。",
     en: "The current filament presets have no compatible build plate in common. Change the presets or machine and try again.",
   },
+  native_material_plate_selection_pending: {
+    zh: "当前打印板与最新检查结果不一致。请选择一块兼容打印板后再确认。",
+    en: "The selected build plate does not match the latest compatibility check. Choose a compatible build plate before confirming.",
+  },
+  native_material_confirm_blocked: {
+    zh: "当前耗材配置尚未通过检查，请按上方提示调整后再确认。",
+    en: "This filament configuration has not passed the check. Follow the messages above, then confirm.",
+  },
   native_material_ambiguous: {
     zh: "“{material}”对应多个 {type} 耗材预设，请选择实际使用的耗材。",
     en: "Several {type} presets match “{material}”. Choose the filament you will use.",

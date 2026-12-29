@@ -15,7 +15,7 @@ import zlib
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from PIL import UnidentifiedImageError
+from PIL import Image, UnidentifiedImageError
 from pydantic import ValidationError
 
 from api.dependencies import get_file_registry, get_worker_pool
@@ -41,12 +41,67 @@ VECTORIZER_OUTPUT_FAILURE_DETAIL = (
 VECTORIZER_PARAMS_JSON_DETAIL = (
     "Invalid vectorizer parameters JSON. Check the form value and try again."
 )
+VECTORIZER_IMAGE_DECODE_DETAIL = {
+    "code": "vectorizer_image_decode_failed",
+    "stage": "vectorizer",
+    "recoverable": True,
+    "message": (
+        "无法读取图片。请从原图重新导出 PNG 后再试。 / "
+        "The image could not be read. Please re-export the original as PNG and try again."
+    ),
+}
+VECTORIZER_IMAGE_TOO_LARGE_DETAIL = {
+    "code": "vectorizer_image_too_large",
+    "stage": "vectorizer",
+    "recoverable": True,
+    "message": (
+        "图片像素尺寸过大，无法安全处理。请缩小图片分辨率后重新上传。 / "
+        "The image dimensions are too large to process safely. "
+        "Reduce the image resolution and upload it again."
+    ),
+}
+VECTORIZER_EMPTY_CONTENT_DETAIL = {
+    "code": "vectorizer_empty_content",
+    "stage": "vectorizer",
+    "recoverable": True,
+    "message": (
+        "图片没有可矢量化的可见内容。请换一张非全透明、包含图形的图片，或调低滤斑等过滤参数后再试。 / "
+        "The image has no visible content to vectorize. "
+        "Upload a non-transparent image that contains artwork, or lower filter settings such as speckle removal and try again."
+    ),
+}
+VECTORIZER_IMAGE_TOO_SMALL_DETAIL = {
+    "code": "vectorizer_image_too_small",
+    "stage": "vectorizer",
+    "recoverable": True,
+    "message": (
+        "图片尺寸过小，无法矢量化。请上传宽高均大于 0 的图片。 / "
+        "The image is too small to vectorize. Upload an image whose width and height are greater than 0."
+    ),
+}
 _VECTORIZER_BOUNDARY_ERRORS: tuple[type[Exception], ...] = (
     ValueError,
     TypeError,
     KeyError,
     OSError,
     RuntimeError,
+)
+_DECODE_ERROR_MESSAGES = frozenset({
+    "failed to decode image buffer",
+    "failed to decode gif image buffer",
+    "empty image buffer",
+    "invalid encoded image size",
+    "unsupported pixel format",
+    "image samples must be uint8 or uint16",
+    "image must be a 2d gray, bgr, or bgra image",
+})
+_TOO_LARGE_MARKERS = (
+    "encoded image exceeds decoder size limit",
+    "cv_io_max_image_pixels",
+    "cv_io_max_image_width",
+    "cv_io_max_image_height",
+    "decompression bomb",
+    "exceeds limit",
 )
 log = get_logger(__name__)
 
@@ -57,7 +112,10 @@ def _is_image_decode_error(exc: Exception) -> bool:
         return True
     message = str(exc).strip().lower()
     if isinstance(exc, (ValueError, RuntimeError)):
-        return message == "failed to decode image buffer"
+        return (
+            message in _DECODE_ERROR_MESSAGES
+            or message.startswith("failed to read image:")
+        )
     if isinstance(exc, zlib.error):
         return "while decompressing data" in message
     if isinstance(exc, SyntaxError):
@@ -70,6 +128,28 @@ def _is_image_decode_error(exc: Exception) -> bool:
         }
         or message.startswith(("image file is truncated", "truncated file read"))
     )
+
+
+def _is_image_too_large_error(exc: Exception) -> bool:
+    if isinstance(exc, Image.DecompressionBombError):
+        return True
+    message = str(exc).strip().lower()
+    return any(marker in message for marker in _TOO_LARGE_MARKERS)
+
+
+def _is_image_too_small_error(exc: Exception) -> bool:
+    return str(exc).strip().lower() == "image width and height must be positive"
+
+
+def _vectorizer_input_http_error(exc: Exception) -> HTTPException | None:
+    """Map user-recoverable input failures to 422; leave unknown faults unclassified."""
+    if _is_image_decode_error(exc):
+        return HTTPException(status_code=422, detail=VECTORIZER_IMAGE_DECODE_DETAIL)
+    if _is_image_too_large_error(exc):
+        return HTTPException(status_code=422, detail=VECTORIZER_IMAGE_TOO_LARGE_DETAIL)
+    if _is_image_too_small_error(exc):
+        return HTTPException(status_code=422, detail=VECTORIZER_IMAGE_TOO_SMALL_DETAIL)
+    return None
 
 
 def _sanitize_vectorizer_validation_errors(
@@ -267,16 +347,9 @@ async def vectorize_image(
             pending = _take_pending_cleanup_paths(e)
             if isinstance(e, UnsupportedVectorizerOptions):
                 raise HTTPException(status_code=422, detail=str(e)) from e
-            if _is_image_decode_error(e):
-                raise HTTPException(status_code=422, detail={
-                    "code": "vectorizer_image_decode_failed",
-                    "stage": "vectorizer",
-                    "recoverable": True,
-                    "message": (
-                        "无法读取图片。请从原图重新导出 PNG 后再试。 / "
-                        "The image could not be read. Please re-export the original as PNG and try again."
-                    ),
-                }) from e
+            input_error = _vectorizer_input_http_error(e)
+            if input_error is not None:
+                raise input_error from e
             if not isinstance(e, _VECTORIZER_BOUNDARY_ERRORS):
                 raise
             _log_vectorize_failure("worker", e)
@@ -299,6 +372,10 @@ async def vectorize_image(
             metadata = result.get("metadata")
             if metadata is not None:
                 metadata = VectorizeMetadata.model_validate(metadata)
+            if num_shapes <= 0:
+                raise HTTPException(status_code=422, detail=VECTORIZER_EMPTY_CONTENT_DETAIL)
+        except HTTPException:
+            raise
         except _VECTORIZER_BOUNDARY_ERRORS as exc:
             _log_vectorize_failure("worker_result", exc)
             raise HTTPException(

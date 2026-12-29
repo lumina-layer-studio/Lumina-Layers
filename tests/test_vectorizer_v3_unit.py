@@ -98,6 +98,13 @@ def test_corrupt_png_returns_reexport_guidance(client, tmp_path):
     (UnidentifiedImageError("private.png"), 422),
     (OSError("unrecognized data stream contents when reading image file"), 422),
     (ValueError("failed to decode image buffer"), 422),
+    (ValueError("failed to decode GIF image buffer"), 422),
+    (ValueError("empty image buffer"), 422),
+    (ValueError("invalid encoded image size"), 422),
+    (RuntimeError("OpenCV: pixels <= CV_IO_MAX_IMAGE_PIXELS"), 422),
+    (ValueError("encoded image exceeds decoder size limit"), 422),
+    (Image.DecompressionBombError("Image size exceeds limit of 178956970 pixels, could be decompression bomb DOS attack."), 422),
+    (ValueError("image width and height must be positive"), 422),
     (SyntaxError("broken PNG file (bad header checksum in b'IDAT')"), 422),
     (zlib.error("Error -3 while decompressing data: incorrect data check"), 422),
     (RuntimeError("vectorization failed"), 500),
@@ -361,3 +368,115 @@ def test_real_v3_wheel_traces_flat_shapes_into_native_svg_geometry(tmp_path, mon
     with ZipFile(model["threemf_path"]) as archive:
         assert archive.testzip() is None
         assert "3D/3dmodel.model" in archive.namelist()
+
+
+def _encode_image(image: Image.Image, fmt: str, **kwargs: object) -> bytes:
+    stream = io.BytesIO()
+    image.save(stream, format=fmt, **kwargs)
+    return stream.getvalue()
+
+
+def _banded_rgb() -> Image.Image:
+    image = Image.new("RGB", (96, 64), (255, 255, 255))
+    image.paste((220, 20, 60), (0, 16, 96, 32))
+    image.paste((255, 230, 0), (0, 32, 96, 48))
+    image.paste((0, 102, 255), (48, 48, 96, 64))
+    return image
+
+
+@pytest.mark.parametrize(("filename", "payload", "content_type"), [
+    ("cmyk.jpg", None, "image/jpeg"),
+    ("gray16.png", None, "image/png"),
+    ("la.png", None, "image/png"),
+    ("palette.png", None, "image/png"),
+])
+def test_compatible_edge_bitmaps_vectorize(client, filename, payload, content_type):
+    image = _banded_rgb()
+    if filename == "cmyk.jpg":
+        payload = _encode_image(image.convert("CMYK"), "JPEG", quality=90)
+    elif filename == "gray16.png":
+        samples = np.linspace(0, 65535, 96 * 64, dtype=np.uint16).reshape(64, 96)
+        payload = _encode_image(
+            Image.frombytes("I;16", (96, 64), samples.astype("<u2").tobytes()), "PNG",
+        )
+    elif filename == "la.png":
+        gray = image.convert("LA")
+        payload = _encode_image(gray, "PNG")
+    else:
+        rgba = image.convert("RGBA")
+        palette = rgba.convert("P")
+        payload = _encode_image(palette, "PNG", transparency=0)
+
+    response = client.post(
+        "/api/vectorize",
+        files={"image": (filename, payload, content_type)},
+        data={"params": "{}"},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["num_shapes"] > 0
+    assert body["svg_url"].startswith("/api/files/")
+
+
+def test_empty_and_truncated_gif_uploads_return_decode_422(client, tmp_path):
+    empty = client.post("/api/vectorize", files={"image": ("empty.png", b"", "image/png")})
+    assert empty.status_code == 422, empty.text
+    assert empty.json()["detail"]["code"] == "vectorizer_image_decode_failed"
+
+    gif = bytearray(_encode_image(_banded_rgb().convert("P"), "GIF"))
+    truncated = client.post(
+        "/api/vectorize", files={"image": ("broken.gif", bytes(gif[:20]), "image/gif")},
+    )
+    assert truncated.status_code == 422, truncated.text
+    detail = truncated.json()["detail"]
+    assert detail["code"] == "vectorizer_image_decode_failed"
+    assert "重新导出" in detail["message"] and "re-export" in detail["message"]
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_fully_transparent_png_returns_empty_content_422(client, tmp_path):
+    payload = _encode_image(Image.new("RGBA", (64, 64), (0, 0, 0, 0)), "PNG")
+    response = client.post(
+        "/api/vectorize", files={"image": ("blank.png", payload, "image/png")},
+    )
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "vectorizer_empty_content"
+    assert "全透明" in detail["message"] and "transparent" in detail["message"]
+    assert "滤斑" in detail["message"] and "speckle" in detail["message"]
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_oversized_png_header_returns_too_large_422(client, tmp_path):
+    ihdr = (65535).to_bytes(4, "big") + (65535).to_bytes(4, "big") + bytes([8, 2, 0, 0, 0])
+
+    def chunk(kind: bytes, payload: bytes) -> bytes:
+        return (
+            len(payload).to_bytes(4, "big") + kind + payload
+            + (zlib.crc32(kind + payload) & 0xFFFFFFFF).to_bytes(4, "big")
+        )
+
+    payload = (
+        b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
+        + chunk(b"IDAT", zlib.compress(b"\x00" * 16)) + chunk(b"IEND", b"")
+    )
+    response = client.post(
+        "/api/vectorize", files={"image": ("huge.png", payload, "image/png")},
+    )
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "vectorizer_image_too_large"
+    assert "缩小" in detail["message"] and "Reduce" in detail["message"]
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_native_unreadable_jpeg2000_named_jpg_falls_back_to_pillow(client):
+    try:
+        payload = _encode_image(_banded_rgb(), "JPEG2000")
+    except (OSError, ValueError, KeyError):
+        pytest.skip("Pillow JPEG2000 support is unavailable")
+    response = client.post(
+        "/api/vectorize", files={"image": ("photo.jpg", payload, "image/jpeg")},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["num_shapes"] > 0

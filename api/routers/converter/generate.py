@@ -2532,6 +2532,7 @@ async def convert_generate(
         ),
         "edit_projection": edit_projection,
         "preview_glb_path": preview_glb_path,
+        "preview_glb_signature": cache.get("preview_glb_signature"),
         "vector_parse_clip_cache_path": vector_parse_clip_cache_path,
         "material_source": session_material_source,
         "materials_dir": session_data.get("project_materials_dir"),

@@ -57,7 +57,12 @@ from config import OUTPUT_DIR, PrinterConfig
 from core.errors import CoreError
 from core.task_cancellation import TaskCancelled, check_task_cancelled, task_cancellation_scope
 from core.naming import generate_segmented_glb_filename
-from core.pipeline.s11_glb_preview import extract_color_contours, _resolve_kernel_choice, generate_segmented_glb
+from core.pipeline.s11_glb_preview import (
+    extract_color_contours,
+    _resolve_kernel_choice,
+    generate_segmented_glb,
+    preview_glb_input_signature,
+)
 from core.pipeline.vector_glb_preview import (
     build_vector_quick_preview_parts,
     coerce_preview_rgba,
@@ -951,6 +956,7 @@ def _run_glb_build_job(
                 cache_updates["glb_failure"] = None
                 cache_updates["glb_renderer"] = result.renderer
                 cache_updates["glb_fallback_reason"] = result.fallback_reason
+                cache_updates["preview_glb_signature"] = preview_glb_input_signature(build_cache)
                 # color_contours is populated as a side effect of
                 # generate_segmented_glb; re-expose it here so follow-up calls
                 # can pick up contour highlights without another round-trip.

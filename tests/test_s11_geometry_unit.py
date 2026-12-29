@@ -149,3 +149,27 @@ def test_wire_glb_has_clean_gold_and_crisp_shoulders(tmp_path, monkeypatch, mode
         np.testing.assert_allclose(shown.vertex_normals[shown.faces[:, corner]], shown.face_normals, atol=1e-6)
     np.testing.assert_array_equal(wire.triangles, baseline)
     assert (wire.visual.face_colors == [218, 165, 32, 255]).all()
+
+
+def test_preview_glb_reuse_requires_matching_signature_and_intact_file(tmp_path) -> None:
+    from core.pipeline import s11_glb_preview
+
+    path = tmp_path / "preview.glb"
+    path.write_bytes(b"glTF" + (2).to_bytes(4, "little") + (20).to_bytes(4, "little") + b"\x00" * 8)
+    ctx = {
+        "matched_rgb": np.full((2, 2, 3), 7, dtype=np.uint8),
+        "mask_solid": np.ones((2, 2), dtype=bool),
+        "pixel_scale": 0.5,
+        "layer_height_mm": 0.08,
+    }
+    signature = s11_glb_preview.preview_glb_input_signature(ctx)
+    ctx["preview_glb_signature"] = signature
+    assert s11_glb_preview.preview_glb_reuse_allowed(ctx, str(path))
+    ctx["matched_rgb"] = np.full((2, 2, 3), 8, dtype=np.uint8)
+    assert not s11_glb_preview.preview_glb_reuse_allowed(ctx, str(path))
+    ctx["matched_rgb"] = np.full((2, 2, 3), 7, dtype=np.uint8)
+    ctx["batch_preview"] = True
+    assert not s11_glb_preview.preview_glb_reuse_allowed(ctx, str(path))
+    path.write_bytes(b"broken")
+    ctx["batch_preview"] = False
+    assert not s11_glb_preview.preview_glb_reuse_allowed(ctx, str(path))

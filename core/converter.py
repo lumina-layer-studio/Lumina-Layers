@@ -388,6 +388,7 @@ def convert_image_to_3d(
     enable_inner_outline: bool | None = None,
     inner_outline_width: float = 2.0,
     target_height_mm: float | None = None,
+    preview_glb_signature: str | None = None,
 ) -> tuple[str | None, str | None, Image.Image | None, str, str | None]:
     """Main conversion function: Convert image to 3D model.
     主要转换函数：将图像转换为 3D 模型。
@@ -548,6 +549,7 @@ def convert_image_to_3d(
         "reuse_preview_analysis": reuse_preview_analysis,
         "cached_raster_pixel_scale": cached_raster_pixel_scale,
         "preview_glb_path": preview_glb_path,
+        "preview_glb_signature": preview_glb_signature,
         "vector_parse_clip_cache_path": vector_parse_clip_cache_path,
         "piece_boundary_geometry_path": piece_boundary_geometry_path,
         "disable_material_dilation": disable_material_dilation,
@@ -897,6 +899,7 @@ def generate_final_model(
     enable_inner_outline: bool | None = None,
     inner_outline_width: float = 2.0,
     target_height_mm: float | None = None,
+    preview_glb_signature: str | None = None,
 ) -> tuple[str | None, str | None, Image.Image | None, str, str | None]:
     """Wrapper function for generating final model.
     包装函数，用于生成最终模型。
@@ -1144,6 +1147,7 @@ def generate_final_model(
         export_transform_metadata=export_transform_metadata,
         export_only_3mf_path=export_only_3mf_path,
         managed_download=managed_download,
+        preview_glb_signature=preview_glb_signature,
     )
 
 

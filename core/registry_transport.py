@@ -11,9 +11,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 from api.structured_logging import get_logger
 from core.registry_catalog_cache import CatalogPageSuperseded, CatalogSnapshot
-from core.public_resources import (
-    PUBLIC_REGISTRY_URL, PUBLIC_REGISTRY_FALLBACK_URL, material_registry_url, is_static_catalog,
-)
+from core.public_resources import material_registry_url, is_static_catalog
 
 _Result = TypeVar("_Result")
 
@@ -83,8 +81,6 @@ def fallback_base(primary: str, family: str) -> str | None:
         material_primary = material_registry_url()
         if primary.rstrip("/") == material_primary:
             value = os.environ.get("LUMINA_MATERIAL_REGISTRY_FALLBACK_URL")
-    if value is None and primary.rstrip("/") == PUBLIC_REGISTRY_URL:
-        value = PUBLIC_REGISTRY_FALLBACK_URL
     fallback = (value or "").strip().rstrip("/")
     # A public fallback must not downgrade an HTTPS primary to remote HTTP.
     # Local HTTP endpoints remain usable as development primaries, but a

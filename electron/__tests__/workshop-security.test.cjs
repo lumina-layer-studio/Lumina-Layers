@@ -329,12 +329,10 @@ describe("Workshop desktop runtime security", () => {
     }
   });
 
-  it("rejects community pages when the contribution registry is the read-only mirror", () => {
-    for (const host of ["materials.luminastudio.com.cn", "MATERIALS.LUMINASTUDIO.COM.CN.:8443"]) {
-      const root = `https://${host}/`;
-      for (const route of ["#/submissions", "#/luts"]) {
-        assert.equal(resolveCommunityPageUrl(root + route, root + "api/material-registry/v1"), null);
-      }
+  it("rejects community pages when the contribution registry is a static catalog", () => {
+    const root = "https://lumina-layer-studio.github.io/Lumina-materials/public/v1/";
+    for (const route of ["#/submissions", "#/luts"]) {
+      assert.equal(resolveCommunityPageUrl(root + route, root.replace(/\/$/, "")), null);
     }
   });
 

@@ -81,14 +81,26 @@ def test_contribution_server_endpoint_uses_the_backend_env_file(tmp_path, monkey
     assert response.json() == {"server": registry}
 
 
-@pytest.mark.parametrize("host", ["materials.luminastudio.com.cn", "MATERIALS.LUMINASTUDIO.COM.CN.:8443"])
-def test_contribution_server_endpoint_rejects_read_only_mirror(monkeypatch, host):
-    monkeypatch.setenv("LUMINA_CONTRIBUTION_REGISTRY_URL", f"https://{host}/api/material-registry/v1")
+def test_contribution_server_endpoint_accepts_generic_registry_url(monkeypatch):
+    registry = "https://registry.example.invalid/api/material-registry/v1"
+    monkeypatch.setenv("LUMINA_CONTRIBUTION_REGISTRY_URL", registry)
+    app = FastAPI()
+    app.include_router(router)
+    response = TestClient(app).get("/api/contributions/connection/server", headers={"X-Lumina-Contribution": "1"})
+    assert response.status_code == 200
+    assert response.json() == {"server": registry}
+
+
+def test_contribution_server_endpoint_rejects_static_catalog(monkeypatch):
+    monkeypatch.setenv(
+        "LUMINA_CONTRIBUTION_REGISTRY_URL",
+        "https://lumina-layer-studio.github.io/Lumina-materials/public/v1",
+    )
     app = FastAPI()
     app.include_router(router)
     response = TestClient(app).get("/api/contributions/connection/server", headers={"X-Lumina-Contribution": "1"})
     assert response.status_code == 503
-    assert "read-only" in response.json()["detail"]
+    assert "invalid" in response.json()["detail"]
 
 
 def test_material_package_keeps_calibration_but_not_local_evidence(tmp_path, monkeypatch):

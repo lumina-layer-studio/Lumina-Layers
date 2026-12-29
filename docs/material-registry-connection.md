@@ -23,7 +23,7 @@ Lumina 的云端资料库分成两条并列能力：
 
 ## 服务地址
 
-源码默认读取 `https://lumina-layer-studio.github.io/Lumina-materials/public/v1`；`LUMINA_PUBLIC_CATALOG_URL` 可配置同格式静态镜像。打包层显式注入 `https://materials.luminastudio.com.cn/api/material-registry/v1`，读取 `official,community` 两个公开频道。该镜像不提供账号和投稿接口，当前官方读接口仍匿名开放。下面是自建实时服务的示例地址：
+源码默认读取 `https://lumina-layer-studio.github.io/Lumina-materials/public/v1`；`LUMINA_PUBLIC_CATALOG_URL` 可配置同格式静态镜像。打包层通过 `LUMINA_MATERIAL_REGISTRY_URL` 显式注入实时目录，并通过 `LUMINA_MATERIAL_REGISTRY_CHANNELS` 指定公开频道，示例为 `official,community`。只读静态目录不提供账号和投稿接口。下面是自建实时服务的示例地址：
 
 ```text
 https://registry.example.invalid/api/material-registry/v1

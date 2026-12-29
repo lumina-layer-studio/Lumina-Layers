@@ -189,6 +189,13 @@ def test_lut_stream_failure_discards_partial_before_fallback():
             package_url=PRIMARY + "/luts/packages/a.zip", headers={}, expected_bytes=5) == b"whole"
 
 
+def test_fallback_requires_explicit_environment_url(monkeypatch):
+    monkeypatch.delenv("LUMINA_MATERIAL_REGISTRY_FALLBACK_URL", raising=False)
+    monkeypatch.delenv("LUMINA_LUT_REGISTRY_FALLBACK_URL", raising=False)
+    assert fallback_base(PRIMARY, "MATERIAL") is None
+    assert fallback_base(PRIMARY, "LUT") is None
+
+
 def test_custom_lut_primary_does_not_inherit_material_fallback(monkeypatch):
     monkeypatch.setenv("LUMINA_LUT_REGISTRY_URL", "https://custom.test/registry")
     monkeypatch.delenv("LUMINA_LUT_REGISTRY_FALLBACK_URL")

@@ -76,7 +76,7 @@ LUT 保留 `.npy`、键控 `.json`、`.npz`、`.msgpack` 文件原始字节。�
 | 用途 | 默认地址 |
 | --- | --- |
 | 源码默认公开目录 | `https://lumina-layer-studio.github.io/Lumina-materials/public/v1` |
-| 打包版实时目录 | `https://materials.luminastudio.com.cn/api/material-registry/v1` |
+| 打包版实时目录 | 由发行层注入 `LUMINA_MATERIAL_REGISTRY_URL`，示例 `https://registry.example.invalid/api/material-registry/v1` |
 | 账号与投稿主站 | `https://dan5.shmx.top/api/material-registry/v1` |
 
 `LUMINA_CONTRIBUTION_REGISTRY_URL` 覆盖账号与互动主站；显式空值禁用这些功能。只允许 HTTPS，回环开发地址可用 HTTP。不继承读取令牌，不向镜像回退，不跟随投稿重定向。

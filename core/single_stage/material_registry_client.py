@@ -33,7 +33,7 @@ from core.errors import (
     CoreError, MaterialRegistryNetworkError, MaterialRegistryPackageError,
     MaterialRegistryProxyError, MaterialRegistryTimeoutError, MaterialSyncBusyError,
 )
-from core.public_resources import PUBLIC_REGISTRY_URL, material_registry_url, registry_read_token, is_static_catalog
+from core.public_resources import material_registry_url, registry_read_token, is_static_catalog
 from core.registry_catalog_cache import CatalogAccessDenied, CatalogSnapshot, catalog_source_scope
 from core.registry_transport import (
     RegistryProxyError,
@@ -194,7 +194,7 @@ def _normalize_material_registry_channels(
 ) -> list[str]:
     if channels is None:
         source = registry_url or material_registry_url()
-        defaults = "official,community" if source == PUBLIC_REGISTRY_URL or is_static_catalog(source) else "official"
+        defaults = "official,community" if is_static_catalog(source) else "official"
         raw_channels = defaults if is_static_catalog(source) else os.environ.get("LUMINA_MATERIAL_REGISTRY_CHANNELS", defaults)
         candidates = re.split(r"[,;\s]+", raw_channels)
     else:

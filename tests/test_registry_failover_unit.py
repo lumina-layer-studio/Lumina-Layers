@@ -9,7 +9,7 @@ from api.services import lut_registry_sync as lut
 from core.registry_transport import fallback_base, fetch_catalog, map_package_url
 from core.single_stage import material_files, material_registry_client
 from core import registry_transport
-from core.errors import MaterialRegistryNetworkError
+from core.errors import MaterialRegistryNetworkError, MaterialRegistryUnavailableError
 
 
 PRIMARY = "https://primary.test/api/material-registry/v1"
@@ -247,7 +247,9 @@ def test_private_credentials_never_reach_backup(monkeypatch, family, guard):
             with pytest.raises(lut.LutRegistryRemoteError):
                 lut.fetch_remote_catalog(client=client)
     is_package_read = family == "material" and guard in {"cookie", "auth", "header"}
-    assert [request.url.host for request in calls] == ["primary.test"] * (1 if is_package_read else 2)
+    # Package downloads retry transient 503 twice after the first failure.
+    expected_calls = 3 if is_package_read else 2
+    assert [request.url.host for request in calls] == ["primary.test"] * expected_calls
 
 
 @pytest.mark.parametrize("status,headers", [(429, {}), (503, {"retry-after": "30"})])
@@ -259,7 +261,8 @@ def test_catalog_does_not_retry_a_same_origin_rate_limit(monkeypatch, status, he
         calls.append(request)
         return httpx.Response(status, headers=headers)
 
-    with pytest.raises(MaterialRegistryNetworkError):
+    expected = MaterialRegistryUnavailableError if status == 503 else MaterialRegistryNetworkError
+    with pytest.raises(expected):
         material_registry_client.list_material_registry_catalog(transport=httpx.MockTransport(handle), use_cache=False)
     assert len(calls) == 1
 
@@ -438,3 +441,113 @@ def test_external_conditional_headers_disable_fallback_without_mutating_client(h
     assert supplied_headers == {header: condition}
     assert [request.url.host for request in calls] == ["primary.test", "primary.test"]
     assert all(request.headers[header] == condition for request in calls)
+
+
+def test_package_download_retries_a_transient_disconnect(tmp_path, monkeypatch):
+    monkeypatch.setattr(material_files, "TEMP_DIR", str(tmp_path))
+    monkeypatch.delenv("LUMINA_MATERIAL_REGISTRY_FALLBACK_URL", raising=False)
+    data = b"complete package"
+    calls = []
+
+    def handle(request):
+        calls.append(request)
+        if len(calls) == 1:
+            raise httpx.ConnectError("connection reset", request=request)
+        return httpx.Response(200, content=data)
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        path = material_registry_client._download_material_registry_package_to_tempfile(
+            client=client, package_url=PRIMARY + "/packages/a.zip", headers={},
+            expected_package_sha256=hashlib.sha256(data).hexdigest(), identity_label="m/r",
+            registry_url=PRIMARY,
+        )
+    assert path.read_bytes() == data
+    assert len(calls) == 2
+
+
+def test_package_download_stops_after_bounded_retries(tmp_path, monkeypatch):
+    monkeypatch.setattr(material_files, "TEMP_DIR", str(tmp_path))
+    monkeypatch.delenv("LUMINA_MATERIAL_REGISTRY_FALLBACK_URL", raising=False)
+    calls = []
+
+    def handle(request):
+        calls.append(request)
+        raise httpx.ConnectError("offline", request=request)
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        with pytest.raises(httpx.ConnectError):
+            material_registry_client._download_material_registry_package_to_tempfile(
+                client=client, package_url=PRIMARY + "/packages/a.zip", headers={},
+                expected_package_sha256="a" * 64, identity_label="m/r",
+                registry_url=PRIMARY,
+            )
+    assert len(calls) == 3
+
+
+def test_package_download_does_not_retry_http_404(tmp_path, monkeypatch):
+    monkeypatch.setattr(material_files, "TEMP_DIR", str(tmp_path))
+    monkeypatch.delenv("LUMINA_MATERIAL_REGISTRY_FALLBACK_URL", raising=False)
+    calls = []
+
+    def handle(request):
+        calls.append(request)
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        with pytest.raises(httpx.HTTPStatusError) as raised:
+            material_registry_client._download_material_registry_package_to_tempfile(
+                client=client, package_url=PRIMARY + "/packages/a.zip", headers={},
+                expected_package_sha256="a" * 64, identity_label="m/r",
+                registry_url=PRIMARY,
+            )
+    assert raised.value.response.status_code == 404
+    assert len(calls) == 1
+
+
+def test_truncated_download_is_not_reported_as_sha_mismatch(tmp_path, monkeypatch):
+    monkeypatch.setattr(material_files, "TEMP_DIR", str(tmp_path))
+    monkeypatch.delenv("LUMINA_MATERIAL_REGISTRY_FALLBACK_URL", raising=False)
+    calls = []
+
+    def handle(request):
+        calls.append(request)
+        return httpx.Response(200, content=b"partial", headers={"content-length": "32"})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        with pytest.raises(httpx.ReadError, match="truncated"):
+            material_registry_client._download_material_registry_package_to_tempfile(
+                client=client, package_url=PRIMARY + "/packages/a.zip", headers={},
+                expected_package_sha256="a" * 64, identity_label="m/r",
+                registry_url=PRIMARY,
+            )
+    assert len(calls) == 3
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_install_maps_package_404_and_sha_mismatch_separately(tmp_path, monkeypatch):
+    from core.errors import MaterialRegistryNotFoundError, MaterialRegistryPackageError
+
+    monkeypatch.setattr(material_files, "MATERIALS_DIR", str(tmp_path / "materials"))
+    monkeypatch.setattr(material_files, "TEMP_DIR", str(tmp_path / "tmp"))
+    package = b"not-the-expected-bytes"
+
+    def missing(request):
+        return httpx.Response(404)
+
+    with pytest.raises(MaterialRegistryNotFoundError):
+        material_registry_client.install_material_registry_package(
+            registry_url=PRIMARY, package_url=PRIMARY + "/packages/a.zip",
+            package_sha256="a" * 64, material_id="m", revision_id="r",
+            transport=httpx.MockTransport(missing), materials_dir=str(tmp_path / "materials"),
+        )
+
+    def intact_wrong_hash(request):
+        return httpx.Response(200, content=package, headers={"content-length": str(len(package))})
+
+    with pytest.raises(MaterialRegistryPackageError, match="sha256 mismatch"):
+        material_registry_client.install_material_registry_package(
+            registry_url=PRIMARY, package_url=PRIMARY + "/packages/a.zip",
+            package_sha256="a" * 64, material_id="m", revision_id="r",
+            transport=httpx.MockTransport(intact_wrong_hash),
+            materials_dir=str(tmp_path / "materials"),
+        )

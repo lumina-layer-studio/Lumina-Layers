@@ -93,4 +93,22 @@ describe("structured converter failures", () => {
     expect(failure.error).toContain("needs 2 material slots");
     expect(failure.error).toContain("template has 0");
   });
+
+  it("localizes material sync attribution codes in Chinese and English", () => {
+    const cases = [
+      ["material_registry_timeout", "连接云端耗材库超时。请检查网络或代理后重试。", "Connecting to the cloud material library timed out. Check the network or proxy and retry."],
+      ["material_registry_network", "无法连接云端耗材库。请检查网络或代理后重试。", "Could not connect to the cloud material library. Check the network or proxy and retry."],
+      ["material_registry_package_invalid", "耗材包完整性校验失败。请重新下载；若多次失败，请提交反馈。", "Material package integrity check failed. Download it again. If this keeps happening, send feedback."],
+      ["material_registry_entry_not_found", "远端没有找到该耗材条目。请刷新耗材目录后重试。", "The remote catalog does not contain this material entry. Refresh the material catalog and retry."],
+      ["material_registry_unavailable", "远端耗材服务暂时不可用。请稍后重试。", "The remote material service is temporarily unavailable. Try again later."],
+    ] as const;
+    useSettingsStore.setState({ language: "zh" });
+    for (const [code, zh] of cases) {
+      expect(converterFailure(httpError(502, { code, message: "server detail" })).error).toBe(zh);
+    }
+    useSettingsStore.setState({ language: "en" });
+    for (const [code, , en] of cases) {
+      expect(converterFailure(httpError(502, { code, message: "server detail" })).error).toBe(en);
+    }
+  });
 });

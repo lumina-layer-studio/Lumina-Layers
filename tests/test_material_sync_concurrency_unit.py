@@ -348,7 +348,7 @@ def test_authenticated_timeout_never_sends_credentials_to_backup(tmp_path, monke
             material_id="private", revision_id="rev1", materials_dir=str(tmp_path / "materials"),
             transport=httpx.MockTransport(handler),
         )
-    assert calls == [("registry.test", "Bearer synthetic-test-token")]
+    assert calls == [("registry.test", "Bearer synthetic-test-token")] * 3
 
 
 def test_total_deadline_bounds_both_sources_and_cleans_partial_files(tmp_path, monkeypatch, download_clock):

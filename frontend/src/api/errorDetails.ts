@@ -122,6 +122,8 @@ const STRUCTURED_DETAIL_TRANSLATION_KEYS: ReadonlyMap<string, string> = new Map(
   ["material_registry_timeout", "mat_sync_timeout_error"],
   ["material_sync_busy", "mat_sync_busy_error"],
   ["material_registry_package_invalid", "mat_sync_package_error"],
+  ["material_registry_package_not_found", "mat_sync_entry_missing"],
+  ["material_registry_entry_not_found", "mat_sync_entry_missing"],
   ["colorchecker_unavailable", "api_error_colorchecker_unavailable"],
   ["model_surface_selection_invalid", "api_error_surface_selection"],
   ["dynamic_material_preview_mismatch", "api_error_preview_expired"],

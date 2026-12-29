@@ -99,10 +99,12 @@ const resolveErrorMessage = (err: unknown, fallback: string): string =>
 
 const resolveInstallErrorMessage = (err: unknown, fallback: string): string => {
   if (
-    readApiErrorStatus(err) === 422
+    (readApiErrorStatus(err) === 422 || readApiErrorStatus(err) === 404)
     && readApiErrorDetail(err) === MATERIAL_REGISTRY_STALE_INSTALL_DETAIL
   ) {
-    return fallback;
+    return apiErrorToVisibleMessage({
+      response: { status: 404, data: { detail: { code: "material_registry_entry_not_found" } } },
+    }, fallback);
   }
   return apiErrorToVisibleMessage(err, fallback);
 };

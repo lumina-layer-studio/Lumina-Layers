@@ -1775,8 +1775,10 @@ def test_material_sync_install_from_registry_rejects_package_not_in_catalog(
         headers=_AUTH_HEADERS,
     )
 
-    assert response.status_code == 422
-    assert "current material registry catalog" in response.json()["detail"]
+    assert response.status_code == 404
+    detail = response.json()["detail"]
+    assert detail["code"] == "material_registry_entry_not_found" and detail["recoverable"] is True
+    assert "current material registry catalog" not in response.text
     assert install_called is False
 
 
@@ -1991,7 +1993,9 @@ def test_material_sync_install_from_registry_rejects_missing_catalog_entry_witho
         },
     )
 
-    assert response.status_code == 422
+    assert response.status_code == 404
+    detail = response.json()["detail"]
+    assert detail["code"] == "material_registry_entry_not_found" and detail["recoverable"] is True
 
 
 def test_install_material_registry_package_imports_only_selected_material(
@@ -3808,3 +3812,73 @@ def test_refresh_material_sync_from_registry_waits_for_a_real_owner(tmp_path, mo
             with pytest.raises(MaterialSyncBusyError):
                 future.result(timeout=2)
     assert requests == []
+
+
+def test_material_sync_catalog_unexpected_error_returns_structured_500(monkeypatch) -> None:
+    def _boom(**_: object) -> dict[str, object]:
+        raise TypeError("catalog exploded")
+
+    monkeypatch.setattr("api.routers.material_sync.list_material_registry_catalog", _boom)
+    response = _client().get("/api/material-sync/catalog")
+    assert response.status_code == 500
+    detail = response.json()["detail"]
+    assert detail["code"] == "internal_processing_error"
+    assert detail["stage"] == "material_sync"
+    assert "catalog exploded" not in response.text
+
+
+@pytest.mark.parametrize(
+    ("failure", "status", "code"),
+    [
+        (httpx.ConnectError("offline"), 502, "material_registry_network"),
+        (httpx.ReadTimeout("slow"), 504, "material_registry_timeout"),
+        (
+            httpx.HTTPStatusError(
+                "missing",
+                request=httpx.Request("GET", "https://registry.invalid/packages/a.zip"),
+                response=httpx.Response(404),
+            ),
+            404,
+            "material_registry_package_not_found",
+        ),
+        (
+            httpx.HTTPStatusError(
+                "unavailable",
+                request=httpx.Request("GET", "https://registry.invalid/packages/a.zip"),
+                response=httpx.Response(503),
+            ),
+            502,
+            "material_registry_unavailable",
+        ),
+    ],
+)
+def test_install_from_registry_classifies_download_http_failures(
+    monkeypatch, failure: Exception, status: int, code: str,
+) -> None:
+    from core.single_stage.material_registry_client import _classify_material_registry_http_error
+
+    classified = _classify_material_registry_http_error(failure)
+
+    def _fake_install(**_: object) -> dict[str, object]:
+        raise classified
+
+    monkeypatch.setattr(
+        "api.routers.material_sync.list_material_registry_catalog",
+        _registry_install_catalog,
+    )
+    monkeypatch.setattr(
+        "api.routers.material_sync.install_material_registry_package",
+        _fake_install,
+    )
+    response = _client().post(
+        "/api/material-sync/install-from-registry",
+        json={
+            "package_url": "/v1/packages/material_package.zip",
+            "package_sha256": "a" * 64,
+            "material_id": "mat_cloud_test",
+            "revision_id": "rev_cloud_test",
+        },
+    )
+    assert response.status_code == status
+    detail = response.json()["detail"]
+    assert detail["code"] == code and detail["recoverable"] is True

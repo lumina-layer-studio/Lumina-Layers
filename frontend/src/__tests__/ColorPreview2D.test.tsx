@@ -1612,7 +1612,7 @@ describe('ColorPreview2D hover inspector', () => {
   });
 
   it('stops requestAnimationFrame spinning when selection is empty or in the blink rest window', () => {
-    let nowMs = 2500;
+    const nowMs = 2500;
     let rafId = 0;
     const rafCallbacks = new Map<number, FrameRequestCallback>();
     const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => nowMs);

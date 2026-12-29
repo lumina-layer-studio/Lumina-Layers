@@ -228,18 +228,23 @@ def _pillow_png_handoff(
 
     try:
         img = Image.open(image_path)
-    except (UnidentifiedImageError, Image.DecompressionBombError, OSError):
+    except Image.DecompressionBombError:
+        raise
+    except (UnidentifiedImageError, OSError):
         return None
 
     with img:
         try:
             img.load()
-        except (Image.DecompressionBombError, OSError, SyntaxError):
+        except Image.DecompressionBombError:
+            raise
+        except (OSError, SyntaxError):
             return None
         if img.mode.startswith("I;16") and img.mode != "I;16":
             img = img.convert("I").convert("I;16")
         elif img.mode not in _PNG_NATIVE_MODES:
-            img = img.convert("RGBA" if "A" in img.getbands() else "RGB")
+            has_alpha = "A" in img.getbands() or "transparency" in img.info
+            img = img.convert("RGBA" if has_alpha else "RGB")
         fd, png_path = tempfile.mkstemp(suffix=".png", dir=temp_dir)
         try:
             os.close(fd)

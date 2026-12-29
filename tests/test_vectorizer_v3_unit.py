@@ -103,6 +103,7 @@ def test_corrupt_png_returns_reexport_guidance(client, tmp_path):
     (ValueError("invalid encoded image size"), 422),
     (RuntimeError("OpenCV: pixels <= CV_IO_MAX_IMAGE_PIXELS"), 422),
     (ValueError("encoded image exceeds decoder size limit"), 422),
+    (Image.DecompressionBombError("Image size exceeds limit of 178956970 pixels, could be decompression bomb DOS attack."), 422),
     (ValueError("image width and height must be positive"), 422),
     (SyntaxError("broken PNG file (bad header checksum in b'IDAT')"), 422),
     (zlib.error("Error -3 while decompressing data: incorrect data check"), 422),
@@ -442,6 +443,7 @@ def test_fully_transparent_png_returns_empty_content_422(client, tmp_path):
     detail = response.json()["detail"]
     assert detail["code"] == "vectorizer_empty_content"
     assert "全透明" in detail["message"] and "transparent" in detail["message"]
+    assert "滤斑" in detail["message"] and "speckle" in detail["message"]
     assert list(tmp_path.iterdir()) == []
 
 

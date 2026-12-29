@@ -5849,6 +5849,18 @@ export const translations: Record<string, TranslationEntry> = {
     zh: "无法读取图片。请从原图重新导出 PNG 后再试。",
     en: "The image could not be read. Please re-export the original as PNG and try again.",
   },
+  "vec.empty_content": {
+    zh: "图片没有可矢量化的可见内容。请换一张非全透明、包含图形的图片，或调低滤斑等过滤参数后再试。",
+    en: "The image has no visible content to vectorize. Upload a non-transparent image that contains artwork, or lower filter settings such as speckle removal and try again.",
+  },
+  "vec.image_too_large": {
+    zh: "图片像素尺寸过大，无法安全处理。请缩小图片分辨率后重新上传。",
+    en: "The image dimensions are too large to process safely. Reduce the image resolution and upload it again.",
+  },
+  "vec.image_too_small": {
+    zh: "图片尺寸过小，无法矢量化。请上传宽高均大于 0 的图片。",
+    en: "The image is too small to vectorize. Upload an image whose width and height are greater than 0.",
+  },
   "vec.svg_input_hint": {
     zh: "SVG 已经是矢量图，请在「图像转换」中直接上传。",
     en: "SVG is already a vector format. Upload this file directly in Converter.",

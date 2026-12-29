@@ -15,7 +15,7 @@ import zlib
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from PIL import UnidentifiedImageError
+from PIL import Image, UnidentifiedImageError
 from pydantic import ValidationError
 
 from api.dependencies import get_file_registry, get_worker_pool
@@ -65,9 +65,9 @@ VECTORIZER_EMPTY_CONTENT_DETAIL = {
     "stage": "vectorizer",
     "recoverable": True,
     "message": (
-        "图片没有可矢量化的可见内容。请换一张非全透明、包含图形的图片后再试。 / "
+        "图片没有可矢量化的可见内容。请换一张非全透明、包含图形的图片，或调低滤斑等过滤参数后再试。 / "
         "The image has no visible content to vectorize. "
-        "Upload a non-transparent image that contains artwork and try again."
+        "Upload a non-transparent image that contains artwork, or lower filter settings such as speckle removal and try again."
     ),
 }
 VECTORIZER_IMAGE_TOO_SMALL_DETAIL = {
@@ -100,6 +100,8 @@ _TOO_LARGE_MARKERS = (
     "cv_io_max_image_pixels",
     "cv_io_max_image_width",
     "cv_io_max_image_height",
+    "decompression bomb",
+    "exceeds limit",
 )
 log = get_logger(__name__)
 
@@ -129,6 +131,8 @@ def _is_image_decode_error(exc: Exception) -> bool:
 
 
 def _is_image_too_large_error(exc: Exception) -> bool:
+    if isinstance(exc, Image.DecompressionBombError):
+        return True
     message = str(exc).strip().lower()
     return any(marker in message for marker in _TOO_LARGE_MARKERS)
 

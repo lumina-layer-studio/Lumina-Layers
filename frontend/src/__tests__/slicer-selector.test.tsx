@@ -449,8 +449,34 @@ describe("SlicerSelector settings linkage", () => {
       await openGenerateMaterialDialog();
       const dialog = within(screen.getByRole("dialog"));
       expect(dialog.getByRole("button", { name: "确认并继续生成" })).toBeDisabled();
-      expect(dialog.getAllByText("当前耗材预设组合没有共同兼容的打印板。请调整耗材预设或设备后重试。").length).toBeGreaterThan(0);
+      expect(dialog.getAllByText("当前耗材预设组合没有共同兼容的打印板。请调整耗材预设或设备后重试。")).toHaveLength(1);
       expect(fetchExportMaterialSelection).toHaveBeenCalledOnce();
+    });
+
+    it("resyncs the selected plate when a refresh keeps the same build_plate_uid", async () => {
+      useSlicerStore.setState({ slicers: [], selectedSlicerId: null });
+      const opened = {
+        ...readyMaterialSelection,
+        ready: false,
+        materials: materialSelection.materials,
+        build_plates: [texturedPlate, smoothPlate],
+      };
+      const readyOnTextured = {
+        ...readyMaterialSelection,
+        build_plates: [texturedPlate, smoothPlate],
+      };
+      vi.mocked(fetchExportMaterialSelection)
+        .mockResolvedValueOnce(opened)
+        .mockResolvedValueOnce(readyOnTextured)
+        .mockResolvedValueOnce({ ...readyOnTextured });
+      await openGenerateMaterialDialog();
+      const dialog = within(screen.getByRole("dialog"));
+      const confirm = await confirmMaterialSelection();
+      expect(confirm).toBeEnabled();
+      fireEvent.click(dialog.getByRole("combobox", { name: "兼容打印板" }));
+      fireEvent.click(await screen.findByRole("option", { name: "Smooth PEI" }));
+      await waitFor(() => expect(dialog.getByRole("combobox", { name: "兼容打印板" })).toHaveTextContent("Textured PEI"));
+      expect(dialog.getByRole("button", { name: "确认并继续生成" })).toBeEnabled();
     });
 
     it("does not refresh again when the default plate is already compatible", async () => {

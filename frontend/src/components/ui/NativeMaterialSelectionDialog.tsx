@@ -87,7 +87,7 @@ function MaterialSelectionContent({ selection, isEditing }: {
     const saved = scopedNativeFilamentProfiles(state, resolveConverterSettings(state, useSettingsStore.getState()));
     return profilesFromSelection(selection, saved ?? {});
   });
-  const syncedPlateUid = useRef(selection.build_plate_uid);
+  const syncedSelection = useRef(selection);
   const fallbackRefreshKey = useRef<string | null>(null);
   const plate = selection.build_plates.find((row) => row.id === plateId);
   const plateUid = plate?.build_plate_uid ?? selection.build_plate_uid;
@@ -96,20 +96,18 @@ function MaterialSelectionContent({ selection, isEditing }: {
   const canApply = !isChecking && !selectionError && selection.ready &&
     Boolean(plate?.compatible) && plateUid === selection.build_plate_uid;
   const confirmBlockedReason = templateManaged || canApply || isChecking || selectionError
+    || compatiblePlates.length === 0 || globalIssues.length > 0
     ? null
-    : compatiblePlates.length === 0
-      ? t("native_material_no_compatible_plate")
-      : !plate?.compatible || plateUid !== selection.build_plate_uid
-        ? t("native_material_plate_selection_pending")
-        : t("native_material_confirm_blocked");
+    : !plate?.compatible || plateUid !== selection.build_plate_uid
+      ? t("native_material_plate_selection_pending")
+      : t("native_material_confirm_blocked");
 
   useTopModalEscape(true, cancelSelection);
 
   useEffect(() => {
-    if (syncedPlateUid.current === selection.build_plate_uid) return;
-    syncedPlateUid.current = selection.build_plate_uid;
-    const nextId = plateIdMatchingUid(selection);
-    if (nextId) setPlateId(nextId);
+    if (syncedSelection.current === selection) return;
+    syncedSelection.current = selection;
+    setPlateId(plateIdMatchingUid(selection));
   }, [selection]);
 
   useEffect(() => {

@@ -131,7 +131,7 @@ export default function MaterialCloudSyncPanel({ initialPersonalFilter = "all", 
   };
 
   const entries = view.kind === "entries" ? view.entries : [];
-  useCatalogHealth("materials", !catalog.isLoading && view.kind === "entries" && !catalog.isNotConfigured, catalog.cached, catalog.fetchedAt, catalog.error);
+  useCatalogHealth("materials", !catalog.isLoading && view.kind === "entries" && !catalog.isNotConfigured, catalog.cached, catalog.fetchedAt, catalog.catalogRefreshFailed ? catalog.error : null);
   useResourceActivity("materials", entries.map((entry) => entry.material_id));
   const restricted = catalog.status?.restricted_directories ?? [];
   const findingAliases = Boolean(catalog.searchQuery.trim() && catalog.isFullCatalogLoading);
@@ -155,7 +155,7 @@ export default function MaterialCloudSyncPanel({ initialPersonalFilter = "all", 
     </ResourceCatalogToolbar>}
     notices={<>{restricted.length > 0 && <StatusBanner tone="warning">
       {t("mat_sync_access_denied").replace("{count}", String(restricted.length))} {restricted.join(", ")}
-    </StatusBanner>}{catalog.error && <StatusBanner data-testid="material-cloud-sync-error" tone="error" action={<div className="flex flex-wrap items-center gap-2">{offlineAction}<CloseButton label={t("mat_sync_dismiss_btn")} onClick={catalog.dismissError} /></div>}>{catalog.error}</StatusBanner>}{catalog.cached && <StatusBanner tone="info" action={!catalog.error ? offlineAction : undefined}>{t("resources_cached_catalog")}{catalogCheckedTime(catalog.fetchedAt, lang) && <span className="mt-1 block text-xs">{t("resources_source_checked_at")} · {catalogCheckedTime(catalog.fetchedAt, lang)}</span>}</StatusBanner>}{catalog.error && entries.length > 0 && <StatusBanner tone="info">{t("resources_previous_catalog")}</StatusBanner>}
+    </StatusBanner>}{catalog.error && <StatusBanner data-testid="material-cloud-sync-error" tone="error" action={<div className="flex flex-wrap items-center gap-2">{offlineAction}<CloseButton label={t("mat_sync_dismiss_btn")} onClick={catalog.dismissError} /></div>}>{catalog.error}</StatusBanner>}{catalog.cached && <StatusBanner tone="info" action={!catalog.error ? offlineAction : undefined}>{t("resources_cached_catalog")}{catalogCheckedTime(catalog.fetchedAt, lang) && <span className="mt-1 block text-xs">{t("resources_source_checked_at")} · {catalogCheckedTime(catalog.fetchedAt, lang)}</span>}</StatusBanner>}{catalog.catalogRefreshFailed && !catalog.cached && entries.length > 0 && <StatusBanner tone="info">{t("resources_previous_catalog")}</StatusBanner>}
       {catalog.searchQuery.trim() && catalog.isFullCatalogLoading && <StatusBanner tone="info">{t("cloud_library_loading_index")}</StatusBanner>}
       <CommunityNotice kind="materials" ids={entries.map((entry) => entry.material_id)} />
       {catalog.aliasLookupFailed && <StatusBanner tone="warning" action={<Button label={t("resources_retry")} onClick={catalog.retryFullCatalog} />}>{t("resources_alias_search_partial")}</StatusBanner>}

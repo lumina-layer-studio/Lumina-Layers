@@ -781,8 +781,8 @@ export const translations: Record<string, TranslationEntry> = {
     en: "Could not find the material catalog (HTTP 404). Check the catalog address in Source Settings and retry.",
   },
   api_error_registry_unavailable: {
-    zh: "耗材服务暂不可用，请检查网络连接或来源地址后重试。",
-    en: "The material catalog service is temporarily unavailable. Check your connection or source address and retry.",
+    zh: "远端耗材服务暂时不可用。请稍后重试。",
+    en: "The remote material service is temporarily unavailable. Try again later.",
   },
   api_error_out_of_memory: {
     zh: "当前任务所需内存超出可用上限。请适当调小目标尺寸、降低像素密度，或关闭其他占内存的程序后重试。",
@@ -6786,16 +6786,20 @@ export const translations: Record<string, TranslationEntry> = {
     en: "The system proxy could not connect to the cloud LUT library. Check your proxy settings. If you run from source with a SOCKS proxy, install httpx[socks] and try again.",
   },
   mat_sync_network_error: {
-    zh: "耗材下载连接失败，请检查网络后重试。",
-    en: "Material download failed; check your network and retry.",
+    zh: "无法连接云端耗材库。请检查网络或代理后重试。",
+    en: "Could not connect to the cloud material library. Check the network or proxy and retry.",
   },
   mat_sync_timeout_error: {
-    zh: "耗材下载连接超时，请检查网络后重试。",
-    en: "Material download timed out; check your network and retry.",
+    zh: "连接云端耗材库超时。请检查网络或代理后重试。",
+    en: "Connecting to the cloud material library timed out. Check the network or proxy and retry.",
   },
   mat_sync_package_error: {
-    zh: "耗材包完整性校验失败，请重新下载。",
-    en: "Material package validation failed; download it again.",
+    zh: "耗材包完整性校验失败。请重新下载；若多次失败，请提交反馈。",
+    en: "Material package integrity check failed. Download it again. If this keeps happening, send feedback.",
+  },
+  mat_sync_entry_missing: {
+    zh: "远端没有找到该耗材条目。请刷新耗材目录后重试。",
+    en: "The remote catalog does not contain this material entry. Refresh the material catalog and retry.",
   },
   mat_sync_history_hint: { zh: "按本地安装时间查看版本，选择要恢复的版本。", en: "Versions are listed by local installation date. Select a version to restore." },
   mat_sync_history_unknown_date: { zh: "日期未知", en: "Date unknown" },

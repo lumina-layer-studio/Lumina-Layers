@@ -65,6 +65,14 @@ MATERIAL_REGISTRY_URL_NOT_CONFIGURED_DETAIL = "Material registry URL is not conf
 MATERIAL_REGISTRY_PACKAGE_NOT_IN_CATALOG_DETAIL = (
     "Selected material registry package is not in current material registry catalog"
 )
+MATERIAL_REGISTRY_ENTRY_NOT_FOUND_DETAIL = {
+    "code": "material_registry_entry_not_found",
+    "message": (
+        "The selected material is not in the current catalog. "
+        "Refresh the material catalog and try again."
+    ),
+    "recoverable": True,
+}
 
 
 def _raise_material_sync_error(
@@ -277,6 +285,22 @@ async def material_sync_catalog(
             status_code=500,
             detail=MATERIAL_SYNC_CATALOG_UNAVAILABLE_DETAIL,
         )
+    except Exception as exc:
+        log.exception(
+            "Material registry catalog query failed unexpectedly",
+            extra={
+                "event": "material_sync_catalog_failed",
+                "error_type": type(exc).__name__,
+                "error_message": str(exc),
+            },
+        )
+        mapped = internal_processing_error("material_sync")
+        _raise_material_sync_error(
+            event="material_sync_catalog_failed",
+            exc=exc,
+            status_code=mapped.status_code,
+            detail=mapped.detail,
+        )
 
     response = MaterialRegistryCatalogResponse(**catalog)
     log.info(
@@ -397,13 +421,18 @@ async def material_sync_install_from_registry(
             status_code=mapped.status_code, detail=mapped.detail,
         )
     except ValueError as exc:
+        missing_entry = str(exc) == MATERIAL_REGISTRY_PACKAGE_NOT_IN_CATALOG_DETAIL
         _raise_material_sync_error(
             event="material_sync_install_from_registry_failed",
             exc=exc,
-            status_code=422,
-            detail=_material_sync_value_error_detail(
-                exc,
-                fallback=MATERIAL_SYNC_INSTALL_UNAVAILABLE_DETAIL,
+            status_code=404 if missing_entry else 422,
+            detail=(
+                MATERIAL_REGISTRY_ENTRY_NOT_FOUND_DETAIL
+                if missing_entry
+                else _material_sync_value_error_detail(
+                    exc,
+                    fallback=MATERIAL_SYNC_INSTALL_UNAVAILABLE_DETAIL,
+                )
             ),
             material_id=payload.material_id,
             revision_id=payload.revision_id,

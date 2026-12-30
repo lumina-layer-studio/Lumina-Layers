@@ -409,9 +409,12 @@ describe("MaterialCloudSyncPanel", () => {
 
   it.each([
     ["material_sync_busy", 409, "耗材库正在入库，请稍候重试。"],
-    ["material_registry_network", 502, "耗材下载连接失败，请检查网络后重试。"],
-    ["material_registry_timeout", 504, "耗材下载连接超时，请检查网络后重试。"],
-    ["material_registry_package_invalid", 422, "耗材包完整性校验失败，请重新下载。"],
+    ["material_registry_network", 502, "无法连接云端耗材库。请检查网络或代理后重试。"],
+    ["material_registry_timeout", 504, "连接云端耗材库超时。请检查网络或代理后重试。"],
+    ["material_registry_package_invalid", 422, "耗材包完整性校验失败。请重新下载；若多次失败，请提交反馈。"],
+    ["material_registry_package_not_found", 404, "远端没有找到该耗材条目。请刷新耗材目录后重试。"],
+    ["material_registry_entry_not_found", 404, "远端没有找到该耗材条目。请刷新耗材目录后重试。"],
+    ["material_registry_unavailable", 502, "远端耗材服务暂时不可用。请稍后重试。"],
   ])("explains %s without blaming the package for a connection failure", async (code, status, message) => {
     vi.mocked(installMaterialRegistryCatalogEntry).mockRejectedValueOnce({
       response: { status, data: { detail: { code, message: "server detail" } } },
@@ -424,7 +427,8 @@ describe("MaterialCloudSyncPanel", () => {
 
   it.each([
     ["material_registry_proxy", "无法通过系统代理连接云端耗材库。请检查代理设置；如果从源码运行并使用 SOCKS 代理，请安装 httpx[socks] 后重试。"],
-    ["material_registry_network", "耗材下载连接失败，请检查网络后重试。"],
+    ["material_registry_network", "无法连接云端耗材库。请检查网络或代理后重试。"],
+    ["material_registry_timeout", "连接云端耗材库超时。请检查网络或代理后重试。"],
   ])("shows the localized %s message when the catalog refresh fails", async (code, message) => {
     render(<MaterialCloudSyncPanel />);
     expect(await screen.findByText("Silk PETG")).toBeInTheDocument();
@@ -453,7 +457,7 @@ describe("MaterialCloudSyncPanel", () => {
     expect(screen.queryByTestId("material-cloud-sync-error")).not.toBeInTheDocument();
   });
 
-  it("uses install fallback when the selected cloud package is stale", async () => {
+  it("asks to refresh the catalog when the selected cloud package is stale", async () => {
     const staleCatalogDetail =
       "Selected material registry package is not in current material registry catalog";
     vi.mocked(installMaterialRegistryCatalogEntry).mockRejectedValueOnce(
@@ -468,9 +472,20 @@ describe("MaterialCloudSyncPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: /下载到本地|download/i }));
 
     const banner = await screen.findByTestId("material-cloud-sync-error");
-    expect(banner).toHaveTextContent(/耗材下载失败|Material download failed/i);
+    expect(banner).toHaveTextContent("远端没有找到该耗材条目。请刷新耗材目录后重试。");
     expect(banner).not.toHaveTextContent(staleCatalogDetail);
     expect(banner).not.toHaveTextContent("Request failed with status code 422");
+  });
+
+  it("does not show a catalog refresh failure after a single material install fails", async () => {
+    vi.mocked(installMaterialRegistryCatalogEntry).mockRejectedValueOnce({
+      response: { status: 422, data: { detail: { code: "material_registry_package_invalid", message: "server detail" } } },
+    });
+    render(<MaterialCloudSyncPanel />);
+    expect(await screen.findByText("Silk PETG")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /下载到本地|download/i }));
+    expect(await screen.findByTestId("material-cloud-sync-error")).toHaveTextContent("耗材包完整性校验失败。请重新下载；若多次失败，请提交反馈。");
+    expect(screen.queryByText(/当前显示上次缓存的目录/)).not.toBeInTheDocument();
   });
 
   it("reloads the cloud catalog without exposing an official password", async () => {

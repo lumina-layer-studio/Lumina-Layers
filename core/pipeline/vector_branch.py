@@ -24,6 +24,7 @@ Public callables (re-exported by ``coordinator`` for backward compatibility):
 from __future__ import annotations
 
 import inspect
+import logging
 import math
 import os
 import time
@@ -1240,29 +1241,30 @@ def _run_vector_preview_branch(ctx: dict) -> dict:
             pixels_per_mm=10.0,
         )
         preview_timing["build_preview_cache_s"] = time.perf_counter() - t0
-        _emit_vector_diag(
-            extra={
-                "event": "vector_diag_preview_material_matrix_layer0",
-                "stage": "preview_material_matrix",
-                "material_matrix": _layer0_channel_histogram(
-                    raster_cache.get("material_matrix"),
-                    raster_cache.get("mask_solid"),
-                ),
-                "shape_recipe0": _shape_recipe0_histogram(
-                    getattr(analysis, "matched_shapes", []) or []
-                ),
-            },
-        )
-        _emit_vector_diag(
-            extra={
-                "event": "vector_diag_stage_a_preview_per_layer_channel",
-                "stage": "preview_material_matrix",
-                "material_matrix": _per_layer_channel_histogram(
-                    raster_cache.get("material_matrix"),
-                    raster_cache.get("mask_solid"),
-                ),
-            },
-        )
+        if log.isEnabledFor(logging.DEBUG):
+            _emit_vector_diag(
+                extra={
+                    "event": "vector_diag_preview_material_matrix_layer0",
+                    "stage": "preview_material_matrix",
+                    "material_matrix": _layer0_channel_histogram(
+                        raster_cache.get("material_matrix"),
+                        raster_cache.get("mask_solid"),
+                    ),
+                    "shape_recipe0": _shape_recipe0_histogram(
+                        getattr(analysis, "matched_shapes", []) or []
+                    ),
+                },
+            )
+            _emit_vector_diag(
+                extra={
+                    "event": "vector_diag_stage_a_preview_per_layer_channel",
+                    "stage": "preview_material_matrix",
+                    "material_matrix": _per_layer_channel_histogram(
+                        raster_cache.get("material_matrix"),
+                        raster_cache.get("mask_solid"),
+                    ),
+                },
+            )
 
         # Diagnostic: material-archive vector + preview-colour-drift
         # triage helper. Logs, per unique (source fill -> query -> matched RGB)
@@ -1665,7 +1667,7 @@ def _run_vector_branch(ctx: dict) -> dict:
                     )
 
                 # Diagnostic 2/4: material_matrix loaded from disk (post pad).
-                if cached_material_matrix is not None:
+                if cached_material_matrix is not None and log.isEnabledFor(logging.DEBUG):
                     _emit_vector_diag(
                         extra={
                             "event": "vector_diag_generate_loaded_material_matrix_layer0",
@@ -1726,18 +1728,19 @@ def _run_vector_branch(ctx: dict) -> dict:
                         ] = metric_type(metric_value)
                 # Diagnostic 3/4: shape recipe[0] distribution after
                 # apply_matched_rgb_overrides_to_analysis.
-                _emit_vector_diag(
-                    extra={
-                        "event": "vector_diag_after_matched_rgb_overrides_recipe0",
-                        "stage": "after_apply_matched_rgb_overrides",
-                        "shapes_rewritten": int(rewritten),
-                        "analysis_num_layers": int(getattr(analysis, "num_layers", 0) or 0),
-                        "material_base_channel_idx": int(ctx.get("material_base_channel_idx", -1)),
-                        **_shape_recipe0_histogram(
-                            getattr(analysis, "matched_shapes", []) or []
-                        ),
-                    }
-                )
+                if log.isEnabledFor(logging.DEBUG):
+                    _emit_vector_diag(
+                        extra={
+                            "event": "vector_diag_after_matched_rgb_overrides_recipe0",
+                            "stage": "after_apply_matched_rgb_overrides",
+                            "shapes_rewritten": int(rewritten),
+                            "analysis_num_layers": int(getattr(analysis, "num_layers", 0) or 0),
+                            "material_base_channel_idx": int(ctx.get("material_base_channel_idx", -1)),
+                            **_shape_recipe0_histogram(
+                                getattr(analysis, "matched_shapes", []) or []
+                            ),
+                        }
+                    )
 
                 # Reuse the already-generated 2D preview (matched_rgb + mask_solid)
                 # as the 3MF cover thumbnail before releasing the mmap cache arrays.
@@ -1877,19 +1880,20 @@ def _run_vector_branch(ctx: dict) -> dict:
 
                     # Diagnostic 4/4: shape recipe[0] distribution after
                     # apply_recipe_overrides_to_analysis.
-                    _emit_vector_diag(
-                        extra={
-                            "event": "vector_diag_after_recipe_overrides_recipe0",
-                            "stage": "after_apply_recipe_overrides",
-                            "analysis_num_layers": int(getattr(analysis, "num_layers", 0) or 0),
-                            "base_channel_idx": int(base_channel_idx),
-                            "override_region_count": len(vector_region_masks),
-                            "override_count": len(recipe_overrides),
-                            **_shape_recipe0_histogram(
-                                getattr(analysis, "matched_shapes", []) or []
-                            ),
-                        }
-                    )
+                    if log.isEnabledFor(logging.DEBUG):
+                        _emit_vector_diag(
+                            extra={
+                                "event": "vector_diag_after_recipe_overrides_recipe0",
+                                "stage": "after_apply_recipe_overrides",
+                                "analysis_num_layers": int(getattr(analysis, "num_layers", 0) or 0),
+                                "base_channel_idx": int(base_channel_idx),
+                                "override_region_count": len(vector_region_masks),
+                                "override_count": len(recipe_overrides),
+                                **_shape_recipe0_histogram(
+                                    getattr(analysis, "matched_shapes", []) or []
+                                ),
+                            }
+                        )
                 except COORDINATOR_HANDLED_ERRORS as exc:
                     log.warning(
                         "Vector recipe override application failed",
@@ -1960,44 +1964,45 @@ def _run_vector_branch(ctx: dict) -> dict:
                     build_mesh_kwargs[relief_key] = ctx.get(relief_key)
 
         # Diagnostic 8/8: sample recipes about to enter build_mesh.
-        recipe_samples = []
-        for sample_idx, sample_shape in enumerate(
-            getattr(analysis, "matched_shapes", []) or []
-        ):
-            if len(recipe_samples) >= 24:
-                break
-            sample_geom = sample_shape.get("geometry") if isinstance(sample_shape, dict) else None
-            if sample_geom is None or getattr(sample_geom, "is_empty", False):
-                continue
-            try:
-                sample_area = float(sample_geom.area)
-            except (AttributeError, TypeError, ValueError):
-                sample_area = 0.0
-            sample_recipe = sample_shape.get("recipe") if isinstance(sample_shape, dict) else None
-            recipe_samples.append(
-                {
-                    "shape_idx": int(sample_idx),
-                    "area": round(sample_area, 3),
-                    "recipe": [int(v) for v in sample_recipe] if sample_recipe else None,
-                }
+        if log.isEnabledFor(logging.DEBUG):
+            recipe_samples = []
+            for sample_idx, sample_shape in enumerate(
+                getattr(analysis, "matched_shapes", []) or []
+            ):
+                if len(recipe_samples) >= 24:
+                    break
+                sample_geom = sample_shape.get("geometry") if isinstance(sample_shape, dict) else None
+                if sample_geom is None or getattr(sample_geom, "is_empty", False):
+                    continue
+                try:
+                    sample_area = float(sample_geom.area)
+                except (AttributeError, TypeError, ValueError):
+                    sample_area = 0.0
+                sample_recipe = sample_shape.get("recipe") if isinstance(sample_shape, dict) else None
+                recipe_samples.append(
+                    {
+                        "shape_idx": int(sample_idx),
+                        "area": round(sample_area, 3),
+                        "recipe": [int(v) for v in sample_recipe] if sample_recipe else None,
+                    }
+                )
+            _emit_vector_diag(
+                extra={
+                    "event": "vector_diag_build_mesh_input_recipes",
+                    "stage": "before_build_mesh",
+                    "sample_count": len(recipe_samples),
+                    "recipe_sample_first24": recipe_samples,
+                },
             )
-        _emit_vector_diag(
-            extra={
-                "event": "vector_diag_build_mesh_input_recipes",
-                "stage": "before_build_mesh",
-                "sample_count": len(recipe_samples),
-                "recipe_sample_first24": recipe_samples,
-            },
-        )
-        _emit_vector_diag(
-            extra={
-                "event": "vector_diag_stage_b_before_build_mesh_per_layer_channel",
-                "stage": "before_build_mesh",
-                "shape_histogram": _shape_per_layer_channel_histogram(
-                    getattr(analysis, "matched_shapes", []) or []
-                ),
-            },
-        )
+            _emit_vector_diag(
+                extra={
+                    "event": "vector_diag_stage_b_before_build_mesh_per_layer_channel",
+                    "stage": "before_build_mesh",
+                    "shape_histogram": _shape_per_layer_channel_histogram(
+                        getattr(analysis, "matched_shapes", []) or []
+                    ),
+                },
+            )
 
         build_mesh_t0 = time.perf_counter()
         scene = vec_processor.build_mesh(**build_mesh_kwargs)

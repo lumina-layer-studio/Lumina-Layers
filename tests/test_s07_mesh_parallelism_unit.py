@@ -14,6 +14,11 @@ import trimesh
 from hypothesis import given, settings, strategies as st
 
 from config import ModelingMode, PrinterConfig
+from core.mesh_export_parts import (
+    get_mesh_export_part_ranges,
+    mesh_export_parts_are_conditional,
+    set_mesh_export_part_ranges,
+)
 from core.pipeline import s07_mesh_generation
 from core.task_parallelism import AdaptiveParallelismPlan
 
@@ -559,3 +564,26 @@ def test_surface_budget_upper_bound_covers_all_material_face_runs(
                 actual_runs += int(np.count_nonzero(exposed & ~preceding))
 
     assert s07_mesh_generation._mesh_surface_run_upper_bound(labels) >= actual_runs
+
+
+def test_positive_axis_scale_matches_apply_transform_bytes() -> None:
+    mesh = trimesh.creation.box(extents=(2.0, 3.0, 4.0))
+    mesh.vertices[0] = (0.0, -0.0, 1.0)
+    set_mesh_export_part_ranges(
+        mesh,
+        [(0, len(mesh.vertices), 0, len(mesh.faces))],
+        only_when_combined_unsafe=True,
+    )
+    transform = np.diag([0.25, 0.25, 0.08, 1.0])
+    expected = mesh.copy()
+    expected.apply_transform(transform)
+    scaled = s07_mesh_generation._scale_fresh_mesh_vertices(
+        mesh, s07_mesh_generation._positive_axis_scale_matrix(transform),
+    )
+    np.testing.assert_array_equal(scaled.vertices, expected.vertices)
+    np.testing.assert_array_equal(scaled.faces, expected.faces)
+    assert get_mesh_export_part_ranges(scaled) == get_mesh_export_part_ranges(mesh)
+    assert mesh_export_parts_are_conditional(scaled)
+    assert s07_mesh_generation._positive_axis_scale_matrix(np.eye(4)) is None
+    mirror = np.diag([-1.0, 1.0, 1.0, 1.0])
+    assert s07_mesh_generation._positive_axis_scale_matrix(mirror) is None

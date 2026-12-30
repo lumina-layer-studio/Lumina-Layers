@@ -2493,3 +2493,31 @@ def test_supersampled_override_projection_preserves_thin_compound_strokes_next_t
     assert len(red_shapes) == 1
     assert red_shapes[0]["geometry"].centroid.y < 4.0
 
+
+def test_zero_edit_mask_skips_roi_scan_and_keeps_identity_fields(monkeypatch):
+    geometry = box(0.5, 0.5, 1.5, 1.5)
+    matched_rgb, mask_solid, material_matrix = _compound_cache_arrays()
+    analysis = _make_compound_analysis(geometry)
+    analysis.matched_shapes[0]["height_identity_rgb"] = (255, 0, 0)
+    analysis.matched_shapes[0]["original_recipe"] = [1, 1, 1, 1, 1]
+
+    def _unexpected_roi(*_args, **_kwargs):
+        raise AssertionError("zero-edit path must skip per-component ROI scan")
+
+    monkeypatch.setattr(_ve, "_rasterize_geometry_roi_mask", _unexpected_roi)
+    changed = apply_matched_rgb_overrides_to_analysis(
+        analysis,
+        matched_rgb=matched_rgb,
+        original_matched_rgb=matched_rgb.copy(),
+        material_matrix=material_matrix,
+        original_material_matrix=material_matrix.copy(),
+        mask_solid=mask_solid,
+        img_processor=_build_fake_img_processor(),
+        pixels_per_mm=10.0,
+        strict=True,
+    )
+    assert changed == 0
+    assert analysis.matched_shapes[0]["height_identity_rgb"] == (255, 0, 0)
+    assert analysis.matched_shapes[0]["original_recipe"] == [1, 1, 1, 1, 1]
+    assert analysis.matched_rgb_override_metrics["rewritten_component_count"] == 0
+

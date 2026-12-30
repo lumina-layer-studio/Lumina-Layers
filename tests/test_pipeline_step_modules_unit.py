@@ -2158,7 +2158,9 @@ class TestS11GlbPreview:
             _unexpected_segmented_glb,
         )
         lightweight_preview_path = tmp_path / "lightweight-preview.glb"
-        lightweight_preview_path.write_bytes(b"lightweight preview")
+        lightweight_preview_path.write_bytes(
+            b"glTF" + (2).to_bytes(4, "little") + (20).to_bytes(4, "little") + b"\x00" * 8
+        )
         monkeypatch.setattr(
             scene,
             "export",
@@ -2178,6 +2180,7 @@ class TestS11GlbPreview:
             "preview_glb_path": str(lightweight_preview_path),
             **generated_surface_params,
         }
+        ctx["preview_glb_signature"] = s11_glb_preview.preview_glb_input_signature(ctx)
 
         result = s11_glb_preview.run(ctx)
 

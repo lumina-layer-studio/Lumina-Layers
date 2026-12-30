@@ -277,9 +277,37 @@ class _NativeMeshFallback(Exception):
     """Signal fallback from native C++ layer meshing to the Python path."""
 
 
+def _union_coalesce_groups(
+    groups: list[list[dict[str, Any]]],
+) -> list[BaseGeometry | None]:
+    geometries = [[slab["geometry"] for slab in group] for group in groups]
+    from core.system_capacity import get_effective_cpu_capacity
+
+    workers = min(len(geometries), max(1, int(get_effective_cpu_capacity().effective_cpu_count)))
+    if len(geometries) <= 1 or workers <= 1:
+        return [_union_run_group_geometries(item) for item in geometries]
+    results: list[BaseGeometry | None] = [None] * len(geometries)
+    errors: list[BaseException | None] = [None] * len(geometries)
+
+    def _run(index: int) -> None:
+        try:
+            results[index] = _union_run_group_geometries(geometries[index])
+        except Exception as exc:
+            errors[index] = exc
+
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="lumina-vector-coalesce") as pool:
+        list(pool.map(_run, range(len(geometries))))
+    for error in errors:
+        if error is not None:
+            raise error
+    return results
+
+
 def _coalesce_unmerged_slabs(slabs_by_slot: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """Union slabs sharing (z_offset, height) per slot before Python fallback."""
     out: dict[str, dict[str, Any]] = {}
+    pending: list[tuple[str, dict[str, Any], list[tuple[tuple[float, float], list[dict[str, Any]]]]]] = []
+    jobs: list[list[dict[str, Any]]] = []
     for name, data in slabs_by_slot.items():
         slabs = data.get("slabs")
         if not isinstance(slabs, (list, tuple)) or len(slabs) <= 1:
@@ -291,20 +319,29 @@ def _coalesce_unmerged_slabs(slabs_by_slot: dict[str, dict[str, Any]]) -> dict[s
         if all(len(group) == 1 for group in grouped.values()):
             out[name] = data
             continue
+        pending.append((name, data, list(grouped.items())))
+        jobs.extend(group for _key, group in grouped.items() if len(group) > 1)
+    merged_geoms = iter(_union_coalesce_groups(jobs) if jobs else [])
+    pending_by_name = {name: (data, grouped_items) for name, data, grouped_items in pending}
+    for name, data in slabs_by_slot.items():
+        pending_item = pending_by_name.get(name)
+        if pending_item is None:
+            continue
+        pending_data, grouped_items = pending_item
         merged_slabs = []
-        for (z_offset, height), group in grouped.items():
+        for (z_offset, height), group in grouped_items:
             if len(group) == 1:
                 merged_slabs.append(group[0])
                 continue
-            merged_geom = _union_run_group_geometries([s["geometry"] for s in group])
+            merged_geom = next(merged_geoms)
             if merged_geom is None or merged_geom.is_empty:
                 continue
             entry = {"geometry": merged_geom, "z_offset": z_offset, "height": height}
             if PRINT_GRID_KEY in group[0]:
                 entry[PRINT_GRID_KEY] = group[0][PRINT_GRID_KEY]
             merged_slabs.append(entry)
-        out[name] = {**data, "slabs": merged_slabs}
-    return out
+        out[name] = {**pending_data, "slabs": merged_slabs}
+    return {name: out[name] for name in slabs_by_slot}
 
 
 def _materialize_native_layer_meshes(
@@ -2623,6 +2660,23 @@ def _svg_domain_cache_key(
     return None
 
 
+def _records_precision_restored(
+    records: Any, domain: SvgCoordinateDomain, key: str = "geometry",
+) -> bool:
+    """Return True when detached records already carry the declared grid."""
+    for record in records or ():
+        if not isinstance(record, dict):
+            return False
+        geometry = record.get(key)
+        if geometry is not None and get_precision(geometry) != domain.grid_size:
+            return False
+        print_geometry = record.get("print_geometry")
+        if PRINT_GRID_KEY in record and print_geometry is not None:
+            if get_precision(print_geometry) != 1.0:
+                return False
+    return True
+
+
 def _copy_hole_compensation_cache(
     comp_cache: Any, domain: Any
 ) -> dict[Any, dict[str, Any]]:
@@ -2640,9 +2694,11 @@ def _copy_hole_compensation_cache(
         )
         silhouette = value.get("silhouette")
         if isinstance(domain, SvgCoordinateDomain):
-            if patches:
+            if patches and not _records_precision_restored(patches, domain):
                 patches = domain.restore_records(patches)
-            if regions_override is not None:
+            if regions_override is not None and not _records_precision_restored(
+                regions_override, domain,
+            ):
                 regions_override = domain.restore_records(regions_override)
             if silhouette is not None:
                 silhouette = domain.restore_precision(silhouette)
@@ -2668,7 +2724,10 @@ def _copy_structure_body_cache(
             continue
         tag = key[0]
         if tag == "body" and isinstance(domain, SvgCoordinateDomain):
-            copied[key] = domain.restore_precision(value)
+            copied[key] = (
+                value if value is None or get_precision(value) == domain.grid_size
+                else domain.restore_precision(value)
+            )
         elif tag == "outline" and isinstance(value, tuple) and len(value) == 3:
             if isinstance(domain, SvgCoordinateDomain):
                 copied[key] = tuple(domain.restore_precision(g) for g in value)
@@ -2705,8 +2764,10 @@ def _copy_vector_parse_clip_cache_entry(
         "svg_coordinate_domain": domain,
     }
     if isinstance(domain, SvgCoordinateDomain):
-        copied["shape_data"] = domain.restore_records(copied["shape_data"], "poly")
-        copied["clipped_shapes"] = domain.restore_records(copied["clipped_shapes"])
+        if not _records_precision_restored(copied["shape_data"], domain, "poly"):
+            copied["shape_data"] = domain.restore_records(copied["shape_data"], "poly")
+        if not _records_precision_restored(copied["clipped_shapes"], domain):
+            copied["clipped_shapes"] = domain.restore_records(copied["clipped_shapes"])
         copied["silhouette"] = domain.restore_precision(copied["silhouette"])
     comp_cache = _copy_hole_compensation_cache(
         cache_entry.get("hole_compensation_cache"), domain
@@ -4022,6 +4083,17 @@ def _apply_matched_rgb_overrides_to_analysis_impl(
         return 0
 
     if num_channels <= 0 or num_layers <= 0:
+        return 0
+
+    if edit_mask_arr is not None and not np.any(edit_mask_arr):
+        for shape in analysis.matched_shapes:
+            geom = shape.get("geometry")
+            if geom is None or getattr(geom, "is_empty", False) or not _iter_raster_polygon_components(geom):
+                continue
+            shape["height_identity_rgb"] = shape.get("height_identity_rgb")
+            shape["original_recipe"] = list(shape.get("original_recipe") or [])
+        metrics_out["rewritten_component_count"] = 0
+        metrics_out["output_shape_count"] = len(analysis.matched_shapes)
         return 0
 
     lut_rgb = img_processor.lut_rgb

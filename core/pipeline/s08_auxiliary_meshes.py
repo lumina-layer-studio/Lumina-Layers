@@ -116,7 +116,10 @@ def _generate_face_up_coating_mesh(
     if frame is not None:
         pad = frame.pad
         roof = np.pad(roof, pad)
-        roof[frame.ring] = frame.bands[-1].stop if frame.bands else 0
+        if frame.tops is not None:
+            roof[frame.ring] = frame.tops[frame.ring]
+        else:
+            roof[frame.ring] = frame.bands[-1].stop if frame.bands else 0
 
     roof_mm = np.round(roof * layer_height_mm, 12)
     coat_end_mm = np.round(roof_mm + coating_height_mm, 12)

@@ -8,12 +8,14 @@ import trimesh
 from core.outline_backing_policy import FrameBand, plan_frame_layers
 from core.print_layers import backing_layers
 from core.outline_geometry import dilate_raster_outline, outline_pixels, outline_widths
-from core.raster_frame import RasterFrame, relief_frame_schedule
+from core.raster_frame import RasterFrame, local_frame_tops, relief_frame_schedule
 
 
 def _unit_frame(
     cache: dict, outer_width: float, inner_width: float, scale_x: float, scale_y: float,
+    tops: np.ndarray | None = None, total: int = 1,
 ) -> trimesh.Trimesh:
+    """Build the ring in [0, 1]; relief columns stop at their fraction of total."""
     mask = np.asarray(cache["mask_solid"], dtype=bool)
     if mask.ndim != 2 or not mask.any():
         raise ValueError("No artwork in the preview")
@@ -37,11 +39,20 @@ def _unit_frame(
         ring = outline_envelope(body, outer_width, inner_width=inner_width).difference(body)
         if ring.is_empty:
             return trimesh.Trimesh()
-        mesh = build_vector_layered_volume(
-            [{"geometry": ring, "height": 1., "z_offset": 0.}], scale_mm_per_svg_unit=1.,
-        )
+        slabs = [{"geometry": ring, "height": 1., "z_offset": 0.}]
+        if tops is not None:
+            from core.vector_engine import _frame_slabs, relief_frame_steps
+
+            pad = int(np.ceil(max(outer_width, inner_width) / min(sx, sy))) + 3
+            steps = relief_frame_steps(ring, np.pad(tops, pad), [sx, 0., 0., sy, -pad * sx, -pad * sy], total)
+            if steps:
+                slabs = _frame_slabs(ring, (FrameBand(0, total, "outline"),), "outline", 1. / total, steps)
+        mesh = build_vector_layered_volume(slabs, scale_mm_per_svg_unit=1.)
         if mesh is None:
             raise ValueError("Empty vector outline")
+        if len(slabs) > 1:
+            # Keep caps and walls apart so stacked slabs shade without seams.
+            mesh = trimesh.graph.smooth_shade(mesh, angle=np.pi / 4)
         mesh.apply_transform(np.diag([1., -1., 1., 1.]))
         mesh.apply_translation((-cx, cy, 0))
     else:
@@ -50,8 +61,11 @@ def _unit_frame(
         if max(exterior, interior) > max(1024, *mask.shape):
             raise ValueError("Outline is too wide for the preview grid")
         envelope, pad = dilate_raster_outline(mask, exterior, interior)
-        frame = RasterFrame(mask, envelope & ~np.pad(mask, pad), pad, (FrameBand(0, 1, "outline"),))
-        mesh = frame.mesh("outline", np.diag([sx, sy, 1., 1.]))
+        ring = envelope & ~np.pad(mask, pad)
+        local = None if tops is None else local_frame_tops(np.pad(tops, pad), ring, total)
+        count = 1 if local is None else total
+        frame = RasterFrame(mask, ring, pad, (FrameBand(0, count, "outline"),), local)
+        mesh = frame.mesh("outline", np.diag([sx, sy, 1. / count, 1.]))
         if mesh is None:
             return trimesh.Trimesh()
         mesh.apply_translation((-cx, cy - mask.shape[0] * sy, 0))
@@ -61,20 +75,23 @@ def _unit_frame(
 def _native_relief_bands(
     cache: dict, gray: np.ndarray | None, heights: dict[str, float] | None,
     maximum: float | None, pitch: float, backing: float, width_mm: float,
-) -> tuple[FrameBand, ...]:
+) -> tuple[tuple[FrameBand, ...], np.ndarray]:
     """Sample the current edited recipes at native representative points."""
+    from scipy.spatial import cKDTree
     from shapely import points
-    from core.vector_engine import VectorProcessor, relief_frame_bands
+    from core.vector_engine import VectorProcessor, relief_frame_bands, relief_record_top
 
     xy = cache["vector_relief_points"]
     matrix = cache["material_matrix"]
     rows, cols, depth = matrix.shape
     colors = cache.get("height_identity_rgb", cache["matched_rgb"])
     indices = np.clip((xy * [cols, rows]).astype(int), 0, [cols - 1, rows - 1])
+    solid = np.asarray(cache["mask_solid"], dtype=bool)
+    visible = solid[indices[:, 1], indices[:, 0]]
+    xy, indices = xy[visible], indices[visible]
     records = (
         {"geometry": point, "recipe": matrix[y, x].tolist(), "height_identity_rgb": tuple(colors[y, x])}
         for point, (x, y) in zip(points(xy * [1., rows / cols]), indices)
-        if cache["mask_solid"][y, x]
     )
     channels = len(cache["slot_names"])
     runs = VectorProcessor.prepare_relief_runs(
@@ -83,7 +100,28 @@ def _native_relief_bands(
         heightmap_path=None, heightmap_gray=gray, heightmap_max_height=maximum,
         bbox=(0., 0., 1., rows / cols), scale_factor=width_mm,
     )
-    return relief_frame_bands(runs, channels, through=False)
+    tops = np.zeros((rows, cols), dtype=np.int32)
+    if runs:
+        # Spread each sampled height over the pixels sharing its colour and recipe.
+        keys = np.zeros(np.count_nonzero(solid), dtype=np.int64)
+        for layer in (*np.moveaxis(np.asarray(colors)[solid], 1, 0), *np.moveaxis(np.asarray(matrix)[solid], 1, 0)):
+            keys = keys * 1000003 + layer.astype(np.int64)
+        groups = np.unique(keys, return_inverse=True)[1].ravel()
+        group_map = np.full((rows, cols), -1)
+        group_map[solid] = groups
+        cells = np.argwhere(solid)
+        seeds = indices[:, ::-1]
+        seed_groups = group_map[seeds[:, 0], seeds[:, 1]]
+        heights_at = np.array([relief_record_top(run, channels) for run in runs])
+        order, seed_order = np.argsort(groups, kind="stable"), np.argsort(seed_groups, kind="stable")
+        spread = np.zeros(len(cells), dtype=np.int32)
+        for group in np.unique(seed_groups):
+            members = order[slice(*np.searchsorted(groups[order], [group, group + 1]))]
+            own = seed_order[slice(*np.searchsorted(seed_groups[seed_order], [group, group + 1]))]
+            nearest = cKDTree(seeds[own]).query(cells[members])[1] if len(own) > 1 else 0
+            spread[members] = heights_at[own][nearest]
+        tops[solid] = spread
+    return relief_frame_bands(runs, channels, through=False), tops
 
 
 def build_outline_preview(
@@ -97,19 +135,21 @@ def build_outline_preview(
         "enable_outline": enable_outline, "outline_width": width,
         "enable_inner_outline": enable_inner_outline, "inner_outline_width": inner_outline_width,
     })
-    mesh = _unit_frame(cache, outer, inner, scale_x, scale_y)
+    tops = None
     base = backing_layers(backing, pitch)
     count = max(1, round(optical / pitch))
-    if (heights or gray is not None) and cache.get("vector_relief_points") is not None:
-        bands = _native_relief_bands(
+    if heights or gray is not None:
+        tops = np.zeros(np.shape(cache["mask_solid"]), dtype=np.int32)
+    if tops is not None and cache.get("vector_relief_points") is not None:
+        bands, tops = _native_relief_bands(
             cache, gray, heights, heightmap_max, pitch, backing, cache["target_width_mm"] * scale_x,
         )
         if not bands:
             raise ValueError("No visible native relief recipes")
         total, face = bands[-1].stop, "up"
-    elif schedule := relief_frame_schedule(
-        cache, thickness=backing, pitch=pitch, heights=heights, grayscale=gray, maximum=heightmap_max,
-    ):
+    elif tops is not None and (schedule := relief_frame_schedule(
+        cache, thickness=backing, pitch=pitch, heights=heights, grayscale=gray, maximum=heightmap_max, tops=tops,
+    )):
         total, faces = schedule
         face = "up"
         bands = plan_frame_layers(total, faces, through=False)
@@ -123,8 +163,11 @@ def build_outline_preview(
         if face == "double":
             faces.append((total - count, total))
         bands = plan_frame_layers(total, faces, through=False)
+    mesh = _unit_frame(cache, outer, inner, scale_x, scale_y, tops, total)
+    z = mesh.vertices[:, 2] if len(mesh.vertices) else np.zeros(0)
     return {
         "positions": mesh.vertices.astype(np.float32).ravel().tolist(), "indices": mesh.faces.ravel().tolist(),
         "bands": [asdict(band) for band in bands], "face": face, "pitch": pitch,
         "total": total, "color_layers": count,
+        **({"stepped": True} if np.any((z > 1e-6) & (z < 1 - 1e-6)) else {}),
     }

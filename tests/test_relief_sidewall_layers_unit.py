@@ -392,3 +392,29 @@ def test_clamped_minimum_backing_produces_identical_relief_layer_bands(preview):
         2,
         7,
     )
+
+
+@pytest.mark.parametrize("kind", ["raster", "vector", "native"])
+def test_relief_frame_preview_follows_local_edge_height(preview, kind):
+    import shapely
+    client, store, sid, cache = preview
+    rgb = np.zeros((10, 20, 3), dtype=np.uint8)
+    rgb[:, 10:] = 255
+    cache.update(pixel_scale=1., target_width_mm=20., material_matrix=np.ones((10, 20, 3), dtype=np.int16),
+                 matched_rgb=rgb, mask_solid=np.ones((10, 20), dtype=bool))
+    if kind != "raster":
+        cache["keychain_vector_body"] = np.frombuffer(shapely.to_wkb(shapely.box(0, 0, 20, 10)), dtype=np.uint8)
+        cache["keychain_vector_mm_per_unit"] = 1.
+    if kind == "native":
+        cache["vector_relief_points"] = np.array([[.25, .5], [.75, .5]])
+    store.put(sid, "preview_cache", cache)
+    result = client.post(f"/api/convert/outline-frame/{sid}", json=dict(
+        editor_content_revision=4, width=2., pitch=.08, backing=.8, optical=.24,
+        face="up", scale_x=1., scale_y=1., heights={"#000000": 1.6, "#ffffff": 3.2},
+    ))
+    assert result.status_code == 200, result.text
+    frame = result.json()
+    assert frame["stepped"] and frame["total"] == 40
+    xyz = np.asarray(frame["positions"]).reshape(-1, 3)
+    assert xyz[xyz[:, 0] < -5, 2].max() == pytest.approx(.5)
+    assert xyz[xyz[:, 0] > 5, 2].max() == pytest.approx(1.)

@@ -1128,3 +1128,81 @@ def test_flat_mixed_recipes_extend_only_local_support(face):
             assert solids["Blue"].slice(z).area() == pytest.approx(600.)
             assert solids["Red"].slice(z).area() == pytest.approx(900. if depth < 3 else 0.)
             assert solids["Board"].slice(z).area() == pytest.approx(0. if depth < 3 else 900.)
+
+
+def _relief_scene(kind: str, low: int, high: int, *, coating: bool = False) -> trimesh.Scene:
+    heights = {"#dc2828": low * .08, "#f0c81e": high * .08, "#1e5adc": high * .08}
+    if kind != "vector":
+        return _build_raster_ctx(
+            separate_backing=False, enable_relief=True, mesher_kind=kind, face_orientation="up",
+            color_height_map=heights, enable_coating=coating,
+        )["scene"]
+    vp = VectorProcessor.__new__(VectorProcessor)
+    vp.color_mode = "4-Color RYBW"
+    vp._init_runtime_defaults()
+    vp.layer_height_mm = .08
+    vp.enable_outline = True
+    vp.outline_width_mm = 3.
+    vp.enable_coating = coating
+    return vp.build_mesh(_build_vector_analysis(), thickness_mm=.8, enable_relief=True,
+                         color_height_map=heights)
+
+
+@pytest.mark.parametrize("kind", ["vector", "pixel", "hifi"])
+def test_relief_frame_follows_local_edge_height(kind):
+    scene = _relief_scene(kind, 13, 24)
+    mesh = scene.geometry["Outline"]
+    assert mesh.is_watertight
+    ring = _to_manifold(mesh)
+    red = _to_manifold(scene.geometry["Red"]).slice(12.5 * .08)
+    tall = _to_manifold(scene.geometry["Blue" if kind == "vector" else "Yellow"]).slice(23.5 * .08)
+    base, crown = ring.slice(.04), ring.slice(23.5 * .08)
+    assert 0 < crown.area() < base.area()
+    # The wall beside each colour ends flush with that colour.
+    near_red = red.offset(.3, m3d.JoinType.Miter) - tall.offset(.3, m3d.JoinType.Miter)
+    near_tall = tall.offset(.3, m3d.JoinType.Miter) - red.offset(.3, m3d.JoinType.Miter)
+    assert (ring.slice(12.5 * .08) ^ near_red).area() > 0
+    assert (ring.slice(13.5 * .08) ^ near_red).area() == pytest.approx(0, abs=1e-6)
+    assert (crown ^ near_tall).area() == pytest.approx((base ^ near_tall).area(), abs=1e-4)
+    below = base
+    for z in range(1, 24):
+        section = ring.slice((z + .5) * .08)
+        assert (section - below).area() == pytest.approx(0, abs=1e-5)
+        below = section
+    for name, part in scene.geometry.items():
+        if name != "Outline":
+            assert _intersection_volume(mesh, part) == pytest.approx(0, abs=1e-6)
+
+
+@pytest.mark.parametrize("kind", ["vector", "hifi"])
+def test_relief_frame_coating_rests_on_local_height(kind):
+    scene = _relief_scene(kind, 13, 24, coating=True)
+    ring, coat = _to_manifold(scene.geometry["Outline"]), _to_manifold(scene.geometry["Coating"])
+    ledge = ring.slice(12.5 * .08) - ring.slice(13.5 * .08)
+    assert ledge.area() > 0
+    assert (ledge - coat.slice(13.5 * .08)).area() == pytest.approx(0, abs=1e-3)
+
+
+def test_uniform_relief_keeps_single_band_frame():
+    ctx = _build_raster_ctx(separate_backing=False, enable_relief=True, face_orientation="up",
+                            color_height_map={"#dc2828": 1.6, "#f0c81e": 1.6})
+    assert ctx["raster_frame"].tops is None
+    assert ctx["scene"].geometry["Outline"].bounds[1, 2] == pytest.approx(1.6)
+
+
+def test_relief_frame_around_enclosed_peak_stops_at_edge_height():
+    from core.raster_frame import prepare_raster_frame
+
+    body = np.ones((8, 8), dtype=bool)
+    volume = np.full((20, 8, 8), -1)
+    volume[:6] = -2
+    volume[6:10] = 1
+    volume[6:16, 3:5, 3:5] = -2
+    volume[16:, 3:5, 3:5] = 1
+    frame = prepare_raster_frame({
+        "mask_solid": body, "full_matrix": volume, "total_layers": 20, "pixel_scale": .5,
+        "enable_outline": True, "outline_width": 1., "separate_backing": True,
+        "backing_metadata": {"is_relief": True, "backing_z_range": (0, 15)},
+    })
+    assert [(b.start, b.stop, b.owner) for b in frame.bands] == [(0, 6, "backing"), (6, 10, "outline")]
+    assert frame.mesh("outline", np.eye(4)).bounds[1, 2] == 10

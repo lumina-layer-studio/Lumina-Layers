@@ -563,8 +563,9 @@ def run(ctx: dict) -> dict:
             raise ValueError(f"Could not create Keychain_Loop: {exc}") from exc
         _log.debug(f"loop: {time.perf_counter() - _s08_t_loop:.3f}s")
 
-    # Seat the loop against the completed shell, including any bed-side coating.
-    if loop_added and (outline_added or ctx.get("cloisonne_parts_built")):
+    # Seat the loop against the completed shell, including color layers and
+    # any bed-side coating, so the ring never occupies optical volume.
+    if loop_added:
         from core.cloisonne_mesh import fit_keychain_loop
 
         scene.geometry["Keychain_Loop"] = fit_keychain_loop(scene)

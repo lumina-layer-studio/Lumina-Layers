@@ -501,3 +501,111 @@ def test_native_vector_keychain_loop_ignores_near_transparent_corner_ghost(
     # top-center loop toward the badge's top-right corner.
     assert body_span_x < 26.0
     assert loop_cx == pytest.approx(body_cx, abs=0.05)
+
+
+def _section_overlap_and_gap(path: Path) -> tuple[float, float, float]:
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+    import trimesh
+    from core.cloisonne_mesh import _from_mesh
+    from core.cloisonne_optics import _polygons
+
+    parts = _read_named_exported_parts(path)
+    loop_pts, loop_faces = parts["Keychain_Loop"][0]
+    loop = trimesh.Trimesh(loop_pts, loop_faces, process=False)
+    z = 0.5 * (loop.bounds[0, 2] + loop.bounds[1, 2])
+    loop_sec = _polygons(_from_mesh(loop).slice(z))
+    body_secs = []
+    color_secs = []
+    for name, entries in parts.items():
+        if name == "Keychain_Loop":
+            continue
+        for pts, faces in entries:
+            mesh = trimesh.Trimesh(pts, faces, process=False)
+            if mesh.bounds[0, 2] - 1e-6 <= z <= mesh.bounds[1, 2] + 1e-6:
+                sec = _polygons(_from_mesh(mesh).slice(z))
+                body_secs.append(sec)
+                if name not in {"Backing", "Outline", "Wire", "Coating"}:
+                    color_secs.append(sec)
+    body = unary_union(body_secs)
+    color = unary_union(color_secs) if color_secs else Polygon()
+    return (
+        float(loop_sec.intersection(color).area) if not color.is_empty else 0.0,
+        float(loop_sec.distance(body)),
+        float(loop_sec.boundary.intersection(body.boundary.buffer(0.0002)).length),
+    )
+
+
+@pytest.mark.parametrize("mode", [config.ModelingMode.HIGH_FIDELITY, config.ModelingMode.PIXEL, config.ModelingMode.VECTOR])
+@pytest.mark.parametrize("structure", ["Single-sided", "Double-sided"])
+@pytest.mark.parametrize("enable_outline", [False, True])
+def test_keychain_loop_without_cloisonne_avoids_optical_overlap(
+    tmp_path, monkeypatch, mode, structure, enable_outline,
+) -> None:
+    """A keychain loop must seat on the body without covering optical color layers."""
+    monkeypatch.setattr(config, "MODELS_DIR", str(tmp_path))
+    monkeypatch.setenv("LUMINA_VECTOR_SKIP_2D_PREVIEW", "1")
+    monkeypatch.setenv("LUMINA_MAX_WORKERS", "1")
+    lut = tmp_path / "palette.json"
+    lut.write_text(json.dumps({
+        "palette": ["White", "Red", "Yellow", "Blue"],
+        "color_mode": "4-Color (RYBW)",
+        "layer_order": "Top2Bottom",
+        "max_color_layers": 5,
+        "layer_height_mm": 0.08,
+        "entries": [
+            {"rgb": [220, 20, 60], "recipe": ["Red"] * 5},
+            {"rgb": [0, 100, 240], "recipe": ["Blue"] * 5},
+        ],
+    }), encoding="utf-8")
+    if mode == config.ModelingMode.VECTOR:
+        source = tmp_path / "shape.svg"
+        source.write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 24">'
+            '<path fill="#dc143c" d="M 0 0 H 16 V 24 H 0 Z"/>'
+            '<path fill="#0064f0" d="M 16 0 H 40 V 24 H 16 Z"/>'
+            "</svg>",
+            encoding="utf-8",
+        )
+    else:
+        source = tmp_path / "shape.png"
+        rgba = np.zeros((24, 40, 4), dtype=np.uint8)
+        rgba[:, :16] = (220, 20, 60, 255)
+        rgba[:, 16:] = (0, 100, 240, 255)
+        from PIL import Image
+        Image.fromarray(rgba).save(source)
+    result = worker_generate_model(
+        str(source),
+        str(lut),
+        {
+            "modeling_mode": mode,
+            "target_width_mm": 40.0,
+            "spacer_thick": 1.2,
+            "structure_mode": structure,
+            "color_mode": "4-Color (RYBW)",
+            "add_loop": True,
+            "loop_position_preset": "top-center",
+            "loop_width": 6.0,
+            "loop_length": 8.0,
+            "loop_hole": 2.5,
+            "loop_angle": 0.0,
+            "loop_pos": None,
+            "enable_outline": enable_outline,
+            "outline_width": 1.2,
+            "printer_id": "bambu-a1",
+            "enable_wipe_tower_auto_placement": False,
+        },
+    )
+    assert result["threemf_path"], result["status_msg"]
+    parts = _read_named_exported_parts(Path(result["threemf_path"]))
+    assert "Keychain_Loop" in parts
+    if enable_outline:
+        assert "Outline" in parts
+    overlap, gap, contact = _section_overlap_and_gap(Path(result["threemf_path"]))
+    assert overlap < 1e-4
+    assert gap < 1e-3
+    assert contact >= 0.4
+    loop_mesh_pts, loop_mesh_faces = parts["Keychain_Loop"][0]
+    import trimesh
+    loop_mesh = trimesh.Trimesh(loop_mesh_pts, loop_mesh_faces, process=False)
+    assert loop_mesh.is_volume

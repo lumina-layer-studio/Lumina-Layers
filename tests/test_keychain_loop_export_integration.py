@@ -26,7 +26,7 @@ from api.routers.converter import generate as generate_router, preview as previe
 from api.session_store import SessionStore
 from api.workers.converter_workers import worker_generate_model
 from core.converter import generate_preview_cached
-from core.geometry_utils import keychain_loop_footprint
+from core.geometry_utils import KEYCHAIN_JOINT_INSET_MM, keychain_loop_footprint
 from core.pipeline import s09_export_3mf, s11_glb_preview
 
 # Each case packages and re-reads a real 3MF: about 6 CPU-minutes, run in the slow tier.
@@ -35,9 +35,10 @@ pytestmark = pytest.mark.slow
 ANGLES = (-90, -45, 0, 37, 45, 90, 180)
 PRESETS = ("top-center", "top-left", "top-right", "left-center", "right-center", "bottom-center")
 CONTRACT = json.loads((Path(__file__).parent / "fixtures/keychain_rotation_reference.json").read_text())
-# The default fit aims for a 0.4 mm wide solid patch. Allow 0.005 mm²
-# variation between the prepared outline and the serialized print layers.
-MIN_JOINT_MM2 = np.pi * 0.2 ** 2 - 0.005
+# Fitted rings share a flush face with the body. XY triangle projection can
+# still cover the trimmed foot, so joint checks use a mid-height section.
+MAX_OVERLAP_MM2 = 1e-4
+MAX_JOINT_GAP_MM = 1e-3
 
 
 def _transform_points(points: np.ndarray, element: ET.Element) -> np.ndarray:
@@ -92,7 +93,12 @@ def _projection(meshes: list[trimesh.Trimesh]) -> BaseGeometry:
 def _read_print_footprints(path: Path) -> tuple[BaseGeometry, BaseGeometry, tuple[float, float], tuple[float, float]]:
     bodies, ring = _read_print_meshes(path)
     body_z = min(mesh.bounds[0, 2] for mesh in bodies), max(mesh.bounds[1, 2] for mesh in bodies)
-    return _projection(bodies), _projection([ring]), body_z, tuple(ring.bounds[:, 2])
+    z = 0.5 * (ring.bounds[0, 2] + ring.bounds[1, 2])
+    body = unary_union([_section(mesh, z) for mesh in bodies])
+    loop = _section(ring, z)
+    if body.is_empty or loop.is_empty:
+        return _projection(bodies), _projection([ring]), body_z, tuple(ring.bounds[:, 2])
+    return body, loop, body_z, tuple(ring.bounds[:, 2])
 
 
 def _section(mesh: trimesh.Trimesh, z: float) -> BaseGeometry:
@@ -113,7 +119,7 @@ def _section(mesh: trimesh.Trimesh, z: float) -> BaseGeometry:
     return section
 
 
-def _measure_print_sections(path: Path) -> tuple[float, float, float]:
+def _measure_print_sections(path: Path) -> tuple[float, float, float, float, float]:
     bodies, ring = _read_print_meshes(path)
     assert ring.is_volume
     heights = np.unique(np.round(np.concatenate([mesh.vertices[:, 2] for mesh in [ring, *bodies]]), 6))
@@ -129,9 +135,13 @@ def _measure_print_sections(path: Path) -> tuple[float, float, float]:
         assert isinstance(loop, Polygon) and len(loop.interiors) == 1
         nominal_hole = Polygon(loop.interiors[0])
         if not body.is_empty:
-            joints.append(loop.intersection(body).area)
+            joints.append((loop.intersection(body).area, loop.distance(body),
+                           loop.boundary.intersection(body.boundary.buffer(0.0002)).length))
     assert joints and nominal_hole is not None
-    return min(joints), nominal_hole.difference(unary_union(body_slices)).area, nominal_hole.area
+    max_overlap = max(item[0] for item in joints)
+    max_gap = max(item[1] for item in joints)
+    min_contact = min(item[2] for item in joints)
+    return max_overlap, max_gap, min_contact, nominal_hole.difference(unary_union(body_slices)).area, nominal_hole.area
 
 
 @pytest.fixture
@@ -242,36 +252,46 @@ def test_exported_ring_preserves_its_whole_profile_after_fitting(
         "enable_wipe_tower_auto_placement": False,
     }
     artwork_rings = {}
+    artwork_previews = {}
     for angle in ANGLES:
         result = worker_generate_model(str(sources[mode]), str(lut), {**params, "loop_angle": angle})
         assert result["threemf_path"], result["status_msg"]
         body, loop, body_z, loop_z = _read_print_footprints(Path(result["threemf_path"]))
         # The printed ring is a solid extrusion. Its Z interval covers the
-        # body, so overlapping area represents an actual volume joint.
+        # body. After fitting, the ring seats on a shared face and must not
+        # occupy optical volume.
         assert loop_z[0] <= body_z[0] + 1e-6 and loop_z[1] >= body_z[1] - 1e-6, angle
-        assert body.intersection(loop).area > MIN_JOINT_MM2, f"{angle}°: separation {body.distance(loop):.6f} mm"
+        assert body.intersection(loop).area < MAX_OVERLAP_MM2, f"{angle}°: overlap {body.intersection(loop).area:.6f} mm²"
+        assert body.distance(loop) < MAX_JOINT_GAP_MM, f"{angle}°: separation {body.distance(loop):.6f} mm"
+        assert loop.boundary.intersection(body.boundary.buffer(0.0002)).length >= KEYCHAIN_JOINT_INSET_MM
         bore = Polygon(loop.interiors[0])
         assert bore.difference(body).area > bore.area - 0.005
         min_x, min_y, max_x, max_y = body.bounds
+        centered_body = translate(body, -(min_x + max_x) / 2, -(min_y + max_y) / 2)
         centered = translate(loop, -(min_x + max_x) / 2, -(min_y + max_y) / 2)
+        artwork_body = scale(centered_body, xfact=-1, origin=(0, 0)) if structure == "Single-sided" else centered_body
         artwork_rings[angle] = scale(centered, xfact=-1, origin=(0, 0)) if structure == "Single-sided" else centered
         anchor = _preview_anchor(client, session, angle, preset)
         preview_ring = keychain_loop_footprint(6, 8, 2.5, anchor["x"], anchor["y"], angle)
-        assert artwork_rings[angle].hausdorff_distance(preview_ring) < 0.01, angle
+        artwork_previews[angle] = preview_ring
+        exposed_preview = preview_ring.difference(artwork_body)
+        # Raster edges can leave a hairline spike after the difference. Area
+        # still catches a missing bore, an untrimmed foot or a shifted ring.
+        assert artwork_rings[angle].symmetric_difference(exposed_preview).area < 0.01, angle
 
-    unrotated = artwork_rings[0]
-    min_x, min_y, max_x, _ = unrotated.bounds
+    unrotated_preview = artwork_previews[0]
+    min_x, min_y, max_x, _ = unrotated_preview.bounds
     foot = ((min_x + max_x) / 2, min_y)
     if mode == config.ModelingMode.VECTOR and preset == "top-center":
-        # The unrotated 3MF and the rendered preview share this artwork-space reference.
+        # The unrotated preview and the rendered 3MF share this artwork-space reference.
         assert foot == pytest.approx(CONTRACT["footMm"], abs=5e-4)
-    for angle, ring in artwork_rings.items():
-        expected = rotate(unrotated, angle, origin=foot)
-        expected = translate(expected, ring.centroid.x - expected.centroid.x, ring.centroid.y - expected.centroid.y)
-        # Fitting can move the foot. Comparing the complete aligned profiles
-        # still catches an incorrect sign, rotation or bore deformation.
-        assert ring.hausdorff_distance(expected) < 1e-4, angle
-        assert ring.symmetric_difference(expected).area < 1e-3, angle
+    for angle, preview in artwork_previews.items():
+        expected = rotate(unrotated_preview, angle, origin=foot)
+        expected = translate(expected, preview.centroid.x - expected.centroid.x, preview.centroid.y - expected.centroid.y)
+        # Preview rings stay rigid. Fitting trims the printed foot against the
+        # body, so rotation is checked on the unfitted profile.
+        assert preview.hausdorff_distance(expected) < 1e-4, angle
+        assert preview.symmetric_difference(expected).area < 1e-3, angle
 
 
 def _review_source(ring_export_source, mode, outline):
@@ -324,18 +344,22 @@ def test_review_outlines_have_a_joint_and_open_bore(
     output = registry.resolve(exported.json()["download_url"].rsplit("/", 1)[-1])
     assert output is not None
     file = Path(output[0])
-    joint, through_bore, nominal_bore = _measure_print_sections(file)
-    assert joint > MIN_JOINT_MM2, "The serialized ring must overlap the model through its build layers"
+    overlap, gap, contact, through_bore, nominal_bore = _measure_print_sections(file)
+    assert overlap < MAX_OVERLAP_MM2, "The serialized ring must not occupy optical volume"
+    assert gap < MAX_JOINT_GAP_MM, "The serialized ring must stay seated on the model"
+    assert contact >= KEYCHAIN_JOINT_INSET_MM, "The serialized ring must keep a printable face joint"
     assert nominal_bore == pytest.approx(4.877258, abs=1e-4)
     assert through_bore == pytest.approx(nominal_bore, abs=0.005), "The 2.5 mm bore must remain open through the print"
 
     body, loop, _, _ = _read_print_footprints(file)
     x0, y0, x1, y1 = body.bounds
     ring = translate(loop, -(x0 + x1) / 2, -(y0 + y1) / 2)
+    artwork_body = translate(body, -(x0 + x1) / 2, -(y0 + y1) / 2)
     if structure == "Single-sided":
         ring = scale(ring, xfact=-1, origin=(0, 0))
+        artwork_body = scale(artwork_body, xfact=-1, origin=(0, 0))
     preview_ring = keychain_loop_footprint(6, 8, 2.5, anchor["x"] + offset_x, anchor["y"] + offset_y, angle)
-    assert ring.hausdorff_distance(preview_ring) < 0.01
+    assert ring.symmetric_difference(preview_ring.difference(artwork_body)).area < 0.01
 
 
 @pytest.mark.parametrize("mode", [config.ModelingMode.VECTOR, config.ModelingMode.PIXEL, config.ModelingMode.HIGH_FIDELITY])

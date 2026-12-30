@@ -9,7 +9,7 @@ vi.mock("../../api/converter", () => ({ fetchSimilarRecipes: vi.fn() }));
 function recipes(hex: string, channel: number): SimilarRecipesResponse {
   return {
     status: "success", target_color: hex, layer_order: "top_to_bottom", predictive_available: false,
-    items: [{ hex, rgb: [255, 0, 0], delta_e00: 0, recipe: [channel], source: "lut", in_image: false }],
+    items: [{ hex, rgb: [255, 0, 0], cam16_ucs_distance: 0, recipe: [channel], source: "lut", in_image: false }],
   };
 }
 

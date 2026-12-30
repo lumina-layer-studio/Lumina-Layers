@@ -392,8 +392,15 @@ function findNode() {
 }
 
 function backendRuntimeEnv() {
+  const outputRoot = IS_WIN
+    ? path.join(
+        process.env.LOCALAPPDATA || path.join(app.getPath("home"), "AppData", "Local"),
+        "Lumina Studio",
+      )
+    : app.getPath("userData");
   const env = {
     ...(communityVault?.env || {}),
+    LUMINA_OUTPUT_DIR: path.join(outputRoot, "output"),
     LUMINA_MATERIALS_DIR: path.join(app.getPath("userData"), "materials"),
     LUMINA_CONTRIBUTION_WORKSPACE: app.getPath("userData"),
     LUMINA_WORKSHOP_DATA_DIR: path.join(

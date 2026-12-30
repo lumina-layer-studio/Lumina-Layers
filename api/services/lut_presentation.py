@@ -16,8 +16,6 @@ FastAPI 会话/状态），现在作为主应用内部共享逻辑保留，避�
 
 from __future__ import annotations
 
-from functools import lru_cache
-from uuid import uuid4
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
@@ -122,6 +120,8 @@ def canonicalize_source_catalog_color_modes(catalog: dict) -> dict:
 
 def _public_lut_reference_roots() -> tuple[tuple[str, Path], ...]:
     return (
+        ("lut-preset/Custom", LUTManager.custom_lut_dir()),
+        ("lut-preset/Cloud", LUTManager.cloud_lut_dir()),
         ("lut-preset", Path(LUTManager.LUT_PRESET_DIR)),
         ("reference-db", get_reference_db_root()),
         ("reference-pack", get_reference_model_pack_root()),
@@ -129,14 +129,11 @@ def _public_lut_reference_roots() -> tuple[tuple[str, Path], ...]:
     )
 
 
-def _lut_reference_suffix(path_text: str) -> str:
-    suffix = PureWindowsPath(path_text).suffix or Path(path_text).suffix
-    return suffix.lower()
-
-
-@lru_cache(maxsize=512)
-def _opaque_lut_reference(path_text: str) -> str:
-    return f"lut-ref/{uuid4().hex}{_lut_reference_suffix(path_text)}"
+def _fallback_lut_reference(path_text: str) -> str:
+    name = Path(path_text.replace("\\", "/")).name
+    if not name or name in {".", ".."}:
+        name = "unknown"
+    return f"lut-ref/{name}"
 
 
 def _is_absolute_path_like(path_text: str) -> bool:
@@ -161,18 +158,18 @@ def _safe_relative_lut_reference(path_text: str) -> str | None:
 
 
 def public_lut_path_reference(path: str | Path | None) -> str:
-    """Return a stable non-sensitive reference for public LUT API payloads.
-    返回公开 LUT API 载荷使用的稳定非敏感引用。
+    """Return a deterministic non-sensitive reference for public LUT API payloads.
+    返回公开 LUT API 载荷使用的确定性非敏感引用。
 
     Args:
         path: Internal filesystem path or legacy relative path.
             (内部文件路径或旧版相对路径)
 
     Returns:
-        A public reference that never exposes user directories or unknown
-        absolute filenames. Known application roots are represented as
-        relative catalog references; unknown absolute paths are opaque
-        references. (不暴露用户目录或未知绝对文件名的公开引用)
+        A public reference that never exposes host directories. Known
+        application roots are represented as deterministic logical relative
+        paths; out-of-root absolute or unsafe paths degrade deterministically
+        to ``lut-ref/<basename>``. (不暴露宿主机目录的确定性公开引用)
     """
     path_text = str(path or "").strip()
     if not path_text:
@@ -193,12 +190,12 @@ def public_lut_path_reference(path: str | Path | None) -> str:
         pass
 
     if _is_absolute_path_like(path_text):
-        return _opaque_lut_reference(path_text)
+        return _fallback_lut_reference(path_text)
 
     safe_relative = _safe_relative_lut_reference(path_text)
     if safe_relative is not None:
         return safe_relative
-    return _opaque_lut_reference(path_text)
+    return _fallback_lut_reference(path_text)
 
 
 def public_lut_source_catalog_paths(catalog: dict) -> dict:

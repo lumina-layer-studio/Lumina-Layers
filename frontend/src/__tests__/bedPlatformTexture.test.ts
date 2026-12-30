@@ -38,8 +38,8 @@ function hexToRgb(hex: string): { red: number; green: number; blue: number } {
 }
 
 describe("virtual build plate texture", () => {
-  it("uses a file-relative Lumina mark", () => {
-    expect(bedPlatformTextureModule.LUMINA_BED_MARK_URL).toBe("./favicon.ico");
+  it("uses the file-relative official Lumina mark PNG", () => {
+    expect(bedPlatformTextureModule.LUMINA_BED_MARK_URL).toBe("./lumina-mark.png");
   });
 
   it("keeps the current renderable bed texture until a theme replacement is ready", async () => {
@@ -298,17 +298,58 @@ describe("virtual build plate texture", () => {
     )).toEqual(Array(fineLines.length).fill(360));
   });
 
-  it("aligns the brand wordmark and dimensions in one inset footer", () => {
+  it("centers only the official L mark on the bed and keeps [small L + Lumina Studio] aligned with dimensions in the bottom footer without center grid masking", () => {
     const layout = computeBedTextureLayout(256, 256);
 
     expect(layout.branding).toMatchObject({
-      wordmark: "Lumina",
+      wordmark: "Lumina Studio",
       dimensionLabel: "256 × 256 mm",
     });
+    const markCenterX =
+      layout.branding.watermarkXpx + layout.branding.watermarkWidthPx / 2;
+    const markCenterY =
+      layout.branding.watermarkYpx + layout.branding.watermarkHeightPx / 2;
+    expect(Math.abs(markCenterX - 256)).toBeLessThanOrEqual(2);
+    expect(Math.abs(markCenterY - 256)).toBeLessThanOrEqual(2);
+    expect(layout.branding.watermarkHeightPx / 512).toBeGreaterThan(0.11);
+    expect(layout.branding.watermarkHeightPx / 512).toBeLessThan(0.18);
     expect(layout.branding.baselinePx).toBe(layout.branding.dimensionBaselinePx);
-    expect(layout.branding.watermarkYpx).toBe(layout.branding.slicerLogoYpx);
-    expect(layout.branding.baselinePx).toBeLessThan(512 - 4);
+    expect(layout.branding.footerMarkXpx).toBe(12 * layout.pixelsPerMm);
+    expect(layout.branding.footerMarkYpx).toBe(layout.branding.slicerLogoYpx);
+    expect(layout.branding.footerMarkHeightPx).toBe(layout.branding.slicerLogoSizePx);
+    expect(layout.branding.wordmarkXpx).toBeGreaterThan(
+      layout.branding.footerMarkXpx + layout.branding.footerMarkWidthPx,
+    );
+    expect(layout.branding.centerLogoUvBounds.minU).toBeGreaterThan(0.35);
+    expect(layout.branding.centerLogoUvBounds.maxU).toBeLessThan(0.65);
+    expect(layout.branding.centerLogoUvBounds.minV).toBeGreaterThan(0.35);
+    expect(layout.branding.centerLogoUvBounds.maxV).toBeLessThan(0.65);
+    expect(layout.branding.dimensionBaselinePx).toBeLessThan(512 - 4);
     expect(layout.branding.fontSizePx).toBeGreaterThanOrEqual(10);
+
+    // Ensure Lumina Studio and dimensions keep generous clearance on a compact 180 x 180 mm A1 mini bed.
+    const smallBed = computeBedTextureLayout(180, 180);
+    const estimatedWordmarkRightPx =
+      smallBed.branding.wordmarkXpx + smallBed.branding.fontSizePx * 7.8;
+    const estimatedDimensionLeftPx =
+      smallBed.branding.dimensionRightPx - smallBed.branding.fontSizePx * 7.2;
+    expect(estimatedDimensionLeftPx - estimatedWordmarkRightPx).toBeGreaterThan(40);
+
+    const svg = bedPlatformTextureModule.buildBedTextureSvg({
+      widthMm: 256,
+      heightMm: 256,
+      colors: THEME_CONFIG.light,
+      gridVisible: true,
+      luminaMarkDataUrl: "data:image/png;base64,lumina",
+      slicerLogoDataUrl: null,
+      slicerLogoAspectRatio: 1,
+    });
+    expect(svg).toContain(">Lumina Studio</text>");
+    expect(svg.match(/href="data:image\/png;base64,lumina"/g)).toHaveLength(2);
+    expect(svg).not.toContain("feGaussianBlur");
+    expect(svg).not.toContain("bed-center-feather");
+    const maskBlock = svg.match(/<mask id="bed-grid-branding">([\s\S]*?)<\/mask>/)?.[1] ?? "";
+    expect(maskBlock.match(/fill="black"/g)).toHaveLength(1);
   });
 
   it("keeps the slicer brand mark small and tucked into a corner", () => {

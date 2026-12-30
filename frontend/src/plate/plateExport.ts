@@ -1,3 +1,4 @@
+import { readMaterialTolerance } from "../recipe/dynamicMaterialMetadata";
 import { apiErrorToVisibleMessage } from "../api/client";
 import {
   convertGeneratePlate,
@@ -228,7 +229,7 @@ function resolveSnapshotRuntimeContext(
       buildPlateId: DEFAULT_SETTINGS.buildPlateId,
       custom3mfTemplateId: DEFAULT_SETTINGS.custom3mfTemplateId,
       svgPixelsPerMm: DEFAULT_SETTINGS.svgPixelsPerMm,
-      materialDeltaE00Tolerance: DEFAULT_SETTINGS.materialDeltaE00Tolerance,
+      materialCam16UcsTolerance: DEFAULT_SETTINGS.materialCam16UcsTolerance,
       enableBaseLayerHeightModifier: DEFAULT_SETTINGS.enableBaseLayerHeightModifier,
       enableWipeTowerAutoPlacement: DEFAULT_SETTINGS.enableWipeTowerAutoPlacement,
       enableSolverCacheGridSelection: DEFAULT_SETTINGS.enableSolverCacheGridSelection,
@@ -262,10 +263,8 @@ function buildObjectRequestSettings(
       typeof recipe.base.svg_pixels_per_mm === "number"
         ? recipe.base.svg_pixels_per_mm
         : frozenSettings.svgPixelsPerMm,
-    materialDeltaE00Tolerance:
-      typeof recipe.source?.material_delta_e00_tolerance === "number"
-        ? recipe.source.material_delta_e00_tolerance
-        : frozenSettings.materialDeltaE00Tolerance,
+    materialCam16UcsTolerance:
+      readMaterialTolerance(recipe.source) ?? frozenSettings.materialCam16UcsTolerance,
     enableBaseLayerHeightModifier:
       typeof recipe.device.enable_base_layer_height_modifier === "boolean"
         ? recipe.device.enable_base_layer_height_modifier

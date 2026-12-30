@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 
 from core.color_similarity import (
-    colors_within_delta_e,
-    delta_e00_to_reference,
+    colors_within_cam16_ucs,
+    cam16_ucs_distance_to_reference,
     parse_hex_color,
     rank_image_colors,
     rank_similar_recipes,
@@ -28,25 +28,25 @@ def test_parse_hex_color_rejects_malformed_values(value: str) -> None:
         parse_hex_color(value)
 
 
-def test_delta_e00_is_zero_for_identical_colour() -> None:
-    distances = delta_e00_to_reference((10, 120, 200), np.array([[10, 120, 200], [200, 10, 10]]))
+def test_cam16_ucs_distance_is_zero_for_identical_colour() -> None:
+    distances = cam16_ucs_distance_to_reference((10, 120, 200), np.array([[10, 120, 200], [200, 10, 10]]))
     assert distances[0] == pytest.approx(0.0, abs=1e-6)
     assert distances[1] > 30
 
 
-def test_colors_within_delta_e_zero_tolerance_is_strict_same_colour() -> None:
+def test_colors_within_cam16_ucs_zero_tolerance_is_strict_same_colour() -> None:
     candidates = np.array([[200, 0, 0], [201, 0, 0], [0, 0, 200]], dtype=np.uint8)
-    assert colors_within_delta_e((200, 0, 0), candidates, 0).tolist() == [True, False, False]
+    assert colors_within_cam16_ucs((200, 0, 0), candidates, 0).tolist() == [True, False, False]
 
 
-def test_colors_within_delta_e_tolerance_includes_near_shades_only() -> None:
+def test_colors_within_cam16_ucs_tolerance_includes_near_shades_only() -> None:
     candidates = np.array([[200, 0, 0], [204, 4, 2], [0, 0, 200]], dtype=np.uint8)
-    assert colors_within_delta_e((200, 0, 0), candidates, 5).tolist() == [True, True, False]
+    assert colors_within_cam16_ucs((200, 0, 0), candidates, 5).tolist() == [True, True, False]
 
 
-def test_colors_within_delta_e_rejects_negative_tolerance() -> None:
+def test_colors_within_cam16_ucs_rejects_negative_tolerance() -> None:
     with pytest.raises(ValueError):
-        colors_within_delta_e((0, 0, 0), np.zeros((1, 3), dtype=np.uint8), -1)
+        colors_within_cam16_ucs((0, 0, 0), np.zeros((1, 3), dtype=np.uint8), -1)
 
 
 def _lut() -> tuple[np.ndarray, np.ndarray]:
@@ -82,7 +82,7 @@ def test_rank_similar_recipes_sorts_by_delta_e_and_keeps_first_duplicate() -> No
     # The first of two identical LUT colours wins so apply stays deterministic.
     assert ranked[0].recipe == (1, 1, 0)
     assert all(item.source == "lut" for item in ranked)
-    distances = [item.delta_e00 for item in ranked]
+    distances = [item.cam16_ucs_distance for item in ranked]
     assert distances == sorted(distances)
     assert len({item.hex for item in ranked}) == len(ranked)
 

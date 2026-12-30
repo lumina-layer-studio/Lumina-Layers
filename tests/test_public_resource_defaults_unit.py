@@ -6,7 +6,7 @@ import pytest
 from api.env_loader import load_env_local
 from core.single_stage.material_registry_client import list_material_registry_catalog
 from api.services.lut_registry_sync import get_registry_config
-from core.public_resources import GITHUB_CATALOG_URL, PUBLIC_REGISTRY_URL, material_registry_url, registry_read_token
+from core.public_resources import GITHUB_CATALOG_URL, material_registry_url, registry_read_token
 
 
 @pytest.mark.parametrize(("value", "expected_url"), [
@@ -56,13 +56,28 @@ def test_lut_default_and_explicit_disable(monkeypatch):
 
 
 def test_distribution_injected_service_remains_separate(monkeypatch):
-    monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_URL", PUBLIC_REGISTRY_URL)
+    injected = "https://registry.example.invalid/api/material-registry/v1"
+    monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_URL", injected)
     monkeypatch.delenv("LUMINA_LUT_REGISTRY_URL", raising=False)
-    assert get_registry_config().base_url == PUBLIC_REGISTRY_URL
+    assert get_registry_config().base_url == injected
     monkeypatch.setenv("LUMINA_LUT_REGISTRY_URL", "https://custom.test/api")
     assert get_registry_config().base_url == "https://custom.test/api"
     monkeypatch.setenv("LUMINA_LUT_REGISTRY_URL", "")
     assert not get_registry_config().configured
+
+
+def test_live_registry_channels_follow_env_and_static_catalog_stays_public(monkeypatch):
+    from core.single_stage.material_registry_client import _normalize_material_registry_channels
+
+    injected = "https://registry.example.invalid/api/material-registry/v1"
+    monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_URL", injected)
+    monkeypatch.delenv("LUMINA_MATERIAL_REGISTRY_CHANNELS", raising=False)
+    assert _normalize_material_registry_channels(None, registry_url=injected) == ["official"]
+    monkeypatch.setenv("LUMINA_MATERIAL_REGISTRY_CHANNELS", "official,community")
+    assert _normalize_material_registry_channels(None, registry_url=injected) == ["official", "community"]
+    monkeypatch.delenv("LUMINA_MATERIAL_REGISTRY_URL", raising=False)
+    monkeypatch.delenv("LUMINA_PUBLIC_CATALOG_URL", raising=False)
+    assert _normalize_material_registry_channels(None, registry_url=GITHUB_CATALOG_URL) == ["official", "community"]
 
 
 def test_private_lut_source_inherits_credentials_only_for_the_same_origin(monkeypatch):

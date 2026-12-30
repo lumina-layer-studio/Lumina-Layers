@@ -30,18 +30,21 @@ from core.material_registry import (
     _normalize_material_registry_query,
 )
 from core.errors import (
-    CoreError, MaterialRegistryNetworkError, MaterialRegistryPackageError,
-    MaterialRegistryProxyError, MaterialRegistryTimeoutError, MaterialSyncBusyError,
+    CoreError, MaterialRegistryNetworkError, MaterialRegistryNotFoundError,
+    MaterialRegistryPackageError, MaterialRegistryProxyError, MaterialRegistryTimeoutError,
+    MaterialRegistryUnavailableError, MaterialSyncBusyError,
 )
-from core.public_resources import PUBLIC_REGISTRY_URL, material_registry_url, registry_read_token, is_static_catalog
+from core.public_resources import material_registry_url, registry_read_token, is_static_catalog
 from core.registry_catalog_cache import CatalogAccessDenied, CatalogSnapshot, catalog_source_scope
 from core.registry_transport import (
     RegistryProxyError,
+    _retryable,
     registry_http_client,
     fallback_base,
     fetch_catalog,
     map_package_url,
     read_with_fallback,
+    sleep,
 )
 
 from . import material_files, material_package, material_sync
@@ -98,6 +101,7 @@ _MATERIAL_REGISTRY_REFRESH_PUBLIC_ERROR_PREFIXES = {
     ),
 }
 
+_MATERIAL_REGISTRY_DOWNLOAD_RETRY_DELAYS_S = (0.3, 0.8)
 _MATERIAL_REGISTRY_REMOTE_CATALOG_CACHE_TTL_S = 5 * 60
 
 _MATERIAL_REGISTRY_REMOTE_CATALOG_CACHE_LOCK = threading.RLock()
@@ -194,7 +198,7 @@ def _normalize_material_registry_channels(
 ) -> list[str]:
     if channels is None:
         source = registry_url or material_registry_url()
-        defaults = "official,community" if source == PUBLIC_REGISTRY_URL or is_static_catalog(source) else "official"
+        defaults = "official,community" if is_static_catalog(source) else "official"
         raw_channels = defaults if is_static_catalog(source) else os.environ.get("LUMINA_MATERIAL_REGISTRY_CHANNELS", defaults)
         candidates = re.split(r"[,;\s]+", raw_channels)
     else:
@@ -291,6 +295,23 @@ def _reject_material_registry_catalog_redirect(response: Any) -> None:
         raise RuntimeError("Material registry catalog redirects are not allowed")
 
 
+def _classify_material_registry_http_error(exc: BaseException) -> Exception:
+    import httpx
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        if status in {401, 403}:
+            return CatalogAccessDenied(status)
+        if status == 404:
+            return MaterialRegistryNotFoundError()
+        if status in {408, 504} or isinstance(exc, httpx.TimeoutException):
+            return MaterialRegistryTimeoutError()
+        if 500 <= status <= 599:
+            return MaterialRegistryUnavailableError()
+    if isinstance(exc, httpx.TimeoutException):
+        return MaterialRegistryTimeoutError()
+    return MaterialRegistryNetworkError()
+
+
 def _request_material_registry_refresh_catalog(
     *,
     client: Any,
@@ -317,6 +338,10 @@ def _public_material_registry_refresh_failure_error(exc: BaseException) -> str:
         return str(exc)
     if isinstance(exc, (httpx.TimeoutException, MaterialRegistryTimeoutError)):
         return str(MaterialRegistryTimeoutError())
+    if isinstance(exc, MaterialRegistryNotFoundError):
+        return str(exc)
+    if isinstance(exc, MaterialRegistryUnavailableError):
+        return str(exc)
     if isinstance(exc, (httpx.HTTPError, MaterialRegistryNetworkError)):
         return str(MaterialRegistryNetworkError())
     message = str(exc).strip()
@@ -364,15 +389,32 @@ def _download_material_registry_package_to_tempfile(
         backup_package = map_package_url(package_url, primary, fallback) if fallback else None
     except ValueError:
         backup_package = None
-    return read_with_fallback(
-        client=client, primary=primary, fallback=fallback if backup_package else None,
-        headers=headers, channels=_normalize_material_registry_channels(channels),
-        action=lambda base: _download_material_registry_package_once(
-            client=client, package_url=package_url if base == primary else backup_package,
-            headers=headers, expected_package_sha256=expected_package_sha256,
-            identity_label=identity_label, max_archive_bytes=max_archive_bytes,
-            deadline=min(deadline, time.monotonic() + attempt_seconds)),
-    )
+    def download() -> Path:
+        return read_with_fallback(
+            client=client, primary=primary, fallback=fallback if backup_package else None,
+            headers=headers, channels=_normalize_material_registry_channels(channels),
+            action=lambda base: _download_material_registry_package_once(
+                client=client, package_url=package_url if base == primary else backup_package,
+                headers=headers, expected_package_sha256=expected_package_sha256,
+                identity_label=identity_label, max_archive_bytes=max_archive_bytes,
+                deadline=min(deadline, time.monotonic() + attempt_seconds)),
+        )
+
+    last_error: BaseException | None = None
+    for delay in (0.0, *_MATERIAL_REGISTRY_DOWNLOAD_RETRY_DELAYS_S):
+        if delay:
+            if time.monotonic() + delay >= deadline:
+                raise last_error
+            sleep(delay)
+        try:
+            return download()
+        except Exception as exc:
+            last_error = exc
+            if not _retryable(exc) or delay == _MATERIAL_REGISTRY_DOWNLOAD_RETRY_DELAYS_S[-1]:
+                raise
+    if last_error is None:
+        raise RuntimeError("Material registry package download failed")
+    raise last_error
 
 
 @contextmanager
@@ -449,6 +491,8 @@ def _download_material_registry_package_once(
                     "Material registry package exceeds maximum size: "
                     f"{declared_length} > {max_archive_bytes}"
                 )
+        else:
+            declared_length = 0
         fd, temp_package_path = _new_temp_material_registry_package_path()
         digest = hashlib.sha256()
         total_bytes = 0
@@ -470,6 +514,11 @@ def _download_material_registry_package_once(
                         digest.update(chunk)
                         handle.write(chunk)
                 remaining()
+                if declared_length and total_bytes < declared_length and not response.headers.get("Content-Encoding"):
+                    raise httpx.ReadError(
+                        "Material package download was truncated",
+                        request=response.request,
+                    )
                 actual_package_sha256 = digest.hexdigest()
                 if actual_package_sha256 != expected_package_sha256:
                     raise ValueError(
@@ -732,11 +781,7 @@ def list_material_registry_catalog(
         except RegistryProxyError as exc:
             raise MaterialRegistryProxyError(str(exc)) from exc
         except httpx.HTTPError as exc:
-            if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in {401, 403}:
-                raise CatalogAccessDenied(exc.response.status_code) from exc
-            if isinstance(exc, httpx.TimeoutException):
-                raise MaterialRegistryTimeoutError() from exc
-            raise MaterialRegistryNetworkError() from exc
+            raise _classify_material_registry_http_error(exc) from exc
         except ValueError as exc:
             raise ValueError("Material registry catalog response is invalid") from exc
 
@@ -941,12 +986,10 @@ def _install_material_registry_package(
                 expected_package_sha256=expected_package_sha256,
                 identity_label=f"{material_id}/{revision_id}", registry_url=normalized_registry_url,
             )
-        except httpx.TimeoutException as exc:
-            raise MaterialRegistryTimeoutError() from exc
         except RegistryProxyError as exc:
             raise MaterialRegistryProxyError(str(exc)) from exc
         except httpx.HTTPError as exc:
-            raise MaterialRegistryNetworkError() from exc
+            raise _classify_material_registry_http_error(exc) from exc
         except ValueError as exc:
             raise MaterialRegistryPackageError(str(exc)) from exc
     try:

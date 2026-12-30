@@ -9,17 +9,29 @@ from typing import Any, Mapping, NoReturn, TypeVar
 
 import cv2
 import numpy as np
+from core.color_science import srgb_to_cam16_ucs
 from fastapi import HTTPException
 from fastapi.params import Form as FormParameter
 from PIL import Image
 
 from api.errors import preview_session_expired, resource_error, to_http_exception
+from api.dynamic_material_compatibility import (
+    LEGACY_MATERIAL_DELTA_E00_TOLERANCE_FIELD,
+    MATERIAL_CAM16_UCS_TOLERANCE_FIELD,
+    normalize_material_tolerance_request,
+)
 from api.dynamic_material_settings import normalize_dynamic_material_settings
 from api.file_bridge import ndarray_to_png_bytes, pil_to_png_bytes
 from api.gradient_group_payload import compute_gradient_group_payload
 from api.preview_cache_artifacts import (
+    PREVIEW_CACHE_REVISION_KEY,
     hydrate_preview_cache,
     is_preview_cache_artifact_ref,
+)
+from api.replacement_history import (
+    legacy_dynamic_cache_fields,
+    migrate_dynamic_cache_metadata,
+    replacement_history_lock,
 )
 from api.selection_state import RECIPE_OVERRIDE_APPLIED_MASKS_KEY
 from api.schemas.converter import ConvertGenerateRequest, ModelingMode
@@ -198,7 +210,7 @@ _DYNAMIC_MATERIAL_SETTING_FIELDS = (
     "material_dynamic_layer_count_enabled",
     "material_min_layer_count",
     "material_max_layer_count",
-    "material_delta_e00_tolerance",
+    "material_cam16_ucs_tolerance",
 )
 
 # Shared error tuples for except clauses across converter router modules.
@@ -398,7 +410,7 @@ def _validate_dynamic_material_settings(
     enabled: object,
     min_layer_count: object,
     max_layer_count: object,
-    delta_e00_tolerance: object,
+    cam16_ucs_tolerance: object,
     hue_weight: object,
     native_svg_vector: bool = False,
 ) -> tuple[bool, int, int, float]:
@@ -412,7 +424,7 @@ def _validate_dynamic_material_settings(
             有效层数。
         min_layer_count: Minimum effective layer count. 最小有效层数。
         max_layer_count: Maximum effective layer count. 最大有效层数。
-        delta_e00_tolerance: Allowed CIEDE2000 sacrifice. 允许的 CIEDE2000
+        cam16_ucs_tolerance: Allowed CAM16-UCS sacrifice. 允许的 CAM16-UCS
             损失。
         hue_weight: Effective hue-protection weight. 实际色相保护权重。
         native_svg_vector: Whether native SVG vector processing would be used.
@@ -435,7 +447,7 @@ def _validate_dynamic_material_settings(
             enabled=_unwrap_form_default(enabled),
             min_layer_count=_unwrap_form_default(min_layer_count),
             max_layer_count=_unwrap_form_default(max_layer_count),
-            delta_e00_tolerance=_unwrap_form_default(delta_e00_tolerance),
+            cam16_ucs_tolerance=_unwrap_form_default(cam16_ucs_tolerance),
             hue_weight=hue_weight,
             native_svg_vector=native_svg_vector,
         )
@@ -475,14 +487,16 @@ def _resolve_session_dynamic_material_settings(
         HTTPException: 409 for explicit preview mismatch or 422 for invalid
             compatibility. 显式配置与预览不一致时抛出 409，兼容性无效时抛出 422。
     """
+    if LEGACY_MATERIAL_DELTA_E00_TOLERANCE_FIELD in session_data:
+        session_data = normalize_material_tolerance_request(session_data)
     session_values = {
         "material_dynamic_layer_count_enabled": bool(
             session_data.get("material_dynamic_layer_count_enabled", False)
         ),
         "material_min_layer_count": session_data.get("material_min_layer_count", 5),
         "material_max_layer_count": session_data.get("material_max_layer_count", 10),
-        "material_delta_e00_tolerance": session_data.get(
-            "material_delta_e00_tolerance",
+        "material_cam16_ucs_tolerance": session_data.get(
+            "material_cam16_ucs_tolerance",
             0.5,
         ),
     }
@@ -493,7 +507,7 @@ def _resolve_session_dynamic_material_settings(
             continue
         request_value = getattr(request, field_name)
         session_value = session_values[field_name]
-        if field_name == "material_delta_e00_tolerance":
+        if field_name == "material_cam16_ucs_tolerance":
             try:
                 matches = abs(float(request_value) - float(session_value)) <= 1e-12
             except (TypeError, ValueError):
@@ -539,7 +553,7 @@ def _resolve_session_dynamic_material_settings(
         enabled=session_values["material_dynamic_layer_count_enabled"],
         min_layer_count=session_values["material_min_layer_count"],
         max_layer_count=session_values["material_max_layer_count"],
-        delta_e00_tolerance=session_values["material_delta_e00_tolerance"],
+        cam16_ucs_tolerance=session_values["material_cam16_ucs_tolerance"],
         hue_weight=getattr(request, "hue_weight", 0.0),
         native_svg_vector=native_svg_vector,
     )
@@ -748,12 +762,65 @@ def _handle_core_error(e: Exception, context: str) -> NoReturn:
     raise to_http_exception(e, context)
 
 
+def _publish_cache_migration(
+    store: SessionStore, session_id: str, cache: dict, updated: dict,
+) -> bool:
+    """Guard against publications outside the process-local editor lock."""
+    artifact = is_preview_cache_artifact_ref(cache)
+    metadata = cache.get("metadata", {}) if artifact else cache
+    if PREVIEW_CACHE_REVISION_KEY in metadata:
+        path = ("metadata", PREVIEW_CACHE_REVISION_KEY) if artifact else (PREVIEW_CACHE_REVISION_KEY,)
+        expected = metadata[PREVIEW_CACHE_REVISION_KEY]
+    elif artifact and "manifest_revision" in cache:
+        path = ("manifest_revision",)
+        expected = cache["manifest_revision"]
+    else:
+        # Unversioned legacy sessions rely on the locked re-read.
+        store.put(session_id, "preview_cache", updated)
+        return True
+    return store.compare_and_set(
+        session_id, "preview_cache", updated, revision_path=path, expected_revision=expected,
+    )
+
+
 def _require_session(store: SessionStore, session_id: str) -> dict:
     bind_session_id(session_id)
     data = store.get(session_id)
     if data is None:
         raise preview_session_expired()
-    return data
+
+    cache = data.get("preview_cache")
+    if LEGACY_MATERIAL_DELTA_E00_TOLERANCE_FIELD not in data and (
+        not isinstance(cache, dict) or not legacy_dynamic_cache_fields(cache)
+    ):
+        return data
+
+    # The first read is only a probe. A concurrent edit may already have
+    # published new arrays, metadata and history while we inspected it.
+    with replacement_history_lock(session_id):
+        while True:
+            data = store.get(session_id)
+            if data is None:
+                raise preview_session_expired()
+            migrated = normalize_material_tolerance_request(data)
+            cache = data.get("preview_cache")
+            if isinstance(cache, dict):
+                updated = migrate_dynamic_cache_metadata(cache)
+                if updated is not cache:
+                    if not _publish_cache_migration(store, session_id, cache, updated):
+                        continue
+                    # Detached stores need the new projection. Never reassign
+                    # through a live session dict after the atomic publication.
+                    if migrated.get("preview_cache") is cache:
+                        migrated = {**migrated, "preview_cache": updated}
+            if LEGACY_MATERIAL_DELTA_E00_TOLERANCE_FIELD in data:
+                if not store.update_active_fields(
+                    session_id,
+                    {MATERIAL_CAM16_UCS_TOLERANCE_FIELD: migrated[MATERIAL_CAM16_UCS_TOLERANCE_FIELD]},
+                    remove=(LEGACY_MATERIAL_DELTA_E00_TOLERANCE_FIELD,),
+                ):
+                    raise preview_session_expired()
+            return migrated
 
 
 def load_session_lut_runtime(
@@ -820,22 +887,21 @@ def lut_row_indices_for_colors(lut_data: dict, colors: np.ndarray) -> np.ndarray
     配方也就是套用后实际写入的叠层。
 
     Args:
-        lut_data: ``load_lut`` runtime payload with a Lab ``kdtree``.
-            (带 Lab ``kdtree`` 的 load_lut 运行时载荷)
+        lut_data: ``load_lut`` runtime payload with a CAM16-UCS ``ucs_tree``.
+            (带 CAM16-UCS ``ucs_tree`` 的 load_lut 运行时载荷)
         colors: ``(N, 3)`` sRGB colours. ((N, 3) 的 sRGB 颜色)
 
     Returns:
         np.ndarray | None: ``(N,)`` row indices into ``ref_stacks``, or
             ``None`` when the runtime has no lookup tree. ((N,) 行号；无查找树时为 None)
     """
-    kdtree = lut_data.get("kdtree")
-    if kdtree is None:
+    ucs_tree = lut_data.get("ucs_tree")
+    if ucs_tree is None:
         return None
     rgb = np.clip(np.asarray(colors).reshape(-1, 3), 0, 255).astype(np.uint8)
     if rgb.shape[0] == 0:
         return np.zeros((0,), dtype=np.int64)
-    lab = cv2.cvtColor(rgb.reshape(1, -1, 3), cv2.COLOR_RGB2LAB).reshape(-1, 3)
-    _, indices = kdtree.query(lab.astype(np.float64))
+    _, indices = ucs_tree.query(srgb_to_cam16_ucs(rgb))
     return np.asarray(indices, dtype=np.int64).reshape(-1)
 
 

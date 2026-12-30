@@ -374,6 +374,27 @@ def test_keychain_loop_seats_against_the_backing_wire_and_outline_with_an_open_b
         assert section.covers(Point(9.4, 16.6))
 
 
+def test_keychain_loop_without_outline_avoids_optical_overlap_and_stays_joined():
+    ctx = _scene(add_loop=True, enable_outline=False,
+                 loop_info=dict(width_mm=6, length_mm=8, hole_dia_mm=2.5,
+                                attach_x_mm=8, attach_y_mm=11.6, angle_deg=0, color_id=2))
+    geometry = ctx["scene"].geometry
+    loop = geometry["Keychain_Loop"]
+    assert loop.is_volume
+    for z in (.6, 1.4, 1.8):
+        if not (loop.bounds[0, 2] < z < loop.bounds[1, 2]):
+            continue
+        section = _section(loop, z)
+        solids = unary_union([_section(mesh, z) for name, mesh in geometry.items() if name != "Keychain_Loop"])
+        colors = unary_union([
+            _section(mesh, z) for name, mesh in geometry.items()
+            if name not in {"Keychain_Loop", "Backing", "Wire", "Outline", "Coating"}
+        ])
+        assert section.intersection(colors).area < 1e-6
+        assert section.distance(solids) < .001
+        assert section.boundary.intersection(solids.boundary.buffer(.0002)).length >= .4
+
+
 @pytest.mark.parametrize(("highlight", "visible"), [(125, True), (93, False)])
 def test_compact_eye_mark_survives_local_contrast_but_soft_shading_merges(highlight, visible):
     from core.cloisonne import build_design

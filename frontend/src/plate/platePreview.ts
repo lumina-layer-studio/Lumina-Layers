@@ -1,3 +1,4 @@
+import { readMaterialTolerance } from "../recipe/dynamicMaterialMetadata";
 import { create } from "zustand";
 import { apiErrorToVisibleMessage } from "../api/client";
 import {
@@ -736,10 +737,8 @@ async function prepareIsolatedPlatePreview(document: ProjectDocument, object: Ob
       typeof recipe.base.svg_pixels_per_mm === "number"
         ? recipe.base.svg_pixels_per_mm
         : liveSettings.svgPixelsPerMm,
-    materialDeltaE00Tolerance:
-      typeof recipe.source?.material_delta_e00_tolerance === "number"
-        ? recipe.source.material_delta_e00_tolerance
-        : liveSettings.materialDeltaE00Tolerance,
+    materialCam16UcsTolerance:
+      readMaterialTolerance(recipe.source) ?? liveSettings.materialCam16UcsTolerance,
   };
 
   const recipeAssets = await buildRecipeAssets(workingFile, heightmapFile, editorFile);

@@ -11,9 +11,9 @@ from core import image_processing
 def _minimal_lut_payload() -> dict:
     return {
         "lut_rgb": np.array([[255, 255, 255]], dtype=np.uint8),
-        "lut_lab": np.array([[255.0, 128.0, 128.0]], dtype=np.float64),
+        "lut_ucs": np.array([[100.0, 0.0, 0.0]], dtype=np.float64),
+        "ucs_tree": None,
         "ref_stacks": np.zeros((1, 5), dtype=np.int32),
-        "kdtree": None,
         "layer_count": 5,
     }
 
@@ -55,3 +55,13 @@ def test_lut_constrained_disables_hue_protection_with_structured_event(
     assert len(records) == 1
     assert records[0].requested_hue_weight == 0.5
     assert records[0].reason == "lut_constrained"
+
+
+def test_predictive_lut_skips_hue_matching_and_explains_why() -> None:
+    payload = dict(_minimal_lut_payload(), predictive_runtime=object())
+    with patch.object(image_processing.LuminaImageProcessor, "_load_lut_data", return_value=payload), \
+            patch.object(image_processing.log, "debug") as debug:
+        processor = image_processing.LuminaImageProcessor("unused.npz", "4-Color (RYBW)", hue_weight=0.5)
+    assert processor.hue_matcher is None
+    events = [call.kwargs.get("extra", {}).get("event") for call in debug.call_args_list]
+    assert events.count("predictive_lut_hue_skipped") == 1

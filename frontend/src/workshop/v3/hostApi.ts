@@ -24,7 +24,7 @@ type Lab = readonly [number, number, number];
 
 export interface MeasurementJobOffer {
   job_id: string;
-  kind: "backing_pair_create" | "backing_remeasure" | "material_capture" | "recipe_validation";
+  kind: "backing_calibration" | "backing_pair_create" | "backing_remeasure" | "material_capture" | "recipe_validation";
   side?: Side;
   backing_ref?: BackingRef;
   material?: {
@@ -48,17 +48,31 @@ export interface Measurement {
   captured_at: string;
   device: { model: string; transport: string; [key: string]: unknown };
   optics: {
-    unit: "reflectance_ratio";
+    unit: "reflectance_ratio" | "transmittance_ratio";
     channel_kind: string;
     geometry: string;
     centres_nm?: readonly number[];
     illuminant?: string;
     observer?: string;
+    response_curve_ref?: string;
+    response_profile_id?: string;
+    normalization?: string;
+    measurement_mode?: string;
+    illumination_mode?: string;
     [key: string]: unknown;
   };
   calibration_ref?: string;
-  observations?: readonly { reflectance_ratio: readonly number[]; specimen?: Specimen; [key: string]: unknown }[];
-  fitted?: Record<string, unknown>;
+  observations?: readonly {
+    reflectance_ratio?: readonly number[];
+    transmittance_ratio?: readonly number[];
+    specimen?: Specimen;
+    thickness_mm?: number;
+    backing_side?: Side;
+    sample_role?: "bare_white" | "bare_black" | "white_over_black" | "black_over_white"
+      | "material_over_white" | "material_over_black" | "transmittance";
+    [key: string]: unknown;
+  }[];
+  fitted?: { parameter_model?: string; color_space?: string; [key: string]: unknown };
   job_id?: string;
   kind?: MeasurementJobOffer["kind"] | "inbox";
   side?: Side;
@@ -70,7 +84,14 @@ export interface Measurement {
   layers?: Readonly<MeasurementJobOffer["layers"]>;
   substrate?: string | Record<string, unknown>;
   measured_lab?: Lab;
-  prediction?: { model_version: string; predicted_lab: Lab; delta_e_method: string; delta_e: number };
+  prediction?: {
+    model_version: string;
+    predicted_lab?: Lab;
+    delta_e_method?: string;
+    delta_e?: number;
+    predicted_native?: readonly number[];
+    native_residuals?: readonly number[];
+  };
   [key: string]: unknown;
 }
 
@@ -108,6 +129,7 @@ export type MeasurementConflict = MeasurementRecord | {
 
 export interface V3HostMaterialsApi {
   list(): Promise<readonly Record<string, unknown>[]>;
+  /** Legacy plugin records only. Publish calibrated hardware data through submitMeasurement. */
   saveWithBackup(materialId: string, payload: Record<string, unknown>): Promise<{ backupKey: string | null }>;
   listBackups(materialId: string): Promise<readonly MaterialBackupRecord[]>;
   submitMeasurement(payload: Measurement): Promise<MeasurementReceipt>;
@@ -126,9 +148,27 @@ export interface V3HostOpticalApi {
   ): Promise<readonly { r: number; g: number; b: number }[]>;
 }
 
+export interface WorkshopHostUiContext {
+  readonly theme: "light" | "dark";
+  readonly locale: "zh" | "en";
+  readonly language: "zh" | "en";
+  readonly printerBed: { readonly width: number; readonly height: number; readonly name: string };
+  readonly printerBedMm: { readonly width: number; readonly height: number };
+  readonly artworkSnapshot: {
+    readonly hasImage: boolean;
+    readonly widthMm: number;
+    readonly heightMm: number;
+    readonly aspectRatio: number | null;
+    readonly previewUrl: string | null;
+    readonly fileName: string | null;
+  } | null;
+}
+
 export interface V3HostUiApi {
   register(contribution: V3UiContribution): () => void;
   notify(level: "info" | "success" | "warning" | "error", message: string): void;
+  getContext(): WorkshopHostUiContext;
+  subscribeContext(listener: (context: WorkshopHostUiContext) => void): () => void;
 }
 
 export interface V3HostStorageApi {
@@ -166,6 +206,8 @@ export interface CreateV3HostApiOptions {
   fetchImpl?: typeof fetch;
   getWorkflowSnapshot?: () => WorkflowSnapshot;
   subscribeWorkflowSnapshot?: (listener: (snapshot: WorkflowSnapshot) => void) => () => void;
+  getUiContext?: () => WorkshopHostUiContext;
+  subscribeUiContext?: (listener: (context: WorkshopHostUiContext) => void) => () => void;
   onNotify?: (level: "info" | "success" | "warning" | "error", message: string) => void;
 }
 
@@ -180,6 +222,8 @@ export interface ManagedV3HostApi {
   revokeAndCleanup(): Promise<void>;
 }
 
+export const MAX_OPTICAL_REFLECTANCE = 2.5;
+
 function validateMaterialPayload(payload: Record<string, unknown>): void {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     throw new Error("Material payload must be a JSON object");
@@ -192,12 +236,37 @@ function validateMaterialPayload(payload: Record<string, unknown>): void {
       throw new Error("Material reflectance must be an array");
     }
     for (const val of payload.reflectance) {
-      if (typeof val !== "number" || !Number.isFinite(val) || val < 0) {
-        throw new Error("Material reflectance entries must be finite non-negative numbers");
+      if (typeof val !== "number" || !Number.isFinite(val) || val < 0 || val > MAX_OPTICAL_REFLECTANCE) {
+        throw new Error(`Material reflectance entries must be finite numbers in [0, ${MAX_OPTICAL_REFLECTANCE}]`);
       }
-      // Values > 1.0 (fluorescence) are explicitly preserved and NEVER clamped.
+      // Values in (1.0, 2.5] (fluorescence / super-white) are preserved and never clamped.
     }
   }
+}
+
+const DEFAULT_HOST_UI_CONTEXT: WorkshopHostUiContext = Object.freeze({
+  theme: "light",
+  locale: "zh",
+  language: "zh",
+  printerBed: Object.freeze({ width: 256, height: 256, name: "256×256 mm" }),
+  printerBedMm: Object.freeze({ width: 256, height: 256 }),
+  artworkSnapshot: null,
+});
+
+export function hostUiContextEqual(a: WorkshopHostUiContext, b: WorkshopHostUiContext): boolean {
+  if (a === b) return true;
+  if (
+    a.theme !== b.theme || a.locale !== b.locale || a.language !== b.language
+    || a.printerBed.width !== b.printerBed.width || a.printerBed.height !== b.printerBed.height
+    || a.printerBed.name !== b.printerBed.name
+    || a.printerBedMm.width !== b.printerBedMm.width || a.printerBedMm.height !== b.printerBedMm.height
+  ) return false;
+  const aa = a.artworkSnapshot;
+  const ba = b.artworkSnapshot;
+  if (aa === ba) return true;
+  if (!aa || !ba) return false;
+  return aa.hasImage === ba.hasImage && aa.widthMm === ba.widthMm && aa.heightMm === ba.heightMm
+    && aa.aspectRatio === ba.aspectRatio && aa.previewUrl === ba.previewUrl && aa.fileName === ba.fileName;
 }
 
 export function createV3HostApi(options: CreateV3HostApiOptions): ManagedV3HostApi {
@@ -348,11 +417,12 @@ export function createV3HostApi(options: CreateV3HostApiOptions): ManagedV3HostA
     },
     async listBackups(materialId) {
       assertActive("materials");
-      if (!/^[a-zA-Z0-9._-]{1,96}$/.test(materialId)) {
+      if (materialId.split("/").some(part => !part || part === "." || part === "..")) {
         throw new Error("Invalid materialId");
       }
+      const encodedId = materialId.split("/").map(encodeURIComponent).join("/");
       const resp = await requireFetch()(
-        `${apiBase}/v3/materials/${encodeURIComponent(materialId)}/backups`,
+        `${apiBase}/v3/materials/${encodedId}/backups`,
         { method: "GET" },
       );
       if (!resp.ok) {
@@ -413,6 +483,30 @@ export function createV3HostApi(options: CreateV3HostApiOptions): ManagedV3HostA
     notify(level, message) {
       assertActive("ui");
       options.onNotify?.(level, String(message).slice(0, 240));
+    },
+    getContext() {
+      assertActive("ui");
+      return options.getUiContext ? options.getUiContext() : DEFAULT_HOST_UI_CONTEXT;
+    },
+    subscribeContext(listener) {
+      assertActive("ui");
+      if (!options.subscribeUiContext) return () => {};
+      let lastContext = options.getUiContext ? options.getUiContext() : DEFAULT_HOST_UI_CONTEXT;
+      let active = true;
+      const unsub = options.subscribeUiContext((nextContext) => {
+        if (!active || revoked) return;
+        if (hostUiContextEqual(lastContext, nextContext)) return;
+        lastContext = nextContext;
+        listener(nextContext);
+      });
+      const cleanup = () => {
+        if (!active) return;
+        active = false;
+        unsub();
+        unsubscribers.delete(cleanup);
+      };
+      unsubscribers.add(cleanup);
+      return cleanup;
     },
   };
 

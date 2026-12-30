@@ -8,20 +8,20 @@ from core.pipeline import material_dynamic_layers
 
 def _entry(
     target: list[int],
-    delta_e00: float,
+    cam16_ucs_distance: float,
     *,
     duplicate_cap: bool = False,
 ) -> dict:
     options = [
-        {"max_effective_layer_count": 5, "delta_e00": delta_e00},
-        {"max_effective_layer_count": 6, "delta_e00": delta_e00 / 2.0},
-        {"max_effective_layer_count": 7, "delta_e00": delta_e00 / 4.0},
+        {"max_effective_layer_count": 5, "cam16_ucs_distance": cam16_ucs_distance},
+        {"max_effective_layer_count": 6, "cam16_ucs_distance": cam16_ucs_distance / 2.0},
+        {"max_effective_layer_count": 7, "cam16_ucs_distance": cam16_ucs_distance / 4.0},
     ]
     if duplicate_cap:
         options.append(
             {
                 "max_effective_layer_count": 6,
-                "delta_e00": delta_e00 / 3.0,
+                "cam16_ucs_distance": cam16_ucs_distance / 3.0,
             }
         )
     return {"target_srgb": target, "layer_cap_options": options}
@@ -58,10 +58,10 @@ def _naive_reference(
                 continue
             try:
                 layer_cap = int(option["max_effective_layer_count"])
-                delta_e00 = float(option["delta_e00"])
+                cam16_ucs_distance = float(option["cam16_ucs_distance"])
             except (KeyError, TypeError, ValueError):
                 continue
-            option_map[layer_cap] = delta_e00
+            option_map[layer_cap] = cam16_ucs_distance
         if not option_map:
             continue
         target_row = np.asarray(target, dtype=np.uint8)
@@ -84,7 +84,7 @@ def _naive_reference(
         ]
         total_pixels = sum(pixel_count for pixel_count, _ in applicable)
         weighted_mean = sum(
-            pixel_count * delta_e00 for pixel_count, delta_e00 in applicable
+            pixel_count * cam16_ucs_distance for pixel_count, cam16_ucs_distance in applicable
         ) / total_pixels
         marginal = (
             0.0
@@ -94,8 +94,8 @@ def _naive_reference(
         curve.append(
             {
                 "max_effective_layer_count": layer_cap,
-                "weighted_mean_delta_e00": round(float(weighted_mean), 12),
-                "marginal_delta_e00_reduction": round(float(marginal), 12),
+                "weighted_mean_cam16_ucs_distance": round(float(weighted_mean), 12),
+                "marginal_cam16_ucs_distance_reduction": round(float(marginal), 12),
             }
         )
         previous_mean = weighted_mean
@@ -209,7 +209,7 @@ def test_recompute_matches_naive_for_randomized_valid_metadata() -> None:
             options = [
                 {
                     "max_effective_layer_count": int(cap),
-                    "delta_e00": float(rng.random() * 12.0),
+                    "cam16_ucs_distance": float(rng.random() * 12.0),
                 }
                 for cap in caps
             ]
@@ -217,7 +217,7 @@ def test_recompute_matches_naive_for_randomized_valid_metadata() -> None:
                 options.append(
                     {
                         "max_effective_layer_count": int(caps[0]),
-                        "delta_e00": float(rng.random() * 12.0),
+                        "cam16_ucs_distance": float(rng.random() * 12.0),
                     }
                 )
             entries.append(
@@ -256,14 +256,14 @@ def test_recompute_preserves_reference_rounding_for_large_catalog() -> None:
     owners = rng.integers(0, len(palette), size=(147, 256))
     rgb = palette[owners]
     solid = rng.random(owners.shape) > 0.04
-    delta_e00 = rng.uniform(0.05, 12.0, size=(len(palette), 6))
+    cam16_ucs_distance = rng.uniform(0.05, 12.0, size=(len(palette), 6))
     entries = [
         {
             "target_srgb": target.tolist(),
             "layer_cap_options": [
                 {
                     "max_effective_layer_count": layer_cap,
-                    "delta_e00": float(delta_e00[index, layer_cap - 5]),
+                    "cam16_ucs_distance": float(cam16_ucs_distance[index, layer_cap - 5]),
                 }
                 for layer_cap in range(5, 11)
             ],

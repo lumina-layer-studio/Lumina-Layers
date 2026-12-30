@@ -77,6 +77,11 @@ def test_parse_cache_round_trip_keeps_source_identity_and_precision():
     restored = _copy_vector_parse_clip_cache_entry(pickle.loads(pickle.dumps(entry)))
     assert restored["svg_coordinate_domain"].source_bbox == (0, 0, 9728, 6376)
     assert shapely.get_precision(restored["silhouette"]) == analysis.svg_coordinate_domain.grid_size
+    again = _copy_vector_parse_clip_cache_entry(restored)
+    assert again["shape_data"][0] is not restored["shape_data"][0]
+    assert shapely.get_precision(again["shape_data"][0]["poly"]) == analysis.svg_coordinate_domain.grid_size
+    again["shape_data"][0]["poly"] = None
+    assert restored["shape_data"][0]["poly"] is not None
 
 
 def test_off_grid_geometry_is_not_reinterpreted_as_original_integer_topology():
@@ -99,7 +104,9 @@ def test_material_transport_preserves_print_domain(tmp_path):
 def test_print_grid_ownership_preserves_coverage_and_later_paint():
     inputs = [box(0, 0, 4, 4), box(2, 0, 6, 4)]
     metrics = {}
-    output = project_print_regions(inputs, mm_per_unit=1, grid_mm=1, metrics=metrics)
+    output = project_print_regions(
+        inputs, mm_per_unit=1, grid_mm=1, metrics=metrics, collect_overlap_stats=True,
+    )
     assert output[0].intersection(output[1]).area == 0
     assert output[1].equals(inputs[1])
     assert shapely.union_all(output, grid_size=1).equals(box(0, 0, 6, 4))
@@ -223,12 +230,24 @@ def test_print_projection_metrics_are_lazy_and_share_the_ownership_index(monkeyp
         regions, mm_per_unit=1, grid_mm=1, metrics=metrics,
     )
     assert len(trees) == 1
-    assert trees[0].query_count == 2
-    assert metrics["print_projection_overlap_pairs"] == 1
+    assert trees[0].query_count == 1
+    assert "print_projection_overlap_pairs" not in metrics
+    assert "print_projection_overlap_area_mm2" not in metrics
+    assert metrics["print_projection_region_count"] == 2
     assert all(
         a.equals(b)
         for a, b in zip(without_metrics, with_metrics, strict=True)
     )
+
+    trees.clear()
+    diagnostic = {}
+    diagnosed = project_print_regions(
+        regions, mm_per_unit=1, grid_mm=1, metrics=diagnostic,
+        collect_overlap_stats=True,
+    )
+    assert trees[0].query_count == 2
+    assert diagnostic["print_projection_overlap_pairs"] == 1
+    assert all(a.equals(b) for a, b in zip(without_metrics, diagnosed, strict=True))
 
 
 def test_triangulation_keeps_print_grid_contacts_before_millimetre_encoding():

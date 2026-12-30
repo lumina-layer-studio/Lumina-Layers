@@ -300,7 +300,7 @@ def test_generate_route_inherits_dynamic_settings_and_maps_typed_error(
     _test_store.put(sid, "material_dynamic_layer_count_enabled", True)
     _test_store.put(sid, "material_min_layer_count", 6)
     _test_store.put(sid, "material_max_layer_count", 8)
-    _test_store.put(sid, "material_delta_e00_tolerance", 0.4)
+    _test_store.put(sid, "material_cam16_ucs_tolerance", 0.4)
     _test_store.put(sid, "replacement_regions", [])
     _test_store.put(sid, "free_color_set", set())
     _test_store.put(
@@ -341,7 +341,7 @@ def test_generate_route_inherits_dynamic_settings_and_maps_typed_error(
     assert captured["material_dynamic_layer_count_enabled"] is True
     assert captured["material_min_layer_count"] == 6
     assert captured["material_max_layer_count"] == 8
-    assert captured["material_delta_e00_tolerance"] == 0.4
+    assert captured["material_cam16_ucs_tolerance"] == 0.4
 
 
 def test_generate_route_accepts_dynamic_native_svg_cached_analysis(tmp_path) -> None:
@@ -367,7 +367,7 @@ def test_generate_route_accepts_dynamic_native_svg_cached_analysis(tmp_path) -> 
     _test_store.put(sid, "material_dynamic_layer_count_enabled", True)
     _test_store.put(sid, "material_min_layer_count", 5)
     _test_store.put(sid, "material_max_layer_count", 7)
-    _test_store.put(sid, "material_delta_e00_tolerance", 0.5)
+    _test_store.put(sid, "material_cam16_ucs_tolerance", 0.5)
     _test_store.put(sid, "replacement_regions", [])
     _test_store.put(sid, "free_color_set", set())
     _test_store.put(
@@ -423,7 +423,7 @@ def test_generate_route_accepts_dynamic_native_svg_cached_analysis(tmp_path) -> 
                 "material_dynamic_layer_count_enabled": True,
                 "material_min_layer_count": 5,
                 "material_max_layer_count": 7,
-                "material_delta_e00_tolerance": 0.5,
+                "material_cam16_ucs_tolerance": 0.5,
                 "use_cached_matched_rgb": True,
             },
         },

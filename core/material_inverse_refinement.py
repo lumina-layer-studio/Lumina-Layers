@@ -14,12 +14,14 @@ from functools import lru_cache
 import numpy as np
 from scipy.spatial import cKDTree
 
+from core.color_science import srgb_to_cam16_ucs
 from core.material_candidate_sampling import generate_candidate_recipes
 from core.material_color_solver import (
+    MAX_OPTICAL_REFLECTANCE,
     MaterialParams,
+    UCS_IMPROVEMENT_TOLERANCE,
     _compute_material_affines,
     linear_to_srgb_uint8,
-    rgb_to_lab,
     srgb_to_linear,
 )
 from core.task_parallelism import task_parallelism_worker_scope
@@ -122,6 +124,7 @@ def required_bottom_color_mask(
     required_bottom: np.ndarray,
     *,
     tolerance: float,
+    upper_bound: float = 1.0,
 ) -> np.ndarray:
     """Return rows whose required bottom color is finite and near gamut.
     返回反推底色有限且没有明显越界的行。
@@ -129,7 +132,7 @@ def required_bottom_color_mask(
     required = np.asarray(required_bottom, dtype=np.float64)
     finite = np.isfinite(required).all(axis=1)
     lower_ok = (required >= -float(tolerance)).all(axis=1)
-    upper_ok = (required <= 1.0 + float(tolerance)).all(axis=1)
+    upper_ok = (required <= float(upper_bound) + float(tolerance)).all(axis=1)
     return finite & lower_ok & upper_ok
 
 
@@ -171,7 +174,11 @@ def _predict_linear_for_recipes(
         materials=materials,
         layer_height_mm=layer_height_mm,
     )
-    return np.clip(alpha * _substrate_linear(substrate).reshape(1, 3) + beta, 0.0, 1.0)
+    return np.clip(
+        alpha * _substrate_linear(substrate).reshape(1, 3) + beta,
+        0.0,
+        MAX_OPTICAL_REFLECTANCE,
+    )
 
 
 def _select_material_subset(
@@ -191,9 +198,9 @@ def _select_material_subset(
             selected.append(int(material_index))
 
     estimated = np.vstack([m.estimated_rgb for m in materials]).astype(np.uint8)
-    material_lab = rgb_to_lab(estimated).astype(np.float64)
-    target_lab = rgb_to_lab(target_srgb.reshape(1, 3).astype(np.uint8))[0]
-    nearest = np.argsort(np.linalg.norm(material_lab - target_lab.reshape(1, 3), axis=1))
+    material_ucs = srgb_to_cam16_ucs(estimated)
+    target_ucs = srgb_to_cam16_ucs(target_srgb.reshape(1, 3).astype(np.uint8))[0]
+    nearest = np.argsort(np.linalg.norm(material_ucs - target_ucs.reshape(1, 3), axis=1))
     for material_index in nearest:
         if int(material_index) not in selected:
             selected.append(int(material_index))
@@ -327,9 +334,15 @@ def _best_refined_row_with_workspace(
         top_alpha,
         top_beta,
     )
+    max_palette_e = (
+        max(1.0, max(float(np.max(mat.E)) for mat in materials))
+        if materials
+        else 1.0
+    )
     valid_top_mask = required_bottom_color_mask(
         required,
         tolerance=float(config.required_color_tolerance),
+        upper_bound=min(MAX_OPTICAL_REFLECTANCE, max_palette_e),
     )
     if not np.any(valid_top_mask):
         baseline_srgb = linear_to_srgb_uint8(
@@ -364,13 +377,13 @@ def _best_refined_row_with_workspace(
     )
     flat_linear = final_linear.reshape(-1, 3)
     flat_srgb = linear_to_srgb_uint8(flat_linear)
-    flat_lab = rgb_to_lab(flat_srgb).astype(np.float64)
-    target_lab = rgb_to_lab(target_srgb.reshape(1, 3).astype(np.uint8))[0]
-    delta = np.linalg.norm(flat_lab - target_lab.reshape(1, 3), axis=1)
+    flat_ucs = srgb_to_cam16_ucs(flat_srgb)
+    target_ucs = srgb_to_cam16_ucs(target_srgb.reshape(1, 3).astype(np.uint8))[0]
+    delta = np.linalg.norm(flat_ucs - target_ucs.reshape(1, 3), axis=1)
     best_flat = int(np.argmin(delta))
     best_delta = float(delta[best_flat])
 
-    if best_delta >= float(baseline_delta_e) - 1e-12:
+    if best_delta >= float(baseline_delta_e) - UCS_IMPROVEMENT_TOLERANCE:
         baseline_srgb = linear_to_srgb_uint8(
             _predict_linear_for_recipes(
                 recipes=baseline_recipe.reshape(1, -1),
@@ -394,9 +407,9 @@ def _best_refined_row_with_workspace(
         substrate=substrate,
     )
     verified_srgb = linear_to_srgb_uint8(verified_linear)[0]
-    verified_lab = rgb_to_lab(verified_srgb.reshape(1, 3)).astype(np.float64)[0]
-    verified_delta = float(np.linalg.norm(verified_lab - target_lab))
-    if verified_delta >= float(baseline_delta_e) - 1e-12:
+    verified_ucs = srgb_to_cam16_ucs(verified_srgb.reshape(1, 3))[0]
+    verified_delta = float(np.linalg.norm(verified_ucs - target_ucs))
+    if verified_delta >= float(baseline_delta_e) - UCS_IMPROVEMENT_TOLERANCE:
         baseline_srgb = linear_to_srgb_uint8(
             _predict_linear_for_recipes(
                 recipes=baseline_recipe.reshape(1, -1),

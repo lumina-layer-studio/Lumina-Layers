@@ -24,11 +24,12 @@ import { evaluateWorkshopFormExportGuard } from "../../workshop/v3/workflowBridg
 import { buildPreviewParamsWithWorkshopForm } from "../../stores/converter/requests";
 import { buildConversionSourceParams } from "../../stores/converter/sources";
 import type { ConverterState } from "../../stores/converter/types";
-import { DEFAULT_SETTINGS, useSettingsStore, withExternalSpoolSelection } from "../../stores/settingsStore";
+import { DEFAULT_SETTINGS, migrateLegacyMaterialToleranceSetting, useSettingsStore, withExternalSpoolSelection } from "../../stores/settingsStore";
 import { rememberDerivedImageSource, resolveSourceFile } from "../../utils/sourceFileOrigins";
 import { getSvgImageRotation, restoreSvgImageRotation, SVG_ROTATION_MODEL_VERSION, type ImageRotationDegrees } from "../../utils/imageRotation";
-import { fileAsset, projectFile } from "../assets";
-import { newProjectIdentity } from "../identity";
+import { projectFile } from "../assets";
+import { sha256Hex } from "../hash";
+import { createProjectAsset, newProjectIdentity } from "../identity";
 import { captureConverterResources, captureProjectTemplate, restoreProjectTemplate, validateProjectMaterials } from "../resources";
 import type { JsonObject, ProjectAsset, ProjectSnapshot, WorkflowDocument } from "../types";
 import { assertRestoreIsCurrent, type PreparedProjectRestore, type ProjectAdapter, type ProjectRestoreContext } from "./types";
@@ -36,6 +37,44 @@ import { legacyConverterPayload, legacyHasOrderedEdits, replayLegacyConverter } 
 
 const KIND = "converter";
 const SCHEMA = 2;
+const fileSha256Cache = new WeakMap<File, Promise<string>>();
+
+function rememberFileSha256(file: File, buffer?: ArrayBuffer): Promise<string> {
+  const cached = fileSha256Cache.get(file);
+  if (cached) return cached;
+  const source = buffer ? Promise.resolve(buffer) : file.arrayBuffer();
+  const guarded = source
+    .then((bytes) => sha256Hex(bytes))
+    .catch((error) => {
+      if (fileSha256Cache.get(file) === guarded) {
+        fileSha256Cache.delete(file);
+      }
+      throw error;
+    });
+  fileSha256Cache.set(file, guarded);
+  return guarded;
+}
+
+export function getCachedFileSha256(file: File): Promise<string> {
+  return rememberFileSha256(file);
+}
+
+async function cachedFileAsset(
+  id: string,
+  file: File,
+  role: "asset" | "resource" = "asset",
+): Promise<ProjectAsset> {
+  const buffer = await file.arrayBuffer();
+  const sha256 = await rememberFileSha256(file, buffer);
+  return createProjectAsset(
+    id,
+    new Uint8Array(buffer),
+    file.type || "application/octet-stream",
+    file.name,
+    role,
+    sha256,
+  );
+}
 
 export interface ModelSurfaceSelectionSeed {
   version: 1;
@@ -44,6 +83,7 @@ export interface ModelSurfaceSelectionSeed {
   candidateId: string | null;
   angleToleranceDeg: number;
   planeToleranceMm: number;
+  includeSamePlaneDisconnected?: boolean;
   expectedFaceCount?: number;
   expectedAreaMm2?: number;
   expectedNormal?: [number, number, number];
@@ -141,6 +181,7 @@ function captureSelectionSeed(state: ConverterState): ModelSurfaceSelectionSeed 
     candidateId,
     angleToleranceDeg,
     planeToleranceMm,
+    includeSamePlaneDisconnected: selection.include_same_plane_disconnected === true,
     ...(expectedFaceCount !== undefined ? { expectedFaceCount } : {}),
     ...(expectedAreaMm2 !== undefined ? { expectedAreaMm2 } : {}),
     ...(expectedNormal ? { expectedNormal } : {}),
@@ -196,7 +237,7 @@ function portableNativeBrand(state: ConverterState): NativeBrandGroup | null {
 
 function payloadOf(document: WorkflowDocument): ConverterPayload {
   if (document.kind !== KIND || ![1, SCHEMA].includes(document.schemaVersion)) throw new Error("Unsupported converter project version");
-  const value = document.schemaVersion === 1 ? legacyConverterPayload(document) : document.payload as unknown as ConverterPayload;
+  let value = document.schemaVersion === 1 ? legacyConverterPayload(document) : document.payload as unknown as ConverterPayload;
   if (!value.recipe || !value.files || !value.model || !value.editor || !value.settings || !Array.isArray(value.files.batch)) {
     throw new Error("Converter project is incomplete");
   }
@@ -212,6 +253,7 @@ function payloadOf(document: WorkflowDocument): ConverterPayload {
         || ![90, 180, 270].includes(rotation.degrees)) throw new Error("Invalid SVG rotation source");
     }
   }
+  value = { ...value, settings: migrateLegacyMaterialToleranceSetting(value.settings) as ProjectConverterSettings };
   for (const key of PROJECT_SETTING_KEYS) {
     const actual = value.settings[key];
     const expected = DEFAULT_SETTINGS[key];
@@ -237,7 +279,7 @@ async function capture(options: { allowGenerating?: boolean } = {}) {
   const assets: ProjectAsset[] = [];
   async function add(name: string, file: File | null, resource = false): Promise<string | null> {
     if (!file) return null;
-    const asset = await fileAsset(`converter.${name}`, file, resource ? "resource" : "asset");
+    const asset = await cachedFileAsset(`converter.${name}`, file, resource ? "resource" : "asset");
     assets.push(asset);
     return asset.assetId;
   }
@@ -418,13 +460,19 @@ async function prepareRestore(snapshot: ProjectSnapshot, context: ProjectRestore
       const rotation = payload.model.rotation;
       if (seed && seed.version === 1) {
         try {
+          const candidateListed =
+            seed.mode === "candidate" &&
+            typeof seed.candidateId === "string" &&
+            state.modelSurfaceCandidates.some((item) => item.id === seed.candidateId);
           const selected = await selectModelSurface(upload.model_file_id, {
             face_index: seed.seedFaceIndex,
-            ...(seed.mode === "candidate" && seed.candidateId
+            ...(candidateListed && seed.candidateId
               ? { candidate_id: seed.candidateId }
               : {}),
             angle_tolerance_deg: seed.angleToleranceDeg,
             plane_tolerance_mm: seed.planeToleranceMm,
+            // Older projects omitted the flag for connected-only selections.
+            include_same_plane_disconnected: seed.includeSamePlaneDisconnected ?? false,
             model_transform: {
               rotation_deg: { x: rotation.x_deg, y: rotation.y_deg, z: rotation.z_deg },
             },

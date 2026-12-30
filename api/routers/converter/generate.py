@@ -34,6 +34,7 @@ from core.print_layers import MAX_COATING_HEIGHT_MM, MIN_COATING_HEIGHT_MM
 from core.projects.export import embed_project_in_generated_file
 from api.project_export import revision_bytes
 from api.dependencies import get_file_registry, get_session_store, get_worker_pool
+from api.dynamic_material_compatibility import resolve_material_cam16_ucs_tolerance
 from api.editor_commit import get_editor_content_revision
 from api.export_device_validation import validate_export_device_selection
 from api.file_bridge import ensure_png_tempfile
@@ -2531,13 +2532,14 @@ async def convert_generate(
         ),
         "edit_projection": edit_projection,
         "preview_glb_path": preview_glb_path,
+        "preview_glb_signature": cache.get("preview_glb_signature"),
         "vector_parse_clip_cache_path": vector_parse_clip_cache_path,
         "material_source": session_material_source,
         "materials_dir": session_data.get("project_materials_dir"),
         "material_dynamic_layer_count_enabled": dynamic_material_settings[0],
         "material_min_layer_count": dynamic_material_settings[1],
         "material_max_layer_count": dynamic_material_settings[2],
-        "material_delta_e00_tolerance": dynamic_material_settings[3],
+        "material_cam16_ucs_tolerance": dynamic_material_settings[3],
         **({"embed_lumina_materials_metadata": False} if generated_color_card_svg else {}),
     }
     cached_scale = cache.get("pixel_scale")
@@ -3023,7 +3025,7 @@ def _resolve_large_format_shared_params(
         "material_dynamic_layer_count_enabled": dynamic_material_settings[0],
         "material_min_layer_count": dynamic_material_settings[1],
         "material_max_layer_count": dynamic_material_settings[2],
-        "material_delta_e00_tolerance": dynamic_material_settings[3],
+        "material_cam16_ucs_tolerance": dynamic_material_settings[3],
     }
     if str(session_data.get("material_source") or "lut") == "material_archive":
         params["materials_dir"] = session_data.get("project_materials_dir")
@@ -4716,9 +4718,13 @@ async def convert_batch(
     ),
     material_min_layer_count: int = Form(5, description="最小有效叠层数 (5-30)"),
     material_max_layer_count: int = Form(10, description="最大有效叠层数 (5-30)"),
-    material_delta_e00_tolerance: float = Form(
-        0.5,
-        description="短配方允许的 CIEDE2000 色差损失 (0-5)",
+    material_cam16_ucs_tolerance: float | None = Form(
+        None,
+        description="短配方允许的 CAM16-UCS 色差损失 (0-5)",
+    ),
+    material_delta_e00_tolerance: float | None = Form(
+        None,
+        description="旧版 CAM16-UCS 容差字段；仅用于向后兼容",
     ),
     material_layer_height_mm: float | None = Form(None, gt=0.0, le=1.0, description="耗材模式层高 (mm)"),
     material_grid_resolution: int | None = Form(None, description="耗材穷举缓存网格分辨率"),
@@ -4875,6 +4881,10 @@ async def convert_batch(
     # 解析颜色来源；批量模式应与单图预览/生成一致支持经典 LUT、反推 LUT
     # 和耗材档案。
     material_source = _validate_material_source(material_source)
+    material_cam16_ucs_tolerance = resolve_material_cam16_ucs_tolerance(
+        material_cam16_ucs_tolerance,
+        material_delta_e00_tolerance,
+    )
     image_count = len(images)
     if layer_height_mm is None and material_layer_height_mm is not None:
         layer_height_mm = material_layer_height_mm
@@ -4997,13 +5007,13 @@ async def convert_batch(
             material_dynamic_layer_count_enabled,
             material_min_layer_count,
             material_max_layer_count,
-            material_delta_e00_tolerance,
+            material_cam16_ucs_tolerance,
         ) = _validate_dynamic_material_settings(
             material_source=material_source,
             enabled=material_dynamic_layer_count_enabled,
             min_layer_count=material_min_layer_count,
             max_layer_count=material_max_layer_count,
-            delta_e00_tolerance=material_delta_e00_tolerance,
+            cam16_ucs_tolerance=material_cam16_ucs_tolerance,
             hue_weight=hue_weight,
             native_svg_vector=(
                 resolved_modeling_mode == CoreModelingMode.VECTOR
@@ -5144,7 +5154,7 @@ async def convert_batch(
         material_dynamic_layer_count_enabled,
         material_min_layer_count,
         material_max_layer_count,
-        material_delta_e00_tolerance,
+        material_cam16_ucs_tolerance,
         separate_backing,
         enable_wipe_tower_auto_placement,
         svg_hole_compensation_enabled,

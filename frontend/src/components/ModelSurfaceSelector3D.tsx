@@ -145,6 +145,11 @@ interface SurfaceFramePayload {
   v_axis: Numeric3;
 }
 
+interface SurfaceIsland {
+  outer: Numeric2[];
+  holes: Numeric2[][];
+}
+
 export interface SurfaceFootprintPayload {
   frame?: SurfaceFramePayload;
   bounds_min?: Numeric2;
@@ -153,6 +158,7 @@ export interface SurfaceFootprintPayload {
   bounds_height_mm?: number;
   outer?: Numeric2[];
   holes?: Numeric2[][];
+  extra_islands?: SurfaceIsland[];
 }
 
 interface ResolvedSurfaceFootprint {
@@ -168,6 +174,7 @@ interface ResolvedSurfaceFootprint {
   heightMm: number;
   outer: Numeric2[];
   holes: Numeric2[][];
+  extraIslands?: SurfaceIsland[];
 }
 
 interface ResolvedSurfaceCandidate {
@@ -260,7 +267,6 @@ const SURFACE_DEPTH_FLAGS = {
   depthTest: true,
   depthWrite: false,
 } as const;
-const SURFACE_CANDIDATE_MIN_AREA_RATIO = 0.01;
 const SURFACE_CANDIDATE_PICK_LIMIT = 254;
 const SURFACE_PICK_PLANE_TOLERANCE_MM = 1.5;
 const DEFAULT_VIEW_DISPLAY: ViewDisplayOptions = {
@@ -477,6 +483,10 @@ function resolveSurfaceFootprint(
           [boundsMin[0], boundsMax[1]],
           [boundsMin[0], boundsMin[1]],
         ],
+    extraIslands: footprint.extra_islands?.map((part) => ({
+      outer: normalizeRing(part.outer),
+      holes: part.holes.map(normalizeRing).filter((ring) => ring.length >= 3),
+    })).filter((part) => part.outer.length >= 3),
     holes: Array.isArray(footprint.holes)
       ? footprint.holes.map(normalizeRing).filter((ring) => ring.length >= 3)
       : [],
@@ -511,21 +521,8 @@ function resolveSurfaceCandidates(
 function filterSelectableSurfaceCandidates(
   candidates: ResolvedSurfaceCandidate[],
 ): ResolvedSurfaceCandidate[] {
-  if (candidates.length === 0) {
-    return [];
-  }
-  const sortByAreaDescending = (items: ResolvedSurfaceCandidate[]) =>
-    [...items].sort((left, right) => right.areaMm2 - left.areaMm2);
-  const maxArea = Math.max(...candidates.map((candidate) => candidate.areaMm2));
-  if (!Number.isFinite(maxArea) || maxArea <= 0) {
-    return sortByAreaDescending(candidates).slice(0, SURFACE_CANDIDATE_PICK_LIMIT);
-  }
-  const minArea = maxArea * SURFACE_CANDIDATE_MIN_AREA_RATIO;
-  const filtered = candidates.filter((candidate) => candidate.areaMm2 >= minArea);
-  return sortByAreaDescending(filtered.length > 0 ? filtered : candidates).slice(
-    0,
-    SURFACE_CANDIDATE_PICK_LIMIT,
-  );
+  // The server ranks accessible, supported faces ahead of larger thin flanges.
+  return candidates.slice(0, SURFACE_CANDIDATE_PICK_LIMIT);
 }
 
 const OBJ_MESH_DIRECTIVES = new Set([
@@ -683,10 +680,14 @@ export function getRotationTickSegmentRadii(
   };
 }
 
-function createSurfaceShape(
+function surfaceIslands(surface: ResolvedSurfaceFootprint): SurfaceIsland[] {
+  return [{ outer: getSurfaceOuterRing(surface), holes: surface.holes }, ...(surface.extraIslands ?? [])];
+}
+
+function createSurfaceShapes(
   surface: ResolvedSurfaceFootprint,
   includeHoles = true,
-): THREE.Shape {
+): THREE.Shape[] {
   const [centerU, centerV] = getSurfaceCenterLocal(surface);
   const traceRing = (path: THREE.Path, ring: Numeric2[]) => {
     ring.forEach(([x, y], index) => {
@@ -699,23 +700,25 @@ function createSurfaceShape(
     path.closePath();
   };
 
-  const shape = new THREE.Shape();
-  traceRing(shape, getSurfaceOuterRing(surface));
-  if (includeHoles) {
-    for (const ring of surface.holes) {
-      const hole = new THREE.Path();
-      traceRing(hole, ring);
-      shape.holes.push(hole);
+  return surfaceIslands(surface).map(({ outer, holes }) => {
+    const shape = new THREE.Shape();
+    traceRing(shape, outer);
+    if (includeHoles) {
+      for (const ring of holes) {
+        const hole = new THREE.Path();
+        traceRing(hole, ring);
+        shape.holes.push(hole);
+      }
     }
-  }
-  return shape;
+    return shape;
+  });
 }
 
 export function createSurfaceArtworkGeometry(surface: ResolvedSurfaceFootprint): THREE.BufferGeometry {
   const [centerU, centerV] = getSurfaceCenterLocal(surface);
   const width = Math.max(surface.boundsMax[0] - surface.boundsMin[0], 1e-9);
   const height = Math.max(surface.boundsMax[1] - surface.boundsMin[1], 1e-9);
-  const geometry = new THREE.ShapeGeometry(createSurfaceShape(surface));
+  const geometry = new THREE.ShapeGeometry(createSurfaceShapes(surface));
   const position = geometry.getAttribute("position");
   const uvs: number[] = [];
   for (let index = 0; index < position.count; index += 1) {
@@ -735,7 +738,7 @@ export function createSurfaceArtworkInteractionGeometry(
   surface: ResolvedSurfaceFootprint,
 ): THREE.BufferGeometry {
   const geometry = new THREE.ShapeGeometry(
-    createSurfaceShape(surface, false),
+    createSurfaceShapes(surface, false),
   );
   geometry.computeVertexNormals();
   return geometry;
@@ -753,25 +756,27 @@ function getSurfaceOuterRing(surface: ResolvedSurfaceFootprint): Numeric2[] {
 }
 
 function createSurfaceRingOutlineGeometry(
-  ring: Numeric2[],
+  rings: Numeric2[][],
   centerU: number,
   centerV: number,
 ): THREE.BufferGeometry {
   const positions: number[] = [];
-  for (let index = 0; index < ring.length; index += 1) {
-    const current = ring[index];
-    const next = ring[(index + 1) % ring.length];
-    if (!current || !next) {
-      continue;
+  for (const ring of rings) {
+    for (let index = 0; index < ring.length; index += 1) {
+      const current = ring[index];
+      const next = ring[(index + 1) % ring.length];
+      if (!current || !next) {
+        continue;
+      }
+      positions.push(
+        current[0] - centerU,
+        current[1] - centerV,
+        0,
+        next[0] - centerU,
+        next[1] - centerV,
+        0,
+      );
     }
-    positions.push(
-      current[0] - centerU,
-      current[1] - centerV,
-      0,
-      next[0] - centerU,
-      next[1] - centerV,
-      0,
-    );
   }
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
@@ -780,12 +785,14 @@ function createSurfaceRingOutlineGeometry(
 
 function createSurfaceOutlineGeometry(surface: ResolvedSurfaceFootprint): THREE.BufferGeometry {
   const [centerU, centerV] = getSurfaceCenterLocal(surface);
-  return createSurfaceRingOutlineGeometry(getSurfaceOuterRing(surface), centerU, centerV);
+  return createSurfaceRingOutlineGeometry(surfaceIslands(surface).map((part) => part.outer), centerU, centerV);
 }
 
 function createSurfaceHoleOutlineGeometries(surface: ResolvedSurfaceFootprint): THREE.BufferGeometry[] {
   const [centerU, centerV] = getSurfaceCenterLocal(surface);
-  return surface.holes.map((ring) => createSurfaceRingOutlineGeometry(ring, centerU, centerV));
+  return surfaceIslands(surface).flatMap(({ holes }) =>
+    holes.map((ring) => createSurfaceRingOutlineGeometry([ring], centerU, centerV)),
+  );
 }
 
 function getSurfaceNormalIndicatorDimensions(surface: ResolvedSurfaceFootprint) {
@@ -1165,10 +1172,9 @@ export function findSelectableCandidateFromModelPoint(
       relative.dot(candidate.surface.frame.uAxis),
       relative.dot(candidate.surface.frame.vAxis),
     ];
-    if (!isPointInRing(localPoint, getSurfaceOuterRing(candidate.surface))) {
-      continue;
-    }
-    if (candidate.surface.holes.some((hole) => isPointInRing(localPoint, hole))) {
+    if (!surfaceIslands(candidate.surface).some(({ outer, holes }) =>
+      isPointInRing(localPoint, outer) && !holes.some((hole) => isPointInRing(localPoint, hole))
+    )) {
       continue;
     }
     const [centerU, centerV] = getSurfaceCenterLocal(candidate.surface);
@@ -1320,18 +1326,13 @@ export function drawSurfaceArtworkCanvas(
 
   ctx.globalCompositeOperation = "destination-in";
   ctx.beginPath();
-  drawRing(ctx, surface.outer, surface, widthPx, heightPx);
-  ctx.closePath();
-  ctx.fill();
-  if (surface.holes.length > 0) {
-    ctx.globalCompositeOperation = "destination-out";
-    for (const hole of surface.holes) {
-      ctx.beginPath();
-      drawRing(ctx, hole, surface, widthPx, heightPx);
+  for (const { outer, holes } of surfaceIslands(surface)) {
+    for (const ring of [outer, ...holes]) {
+      drawRing(ctx, ring, surface, widthPx, heightPx);
       ctx.closePath();
-      ctx.fill();
     }
   }
+  ctx.fill("evenodd");
   ctx.globalCompositeOperation = "source-over";
   return canvas;
 }
@@ -1486,7 +1487,7 @@ function CandidateSurfacePlane({
   );
   const quaternion = useMemo(() => getSurfaceQuaternion(surface), [surface]);
   const fillGeometry = useMemo(
-    () => new THREE.ShapeGeometry(createSurfaceShape(surface)),
+    () => new THREE.ShapeGeometry(createSurfaceShapes(surface)),
     [surface],
   );
 

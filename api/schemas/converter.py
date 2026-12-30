@@ -11,10 +11,14 @@ from __future__ import annotations
 
 from enum import Enum
 from math import ceil, isfinite
-from typing import Dict, List, Literal, Optional, Set, Tuple
+from typing import Any, Dict, List, Literal, Optional, Set, Tuple
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
+from api.dynamic_material_compatibility import (
+    contains_legacy_dynamic_field,
+    normalize_material_tolerance_request,
+)
 from api.dynamic_material_settings import normalize_dynamic_material_settings
 from api.schemas.dynamic_material import DynamicMaterialResultResponse
 from api.schemas.lut import LutSourceSelection
@@ -62,7 +66,7 @@ def _validate_dynamic_material_model(model: BaseModel) -> BaseModel:
         enabled=getattr(model, "material_dynamic_layer_count_enabled"),
         min_layer_count=getattr(model, "material_min_layer_count"),
         max_layer_count=getattr(model, "material_max_layer_count"),
-        delta_e00_tolerance=getattr(model, "material_delta_e00_tolerance"),
+        cam16_ucs_tolerance=getattr(model, "material_cam16_ucs_tolerance"),
         hue_weight=getattr(model, "hue_weight"),
     )
     # Preserve ``model_fields_set`` so generate can distinguish an omitted field
@@ -70,7 +74,7 @@ def _validate_dynamic_material_model(model: BaseModel) -> BaseModel:
     object.__setattr__(model, "material_dynamic_layer_count_enabled", enabled)
     object.__setattr__(model, "material_min_layer_count", minimum)
     object.__setattr__(model, "material_max_layer_count", maximum)
-    object.__setattr__(model, "material_delta_e00_tolerance", tolerance)
+    object.__setattr__(model, "material_cam16_ucs_tolerance", tolerance)
     return model
 
 # ========== Enums ==========
@@ -358,8 +362,8 @@ class ConvertPreviewRequest(LutSourceSelection, SvgHoleCompensationOptions):
     layer_height_mm: Optional[float] = Field(None, gt=0.0, le=1.0, description="叠色层高 (mm)")
     model_enable: bool = Field(False, description="启用模型辅助匹配")
     model_only: bool = Field(False, description="仅使用模型匹配，跳过 DB 匹配")
-    model_threshold: float | None = Field(None, description="模型回退阈值；空值或负数表示使用运行时默认值")
-    model_margin: float | None = Field(None, description="模型回退边距；空值或负数表示使用运行时默认值")
+    model_threshold: float | None = Field(None, description="模型回退阈值（CAM16-UCS 单位）；空值或负数表示使用运行时默认值")
+    model_margin: float | None = Field(None, description="模型回退边距（CAM16-UCS 单位）；空值或负数表示使用运行时默认值")
     quantize_colors: int = Field(48, ge=8, le=8192, description="K-Means 色彩细节（仅高保真模式生效）")
     enable_cleanup: bool = Field(True, description="孤立像素清理")
     enable_outline: bool = Field(False, description="启用描边")
@@ -374,7 +378,7 @@ class ConvertPreviewRequest(LutSourceSelection, SvgHoleCompensationOptions):
         description=SVG_PIXELS_PER_MM_DESCRIPTION,
     )
     hue_weight: float = Field(0.0, ge=0.0, le=1.0, description="色相保护权重 (0=纯色差, 0.5=推荐, 1.0=最强)")
-    chroma_gate: float = Field(15.0, ge=0.0, le=50.0, description="暗色彩度门槛 (0=禁用, 15=默认)")
+    chroma_gate: float = Field(15.0, ge=0.0, le=50.0, description="暗色彩度门槛 (0=不限彩度，所有暗色均走无彩暗部保护, 15=默认)")
     material_backing_material_dir_name: str | None = None
     material_backing_material_index: int | None = Field(
         None,
@@ -387,11 +391,11 @@ class ConvertPreviewRequest(LutSourceSelection, SvgHoleCompensationOptions):
     )
     material_min_layer_count: int = Field(5, ge=5, le=30, description="最小有效叠层数")
     material_max_layer_count: int = Field(10, ge=5, le=30, description="最大有效叠层数")
-    material_delta_e00_tolerance: float = Field(
+    material_cam16_ucs_tolerance: float = Field(
         0.5,
         ge=0.0,
         le=5.0,
-        description="短配方允许的 CIEDE2000 色差损失",
+        description="短配方允许的 CAM16-UCS 色差损失",
     )
     use_lut_constrained: bool = Field(False, description="启用高精度LUT约束颜色匹配（实验性）")
     auto_dynamic_range: bool = Field(False, description="启用自动动态范围压缩（实验性）")
@@ -401,6 +405,11 @@ class ConvertPreviewRequest(LutSourceSelection, SvgHoleCompensationOptions):
     surface_footprint_json: str | None = Field(None, description="JSON surface footprint payload")
     surface_placement_json: str | None = Field(None, description="JSON surface placement payload")
     surface_model_transform_json: str | None = Field(None, description="JSON surface model transform payload")
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_legacy_material_tolerance(cls, value: Any) -> Any:
+        return normalize_material_tolerance_request(value)
 
     @field_validator("color_mode", mode="before")
     @classmethod
@@ -621,8 +630,8 @@ class ConvertGenerateRequest(LutSourceSelection, CloisonneOptions):
     )
     model_enable: bool = Field(False, description="启用模型辅助匹配")
     model_only: bool = Field(False, description="仅使用模型匹配，跳过 DB 匹配")
-    model_threshold: float | None = Field(None, description="模型回退阈值；空值或负数表示使用运行时默认值")
-    model_margin: float | None = Field(None, description="模型回退边距；空值或负数表示使用运行时默认值")
+    model_threshold: float | None = Field(None, description="模型回退阈值（CAM16-UCS 单位）；空值或负数表示使用运行时默认值")
+    model_margin: float | None = Field(None, description="模型回退边距（CAM16-UCS 单位）；空值或负数表示使用运行时默认值")
     quantize_colors: int = Field(48, ge=8, le=8192, description="K-Means 色彩细节（仅高保真模式生效）")
     enable_cleanup: bool = Field(True, description="孤立像素清理")
     svg_pixels_per_mm: float = Field(
@@ -632,7 +641,7 @@ class ConvertGenerateRequest(LutSourceSelection, CloisonneOptions):
         description=SVG_PIXELS_PER_MM_DESCRIPTION,
     )
     hue_weight: float = Field(0.0, ge=0.0, le=1.0, description="色相保护权重 (0=纯色差, 0.5=推荐, 1.0=最强)")
-    chroma_gate: float = Field(15.0, ge=0.0, le=50.0, description="暗色彩度门槛 (0=禁用, 15=默认)")
+    chroma_gate: float = Field(15.0, ge=0.0, le=50.0, description="暗色彩度门槛 (0=不限彩度，所有暗色均走无彩暗部保护, 15=默认)")
     material_backing_material_dir_name: str | None = None
     material_backing_material_index: int | None = Field(
         None,
@@ -645,11 +654,11 @@ class ConvertGenerateRequest(LutSourceSelection, CloisonneOptions):
     )
     material_min_layer_count: int = Field(5, ge=5, le=30, description="最小有效叠层数")
     material_max_layer_count: int = Field(10, ge=5, le=30, description="最大有效叠层数")
-    material_delta_e00_tolerance: float = Field(
+    material_cam16_ucs_tolerance: float = Field(
         0.5,
         ge=0.0,
         le=5.0,
-        description="短配方允许的 CIEDE2000 色差损失",
+        description="短配方允许的 CAM16-UCS 色差损失",
     )
     use_lut_constrained: bool = Field(False, description="启用高精度LUT约束颜色匹配（实验性）")
     auto_dynamic_range: bool = Field(False, description="启用自动动态范围压缩（实验性）")
@@ -744,6 +753,11 @@ class ConvertGenerateRequest(LutSourceSelection, CloisonneOptions):
         ge=0,
         description="前端提交的已确认共享选区版本",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_legacy_material_tolerance(cls, value: Any) -> Any:
+        return normalize_material_tolerance_request(value)
 
     @field_validator("color_mode", mode="before")
     @classmethod
@@ -1149,6 +1163,23 @@ class EditorCommitResult(BaseModel):
     material_layer_benefit_scope: str | None = None
     material_layer_benefit_pixel_count: int | None = Field(None, ge=0)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _invalidate_legacy_receipt_metrics(cls, value: Any) -> Any:
+        if isinstance(value, dict) and any(
+            contains_legacy_dynamic_field(value.get(key), measurements_only=True)
+            for key in ("material_dynamic_recipes", "material_layer_benefit_curve")
+        ):
+            # Explicit empty arrays clear a previous preview on receipt replay.
+            return {
+                **value,
+                "material_dynamic_recipes": [],
+                "material_layer_benefit_curve": [],
+                "material_layer_benefit_scope": None,
+                "material_layer_benefit_pixel_count": None,
+            }
+        return value
+
 
 class EditorCommitStatusResponse(BaseModel):
     """Confirmation for one editor operation after a lost response."""
@@ -1263,32 +1294,6 @@ class RegionRecipeRequest(BaseModel):
     layer_order: str = Field(
         "Top2Bottom", description="返回 recipe 的层序，默认 Top2Bottom"
     )
-
-
-class ColorMergePreviewRequest(BaseModel):
-    """Request model for previewing color merge results.
-    预览颜色合并结果的请求模型。
-
-    Used by ``POST /api/convert/merge-colors`` to preview the effect of
-    merging similar colors based on CIELAB distance thresholds.
-    用于 ``POST /api/convert/merge-colors``，预览基于 CIELAB 色差阈值
-    合并相似颜色的效果。
-
-    Attributes:
-        session_id: Active session identifier.
-            Session ID。
-        merge_enable: Whether color merging is enabled.
-            是否启用颜色合并。
-        merge_threshold: CIELAB color difference threshold for merging.
-            CIELAB 色差阈值。
-        merge_max_distance: Maximum pixel distance for merge candidates.
-            最大合并距离 (px)。
-    """
-
-    session_id: str = Field(..., description="Session ID")
-    merge_enable: bool = Field(True, description="启用颜色合并")
-    merge_threshold: float = Field(0.5, ge=0.1, le=5.0, description="CIELAB 色差阈值")
-    merge_max_distance: int = Field(20, ge=5, le=50, description="最大合并距离 (px)")
 
 
 class ColorHighlightRequest(BaseModel):
@@ -1435,7 +1440,7 @@ class SelectionMutationRequest(BaseModel):
         None,
         ge=0,
         le=100,
-        description="颜色范围选择的 CIEDE2000 容差 / CIEDE2000 tolerance for colour-range selection",
+        description="颜色范围选择的 CAM16-UCS 容差 / CAM16-UCS tolerance for colour-range selection",
     )
     brush_radius: float | None = Field(None, gt=0, le=4096)
     brush_points: list[SelectionPoint] = Field(default_factory=list, max_length=10000)

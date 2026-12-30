@@ -255,7 +255,7 @@ export interface ConverterRecipeSource {
   material_dynamic_layer_count_enabled?: boolean;
   material_min_layer_count?: number;
   material_max_layer_count?: number;
-  material_delta_e00_tolerance?: number;
+  material_cam16_ucs_tolerance?: number;
 }
 
 export interface ConverterRecipeMaterialDynamic {

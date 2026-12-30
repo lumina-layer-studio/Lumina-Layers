@@ -42,6 +42,76 @@ function groupBedFacesByMaterial(geometry: THREE.BufferGeometry): void {
   }
 }
 
+export interface BedSilkscreenSheenUniforms {
+  uLogoBounds: { value: THREE.Vector4 };
+  uBedInnerColor: { value: THREE.Color };
+  uSheenProgress: { value: number };
+  uSheenStrength: { value: number };
+}
+
+/**
+ * Attach a restrained ink-only silkscreen satin sheen pass to the build plate surface.
+ * Only silkscreen ink inside uLogoBounds catches the slow diagonal light sweep; empty plate stays untouched.
+ */
+export function attachBedSilkscreenSheen(
+  material: THREE.MeshStandardMaterial,
+): BedSilkscreenSheenUniforms {
+  const existing = material.userData.silkscreenSheen as
+    | BedSilkscreenSheenUniforms
+    | undefined;
+  if (existing) return existing;
+
+  const uniforms: BedSilkscreenSheenUniforms = {
+    uLogoBounds: { value: new THREE.Vector4(0.32, 0.44, 0.68, 0.56) },
+    uBedInnerColor: { value: new THREE.Color() },
+    uSheenProgress: { value: -1 },
+    uSheenStrength: { value: 0 },
+  };
+  material.userData.silkscreenSheen = uniforms;
+  material.customProgramCacheKey = () => "lumina-bed-silkscreen-sheen-v2";
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uLogoBounds = uniforms.uLogoBounds;
+    shader.uniforms.uBedInnerColor = uniforms.uBedInnerColor;
+    shader.uniforms.uSheenProgress = uniforms.uSheenProgress;
+    shader.uniforms.uSheenStrength = uniforms.uSheenStrength;
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+uniform vec4 uLogoBounds;
+uniform vec3 uBedInnerColor;
+uniform float uSheenProgress;
+uniform float uSheenStrength;`,
+      )
+      .replace(
+        "#include <map_fragment>",
+        `#include <map_fragment>
+#ifdef USE_MAP
+if (uSheenProgress >= 0.0 && uSheenStrength > 0.0 &&
+    vMapUv.x >= uLogoBounds.x && vMapUv.x <= uLogoBounds.z &&
+    vMapUv.y >= uLogoBounds.y && vMapUv.y <= uLogoBounds.w) {
+  vec2 logoUv = (vMapUv - uLogoBounds.xy) / max(uLogoBounds.zw - uLogoBounds.xy, vec2(0.0001));
+  // Restrict sheen strictly to the chromatic L mark silhouette (never lighting grid lines in the upper-right cutout).
+  float lEnvelope = (logoUv.x <= 0.46 || logoUv.y <= 0.30) ? 1.0 : 0.0;
+  float sampleChroma = max(sampledDiffuseColor.r, max(sampledDiffuseColor.g, sampledDiffuseColor.b))
+    - min(sampledDiffuseColor.r, min(sampledDiffuseColor.g, sampledDiffuseColor.b));
+  float bedChroma = max(uBedInnerColor.r, max(uBedInnerColor.g, uBedInnerColor.b))
+    - min(uBedInnerColor.r, min(uBedInnerColor.g, uBedInnerColor.b));
+  float chromaDelta = max(0.0, sampleChroma - bedChroma);
+  float inkMask = lEnvelope * smoothstep(0.025, 0.09, chromaDelta);
+  float diag = logoUv.x * 0.72 + (1.0 - logoUv.y) * 0.28;
+  float sweepCenter = mix(-0.32, 1.32, uSheenProgress);
+  float band = exp(-pow((diag - sweepCenter) / 0.19, 2.0));
+  float edgeEnvelope = sin(clamp(uSheenProgress, 0.0, 1.0) * 3.14159265);
+  float sheenLift = band * edgeEnvelope * inkMask * uSheenStrength;
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(1.0), sheenLift);
+}
+#endif`,
+      );
+  };
+  return uniforms;
+}
+
 /** The underside and rim have no artwork, even when viewed from below. */
 export function createBedPlatformMesh(geometry: THREE.BufferGeometry) {
   const surface = new THREE.MeshStandardMaterial({
@@ -49,6 +119,7 @@ export function createBedPlatformMesh(geometry: THREE.BufferGeometry) {
     metalness: 0.12,
     side: THREE.FrontSide,
   });
+  attachBedSilkscreenSheen(surface);
   const body = new THREE.MeshStandardMaterial({
     roughness: 0.68,
     metalness: 0.12,

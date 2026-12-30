@@ -542,7 +542,7 @@ def _dynamic_layer_info_fixture() -> dict:
         "matched_srgb": [1, 2, 3],
         "actual_recipe_top_to_bottom": [0, 0, 0, 0, 0],
         "print_recipe_top_to_bottom": [0, 0, 0, 0, 0],
-        "delta_e00": 0.0,
+        "cam16_ucs_distance": 0.0,
     }
     recipe = {
         "target_srgb": [1, 2, 3],
@@ -551,10 +551,10 @@ def _dynamic_layer_info_fixture() -> dict:
         "padding_layer_count": 0,
         "actual_recipe_top_to_bottom": [0, 0, 0, 0, 0],
         "print_recipe_top_to_bottom": [0, 0, 0, 0, 0],
-        "selected_delta_e00": 0.0,
-        "best_range_delta_e00": 0.0,
-        "fixed_max_delta_e00": 0.0,
-        "delta_e00_sacrifice": 0.0,
+        "selected_cam16_ucs_distance": 0.0,
+        "best_range_cam16_ucs_distance": 0.0,
+        "fixed_max_cam16_ucs_distance": 0.0,
+        "cam16_ucs_distance_sacrifice": 0.0,
         "layer_cap_options": [option],
     }
     return {
@@ -563,8 +563,8 @@ def _dynamic_layer_info_fixture() -> dict:
         "benefit_curve": [
             {
                 "max_effective_layer_count": 5,
-                "weighted_mean_delta_e00": 0.0,
-                "marginal_delta_e00_reduction": 0.0,
+                "weighted_mean_cam16_ucs_distance": 0.0,
+                "marginal_cam16_ucs_distance_reduction": 0.0,
             }
         ],
         "benefit_curve_scope": "automatic_pixels",
@@ -2420,96 +2420,3 @@ class TestRegionRecipeCanary:
         assert record.requested_region_count == 1
         assert record.resolved_region_count == 1
         assert record.layer_order == "Top2Bottom"
-
-
-class TestMergeColorsCanary:
-    """Successful merge-colors requests emit the structured done canary."""
-
-    def test_merge_colors_emits_converter_merge_colors_done_canary(
-        self,
-        _isolate_dependency_overrides,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        store: SessionStore = _isolate_dependency_overrides["store"]
-        session_id = _seed_preview_session(store)
-        target_logger = _capture_replace_logger(caplog)
-
-        try:
-            response = client.post(
-                "/api/convert/merge-colors",
-                json={
-                    "session_id": session_id,
-                    "merge_enable": True,
-                    "merge_threshold": 5.0,
-                    "merge_max_distance": 20,
-                },
-            )
-        finally:
-            target_logger.removeHandler(caplog.handler)
-
-        assert response.status_code == 200, response.text
-        body = response.json()
-        assert body["status"] == "ok"
-        assert body["preview_url"]
-        assert isinstance(body["colors_before"], int)
-        assert isinstance(body["colors_after"], int)
-        assert 0 <= body["quality_metric"] <= 100
-
-        canary_records = [
-            record
-            for record in caplog.records
-            if getattr(record, "event", None) == "converter_merge_colors_done"
-        ]
-        assert len(canary_records) == 1
-
-        record = canary_records[0]
-        assert record.levelno == logging.INFO
-        assert record.session_id == session_id
-        assert record.merge_enabled is True
-        assert record.colors_before == body["colors_before"]
-        assert record.colors_after == body["colors_after"]
-        assert record.merge_map_count == len(body["merge_map"])
-        assert record.quality_metric == body["quality_metric"]
-
-    def test_merge_colors_disabled_branch_preserves_payload_and_canary(
-        self,
-        _isolate_dependency_overrides,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        store: SessionStore = _isolate_dependency_overrides["store"]
-        session_id = _seed_preview_session(store)
-        target_logger = _capture_replace_logger(caplog)
-
-        try:
-            response = client.post(
-                "/api/convert/merge-colors",
-                json={
-                    "session_id": session_id,
-                    "merge_enable": False,
-                    "merge_threshold": 5.0,
-                    "merge_max_distance": 20,
-                },
-            )
-        finally:
-            target_logger.removeHandler(caplog.handler)
-
-        assert response.status_code == 200, response.text
-        body = response.json()
-        assert body["status"] == "ok"
-        assert body["message"] == "Color merging disabled"
-        assert body["preview_url"]
-        assert body["merge_map"] == {}
-        assert body["quality_metric"] == 100.0
-        assert body["colors_before"] == body["colors_after"]
-
-        canary_records = [
-            record
-            for record in caplog.records
-            if getattr(record, "event", None) == "converter_merge_colors_done"
-        ]
-        assert len(canary_records) == 1
-
-        record = canary_records[0]
-        assert record.merge_enabled is False
-        assert record.merge_map_count == 0
-        assert record.quality_metric == 100.0

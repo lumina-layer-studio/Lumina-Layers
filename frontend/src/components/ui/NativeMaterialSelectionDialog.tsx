@@ -40,11 +40,38 @@ function materialIssueMessage(
   return template.replace(/\{(?:material|type|plate)\}/g, (key) => fields[key as keyof typeof fields] ?? "");
 }
 
+function plateIdMatchingUid(selection: ExportMaterialSelection): string {
+  return selection.build_plates.find((plate) => plate.build_plate_uid === selection.build_plate_uid)?.id ?? "";
+}
+
+function plateDisplayName(
+  plate: ExportMaterialSelection["build_plates"][number] | undefined,
+  language: "zh" | "en",
+): string {
+  if (!plate) return "";
+  return language === "zh" && plate.display_name_zh ? plate.display_name_zh : plate.name;
+}
+
+function firstCompatiblePlateId(selection: ExportMaterialSelection): string {
+  return selection.build_plates.find((plate) => plate.compatible)?.id ?? "";
+}
+
+function profilesFromSelection(
+  selection: ExportMaterialSelection,
+  current: Record<string, string>,
+): Record<string, string> {
+  return Object.fromEntries(selection.materials.map((material) => {
+    const chosen = current[material.name] ?? "";
+    const keep = Boolean(chosen) && material.profiles.some((profile) => profile.available && profile.name === chosen);
+    return [material.name, keep ? chosen : ""];
+  }));
+}
+
 function MaterialSelectionContent({ selection, isEditing }: {
   selection: ExportMaterialSelection;
   isEditing: boolean;
 }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const cancelLabel = t(isEditing ? "native_material_edit_cancel" : "native_material_cancel");
   const templateManaged = selection.ready && selection.materials.length === 0;
   const titleId = useId();
@@ -62,27 +89,64 @@ function MaterialSelectionContent({ selection, isEditing }: {
   const [spool, setSpool] = useState(() =>
     savedSpool && spoolMaterials.includes(savedSpool) ? savedSpool : "",
   );
-  const [plateId, setPlateId] = useState(() =>
-    selection.build_plates.find((plate) => plate.build_plate_uid === selection.build_plate_uid)?.id ?? "",
-  );
+  const [plateId, setPlateId] = useState(() => plateIdMatchingUid(selection));
   const [profiles, setProfiles] = useState<Record<string, string>>(() => {
     const state = useConverterStore.getState();
     const saved = scopedNativeFilamentProfiles(state, resolveConverterSettings(state, useSettingsStore.getState()));
-    return Object.fromEntries(selection.materials.map((material) => [
-      material.name,
-      material.profiles.some((profile) => profile.available && profile.name === saved?.[material.name])
-        ? saved![material.name]
-        : "",
-    ]));
+    return profilesFromSelection(selection, saved ?? {});
   });
+  const syncedSelection = useRef(selection);
+  const fallbackRefreshKey = useRef<string | null>(null);
   const plate = selection.build_plates.find((row) => row.id === plateId);
   const plateUid = plate?.build_plate_uid ?? selection.build_plate_uid;
   const compatiblePlates = selection.build_plates.filter((row) => row.compatible);
   const globalIssues = selection.issues.filter((issue) => issue.material_index == null);
   const canApply = !isChecking && !selectionError && selection.ready &&
     Boolean(plate?.compatible) && plateUid === selection.build_plate_uid;
+  const confirmBlockedReason = templateManaged || canApply || isChecking || selectionError
+    || compatiblePlates.length === 0 || globalIssues.length > 0
+    ? null
+    : !plate?.compatible || plateUid !== selection.build_plate_uid
+      ? t("native_material_plate_selection_pending")
+      : t("native_material_confirm_blocked");
 
   useTopModalEscape(true, cancelSelection);
+
+  useEffect(() => {
+    if (syncedSelection.current === selection) return;
+    syncedSelection.current = selection;
+    setPlateId(plateIdMatchingUid(selection));
+  }, [selection]);
+
+  useEffect(() => {
+    setProfiles((current) => {
+      const next = profilesFromSelection(selection, current);
+      const unchanged = Object.keys(current).length === Object.keys(next).length
+        && Object.entries(next).every(([name, profile]) => current[name] === profile);
+      return unchanged ? current : next;
+    });
+  }, [selection]);
+
+  useEffect(() => {
+    if (spool && !selectableExternalSpoolMaterials(selection).includes(spool)) setSpool("");
+  }, [selection, spool]);
+
+  useEffect(() => {
+    if (templateManaged || isChecking || selectionError) return;
+    const selected = selection.build_plates.find((row) => row.id === plateId);
+    if (selected?.compatible) {
+      fallbackRefreshKey.current = null;
+      return;
+    }
+    const fallbackId = firstCompatiblePlateId(selection);
+    const fallback = selection.build_plates.find((row) => row.id === fallbackId);
+    if (!fallback) return;
+    const refreshKey = `${selection.build_plate_uid}:${fallback.id}`;
+    if (plateId !== fallback.id) setPlateId(fallback.id);
+    if (fallbackRefreshKey.current === refreshKey) return;
+    fallbackRefreshKey.current = refreshKey;
+    void refreshSelection(profiles, fallback.id);
+  }, [isChecking, plateId, profiles, refreshSelection, selection, selectionError, templateManaged]);
 
   useEffect(() => {
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -171,8 +235,9 @@ function MaterialSelectionContent({ selection, isEditing }: {
           )}
           {!isChecking && !selectionError && globalIssues.map((issue) => (
             <p key={issue.code} className="status-banner text-sm" data-tone="error" role="alert">
-              {materialIssueMessage(issue, t,
-                selection.build_plates.find((row) => row.build_plate_uid === issue.build_plate_uid)?.name ?? "")}
+              {materialIssueMessage(issue, t, plateDisplayName(
+                selection.build_plates.find((row) => row.build_plate_uid === issue.build_plate_uid), lang,
+              ))}
             </p>
           ))}
           {templateManaged ? (
@@ -184,8 +249,8 @@ function MaterialSelectionContent({ selection, isEditing }: {
               label={t("native_material_build_plate")}
               value={plateId}
               onChange={changePlate}
-              options={compatiblePlates.map((row) => ({ value: row.id, label: row.name }))}
-              placeholder={plate?.name ?? t("native_material_choose_plate")}
+              options={compatiblePlates.map((row) => ({ value: row.id, label: plateDisplayName(row, lang) }))}
+              placeholder={plateDisplayName(plate, lang) || t("native_material_choose_plate")}
               disabled={compatiblePlates.length === 0}
             />
           )}
@@ -226,7 +291,9 @@ function MaterialSelectionContent({ selection, isEditing }: {
             const message = !isChecking && !selectionError && reportedIssue
               ? materialIssueMessage({
                   ...reportedIssue, material_name: material.name, material_type: material.material_type,
-                }, t, selection.build_plates.find((row) => row.build_plate_uid === reportedIssue.build_plate_uid)?.name ?? "")
+                }, t, plateDisplayName(
+                  selection.build_plates.find((row) => row.build_plate_uid === reportedIssue.build_plate_uid), lang,
+                ))
               : null;
             return (
               <section key={`${index}:${material.name}`} className="panel-divider space-y-2 border-t pt-4">
@@ -256,16 +323,23 @@ function MaterialSelectionContent({ selection, isEditing }: {
             );
           })}
         </div>
-        <footer className="panel-divider flex justify-end gap-2 border-t px-5 py-4">
-          <Button label={cancelLabel} variant="secondary" onClick={cancelSelection} />
-          {!templateManaged && (
-            <Button
-              label={t(isEditing ? "native_material_edit_save" : "native_material_apply")}
-              disabled={!canApply}
-              onClick={() => void applySelection(profiles, plateId, spool || undefined)}
-              variant="primary"
-            />
+        <footer className="panel-divider flex flex-col gap-3 border-t px-5 py-4">
+          {confirmBlockedReason && (
+            <p className="status-banner text-sm" data-tone="warning" role="status">
+              {confirmBlockedReason}
+            </p>
           )}
+          <div className="flex justify-end gap-2">
+            <Button label={cancelLabel} variant="secondary" onClick={cancelSelection} />
+            {!templateManaged && (
+              <Button
+                label={t(isEditing ? "native_material_edit_save" : "native_material_apply")}
+                disabled={!canApply}
+                onClick={() => void applySelection(profiles, plateId, spool || undefined)}
+                variant="primary"
+              />
+            )}
+          </div>
         </footer>
       </div>
     </div>,

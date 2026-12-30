@@ -28,6 +28,8 @@ export const materialsTranslations: Record<string, TranslationEntry> = {
   measure_substrate: { zh: "底材", en: "Substrate" },
   measure_lab: { zh: "实测 Lab", en: "Measured Lab" },
   measure_prediction: { zh: "预测 Lab", en: "Predicted Lab" },
+  measure_native_prediction: { zh: "原生通道预测", en: "Native channel prediction" },
+  measure_native_residuals: { zh: "原生通道残差", en: "Native channel residuals" },
   measure_model: { zh: "模型版本", en: "Model version" },
   measure_method: { zh: "色差公式", en: "Color difference formula" },
   measure_delta: { zh: "ΔE", en: "ΔE" },

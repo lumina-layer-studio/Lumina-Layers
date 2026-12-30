@@ -13,42 +13,25 @@ from dataclasses import replace
 from functools import lru_cache
 from itertools import permutations
 import os
+from typing import TYPE_CHECKING
 import numpy as np
-import cv2
-from scipy.spatial import KDTree
+from core.color_science import srgb_to_cam16_ucs
+from scipy.spatial import cKDTree
 
 from config import PrinterConfig, ColorSystem, get_capabilities, get_source_kind, get_supported_modes, get_asset_path
+from core.color_modes import ColorMode
 from core.native_reference import SOURCE_KIND_PACKAGE, SOURCE_KIND_STAGE_MODEL
 from core.predictive_lut import list_predictive_supported_modes, resolve_predictive_runtime
 from core.recipe_order import convert_recipe_between_orders
 from utils.lut_manager import LUTManager
 
+if TYPE_CHECKING:
+    from config import LUTMetadata
+
 _log = get_logger(__name__)
 
 _LEGACY_4COLOR_REMAP_MAX_CHANNEL_DISTANCE = 80.0
 _LEGACY_4COLOR_REMAP_MIN_SCORE_MARGIN = 120.0
-
-
-def _rgb_to_lab(rgb_array: np.ndarray) -> np.ndarray:
-    """将 RGB 数组转换为 CIELAB 空间。
-    Convert RGB array to CIELAB color space.
-
-    Args:
-        rgb_array: numpy array, shape (N, 3) 或 (H, W, 3), dtype uint8
-
-    Returns:
-        numpy array, 同 shape, dtype float64, Lab 值
-    """
-    original_shape = rgb_array.shape
-    if rgb_array.ndim == 2:
-        rgb_3d = rgb_array.reshape(1, -1, 3).astype(np.uint8)
-    else:
-        rgb_3d = rgb_array.astype(np.uint8)
-    bgr = cv2.cvtColor(rgb_3d, cv2.COLOR_RGB2BGR)
-    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2Lab).astype(np.float64)
-    if len(original_shape) == 2:
-        return lab.reshape(original_shape)
-    return lab
 
 
 def _build_predictive_info(
@@ -111,7 +94,7 @@ def _finalize_loaded_lut(
     lut_rgb: np.ndarray,
     ref_stacks: np.ndarray,
     layer_count: int,
-    metadata,
+    metadata: "LUTMetadata | None",
     layer_height_mm: float,
     *,
     enable_predictive_matching: bool = True,
@@ -122,18 +105,19 @@ def _finalize_loaded_lut(
     将已加载的 LUT 数据整理成统一运行时载荷。
     """
     if lut_rgb.size == 0:
-        lut_lab = np.zeros((0, 3), dtype=np.float64)
-        kdtree = None
+        lut_ucs = np.zeros((0, 3), dtype=np.float64)
+        ucs_tree = None
     else:
-        lut_lab = _rgb_to_lab(lut_rgb)
-        kdtree = KDTree(lut_lab)
+        lut_ucs = srgb_to_cam16_ucs(lut_rgb)
+        ucs_tree = cKDTree(lut_ucs)
+    lut_ucs.setflags(write=False)
     result = {
+        "lut_ucs": lut_ucs,
+        "ucs_tree": ucs_tree,
         "lut_rgb": lut_rgb,
-        "lut_lab": lut_lab,
         "ref_stacks": ref_stacks,
         # ``ref_stacks`` keep the storage order declared by the LUT metadata.
         "layer_order": str(getattr(metadata, "layer_order", "Top2Bottom") or "Top2Bottom"),
-        "kdtree": kdtree,
         "layer_count": layer_count,
     }
     result.update(
@@ -414,9 +398,8 @@ def _load_lut_uncached(
     Returns:
         dict: 包含以下键的字典
             - lut_rgb: (N, 3) uint8 LUT RGB 数组
-            - lut_lab: (N, 3) float64 LUT CIELAB 数组
+            - lut_ucs / ucs_tree: CAM16-UCS matching coordinates and tree
             - ref_stacks: (N, L) int 材料堆叠配方数组
-            - kdtree: scipy.spatial.KDTree 基于 CIELAB 的 KDTree
             - layer_count: int 材料层数
     """
     default_layer_count = ColorSystem.get(color_mode).get("layer_count", PrinterConfig.COLOR_LAYERS)
@@ -472,42 +455,21 @@ def _load_lut_uncached(
     measured_colors = rgb.reshape(-1, 3)
     total_colors = measured_colors.shape[0]
 
-    # Determine if stacks data is usable (non-None, non-empty, has columns)
-    has_stacks = (
-        stacks is not None
-        and isinstance(stacks, np.ndarray)
-        and stacks.ndim == 2
-        and stacks.shape[0] > 0
-        and stacks.shape[1] > 0
-    )
-
-    _log.debug(f"Loading LUT with {total_colors} points (has_stacks={has_stacks})...")
-
-    # ── .npz 合并 LUT：直接使用 rgb + stacks ─────────────────────
-    if lut_path.endswith(".npz"):
-        if has_stacks:
-            lut_rgb = measured_colors
-            ref_stacks = stacks
-            if ref_stacks.ndim == 2 and not (
-                color_layers is not None and getattr(metadata, "supports_dynamic_layer_count", lambda: False)()
-            ):
-                layer_count = int(ref_stacks.shape[1])
-            _log.debug(f"Merged LUT loaded: {len(lut_rgb)} colors (.npz format, Lab KDTree)")
-            return _finalize_loaded_lut(
-                lut_rgb,
-                ref_stacks,
-                layer_count,
-                metadata,
-                requested_layer_height_mm,
-                enable_predictive_matching=enable_predictive_matching,
-                model_threshold=model_threshold,
-                model_margin=model_margin,
-            )
-        else:
+    # Use the recorded board order for missing serialized recipes. Legacy NPY
+    # files still use the channel inference and outlier filtering below.
+    ext = os.path.splitext(lut_path)[1].lower()
+    if stacks is None and ext in {".npz", ".json"} and not is_native_reference_source:
+        if ColorMode.from_lut_size(total_colors) is not None:
+            stacks = LUTManager._legacy_standard_stacks_for_count(total_colors)
+        elif ext == ".npz":
             raise ValueError(f"Merged LUT file missing stacks: {lut_path}")
 
-    # ── 如果 stacks 有数据（来自 JSON recipe 或其他格式），直接使用 ──
-    if has_stacks and stacks.shape[0] == total_colors:
+    if (
+        isinstance(stacks, np.ndarray)
+        and stacks.ndim == 2
+        and stacks.shape[0] == total_colors
+        and stacks.shape[1] > 0
+    ):
         lut_rgb = measured_colors
         ref_stacks = stacks
         if ref_stacks.ndim == 2 and not (
@@ -595,19 +557,9 @@ def _load_lut_uncached(
     elif "6-Color" in color_mode or total_colors == 1296:
         _log.debug("Detected 6-Color Smart 1296 mode")
 
-        from core.calibration import get_top_1296_colors
+        from core.calibration import smart_6color_stacks
 
-        smart_stacks = get_top_1296_colors()
-        # 约定转换：get_top_1296_colors() 返回底到顶约定（stack[0]=背面），
-        # 转换为顶到底约定（stack[0]=观赏面, stack[4]=背面），与 4 色模式统一
-        smart_stacks = [
-            tuple(convert_recipe_between_orders(s, "Bottom2Top", "Top2Bottom"))
-            for s in smart_stacks
-        ]
-        _log.debug(
-            "Stacks converted from bottom-to-top to top-to-bottom convention (matching 4-color mode)."
-        )
-
+        smart_stacks = smart_6color_stacks()
         if len(smart_stacks) != total_colors:
             _log.warning(f"Stacks count ({len(smart_stacks)}) != LUT count ({total_colors})")
             min_len = min(len(smart_stacks), total_colors)
@@ -615,7 +567,7 @@ def _load_lut_uncached(
             measured_colors = measured_colors[:min_len]
 
         lut_rgb = measured_colors
-        ref_stacks = np.array(smart_stacks)
+        ref_stacks = smart_stacks
         if isinstance(ref_stacks, np.ndarray) and ref_stacks.ndim == 2:
             layer_count = int(ref_stacks.shape[1])
 
@@ -625,39 +577,10 @@ def _load_lut_uncached(
     elif "5-Color Extended" in color_mode or total_colors == 2468:
         _log.debug("Detected 5-Color Extended (2468) mode")
 
-        # Fallback: generate stacks from index
-        # First 1024: base 5-layer (4^5 combinations), pad to 6 layers
-        # Next 1444: extended 6-layer from select_extended_1444_colors()
-        _ref_stacks = []
-
-        # Generate base 1024 stacks (5-layer, pad with air(-1) at viewing end)
-        # Air at index 0 offsets the base viewing surface by 1 Z level
-        # so it doesn't share the same Z as extended viewing surfaces.
-        for i in range(min(1024, total_colors)):
-            digits = []
-            temp = i
-            for _ in range(5):
-                digits.append(temp % 4)
-                temp //= 4
-            stack = (-1,) + tuple(convert_recipe_between_orders(digits, "Bottom2Top", "Top2Bottom"))
-            _ref_stacks.append(stack)
-
-        # Generate extended 1444 stacks using select_extended_1444_colors
-        if total_colors > 1024:
-            from core.calibration import select_extended_1444_colors
-
-            base_5layer = [
-                tuple(convert_recipe_between_orders([i // 4**j % 4 for j in range(5)], "Bottom2Top", "Top2Bottom"))
-                for i in range(1024)
-            ]
-            extended_stacks = select_extended_1444_colors(base_5layer)
-
-            # Add extended stacks (already in correct 6-layer format)
-            for i in range(min(len(extended_stacks), total_colors - 1024)):
-                _ref_stacks.append(extended_stacks[i])
+        from core.calibration import extended_5color_stacks
 
         lut_rgb = measured_colors
-        ref_stacks = np.array(_ref_stacks)
+        ref_stacks = extended_5color_stacks()[:total_colors]
         if isinstance(ref_stacks, np.ndarray) and ref_stacks.ndim == 2:
             layer_count = int(ref_stacks.shape[1])
 
@@ -676,7 +599,7 @@ def _load_lut_uncached(
                 ref_stacks = npz_stacks
                 if isinstance(ref_stacks, np.ndarray) and ref_stacks.ndim == 2:
                     layer_count = int(ref_stacks.shape[1])
-                _log.debug(f"Merged LUT loaded from companion .npz: {len(lut_rgb)} colors (Lab KDTree)")
+                _log.debug(f"Merged LUT loaded from companion .npz: {len(lut_rgb)} colors (CAM16-UCS tree)")
                 return _finalize_loaded_lut(
                     lut_rgb,
                     ref_stacks,
@@ -749,7 +672,7 @@ def _load_lut_uncached(
 
         _log.debug(f"LUT loaded: {len(lut_rgb)} colors (filtered {dropped} outliers)")
 
-    # Build KD-Tree in CIELAB space for perceptually accurate color matching
+    # Build the CAM16-UCS tree for perceptually accurate color matching
     return _finalize_loaded_lut(
         lut_rgb,
         ref_stacks,

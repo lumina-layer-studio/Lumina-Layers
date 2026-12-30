@@ -92,7 +92,7 @@ const DEFAULT_STATE: LutManagerState = {
   secondaryNames: [],
   secondaryInfos: new Map(),
   filteredSecondaryOptions: [],
-  dedupThreshold: 3.0,
+  dedupThreshold: 3.5,
   merging: false,
   mergeResult: null,
   error: null,

@@ -9,6 +9,8 @@ import {
   resolveBugReportOriginalImageFile,
   useConverterStore,
 } from "../stores/converter";
+import { cloneDynamicMaterialRecipe, cloneMaterialLayerBenefitCurve } from "../recipe/dynamicMaterialMetadata";
+import { resolveConverterSettings } from "../stores/converter/project";
 import { useSettingsStore } from "../stores/settingsStore";
 import { externalSpoolMaterial } from "../stores/converter/nativeMaterialSelection";
 import { useSingleStageStore } from "../stores/singleStageStore";
@@ -211,6 +213,20 @@ export function collectBugReportContext(): BugReportContextPayload {
     isConverterActive && sourceVersion === "legacy"
       ? [...converter.lut_names]
       : null;
+  const { materialCam16UcsTolerance } = resolveConverterSettings(converter, settings);
+  const materialDynamic =
+    isMaterialSource && converter.materialDynamicLayerCountEnabled
+      ? {
+          recipes: converter.materialDynamicRecipes.map(
+            cloneDynamicMaterialRecipe,
+          ),
+          benefit_curve: cloneMaterialLayerBenefitCurve(
+            converter.materialLayerBenefitCurve,
+          ),
+          scope: converter.materialLayerBenefitScope,
+          pixel_count: converter.materialLayerBenefitPixelCount,
+        }
+      : null;
   const vectorRender = isConverterActive && resolveVectorPreviewRenderer(converter, settings.enableSmoothVectorPreview)
     ? currentPreviewGlbRender(converter) : null;
   const originalImageFile = resolveBugReportOriginalImageFile(converter.imageFile);
@@ -254,9 +270,10 @@ export function collectBugReportContext(): BugReportContextPayload {
     material_max_layer_count: isMaterialSource
       ? converter.materialMaxLayerCount
       : null,
-    material_delta_e00_tolerance: isMaterialSource
-      ? settings.materialDeltaE00Tolerance
+    material_cam16_ucs_tolerance: isMaterialSource
+      ? materialCam16UcsTolerance
       : null,
+    material_dynamic: materialDynamic,
     material_layer_height_mm: isMaterialSource ? converter.materialLayerHeightMm : null,
     material_backing_material_dir_name: isMaterialSource ? converter.materialBackingMaterialDirName : null,
     preserve_upload_filename_for_3mf:
@@ -281,7 +298,7 @@ export function collectBugReportContext(): BugReportContextPayload {
       externalSpoolMaterial: spool,
       maxBytes: Number.POSITIVE_INFINITY,
       svgPixelsPerMm: settings.svgPixelsPerMm,
-      materialDeltaE00Tolerance: settings.materialDeltaE00Tolerance,
+      materialCam16UcsTolerance,
       enableWipeTowerAutoPlacement: settings.enableWipeTowerAutoPlacement,
     }),
     workshop: deriveWorkshopContext(isWorkshopActive),

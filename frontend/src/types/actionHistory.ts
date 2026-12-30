@@ -133,7 +133,7 @@ export interface AdvancedParamsGeneration {
   material_min_layer_count: number | null;
   material_max_layer_count: number | null;
   material_backing_material_dir_name: string | null;
-  material_delta_e00_tolerance: number | null;
+  material_cam16_ucs_tolerance: number | null;
   enable_wipe_tower_auto_placement?: boolean;
   wipe_tower_warning_codes?: string[];
   native_filament_profiles?: Record<string, string>;

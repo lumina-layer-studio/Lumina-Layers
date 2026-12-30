@@ -115,9 +115,10 @@ function createMockGl() {
   domElement.height = 600;
   return {
     domElement,
+    render: vi.fn(),
     setClearColor: vi.fn(),
     getPixelRatio: vi.fn(() => 1),
-    getContextAttributes: vi.fn(() => ({ preserveDrawingBuffer: true })),
+    getContextAttributes: vi.fn(() => ({ preserveDrawingBuffer: false })),
     info: {
       memory: {
         geometries: 0,
@@ -263,11 +264,20 @@ describe("Scene3D", () => {
     Object.assign(window, { electronAPI: { saveGeneratedFile: save } });
     try {
       render(<Scene3D />);
-      const mockGl = getMockThreeState().gl;
-      mockGl.domElement.toDataURL = vi.fn(() => 'data:image/png;base64,iVBORw0KGgo=');
+      const threeState = getMockThreeState();
+      const mockGl = threeState.gl;
+      expect((capturedCanvasProps.gl as { preserveDrawingBuffer?: boolean }).preserveDrawingBuffer).toBe(false);
+      const callOrder: string[] = [];
+      mockGl.render = vi.fn(() => { callOrder.push('render'); });
+      mockGl.domElement.toDataURL = vi.fn(() => {
+        callOrder.push('toDataURL');
+        return 'data:image/png;base64,iVBORw0KGgo=';
+      });
       (capturedCanvasProps.onCreated as (state: { gl: typeof mockGl }) => void)({ gl: mockGl });
       const click = () => fireEvent.click(screen.getByLabelText('viewer_screenshot'));
       await act(async () => { click(); });
+      expect(mockGl.render).toHaveBeenCalledWith(threeState.scene, threeState.camera);
+      expect(callOrder.slice(0, 2)).toEqual(['render', 'toDataURL']);
       expect(save.mock.calls[0][0].purpose).toBe('screenshot');
       expect(Array.from(save.mock.calls[0][0].bytes)).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
       expect(screen.getByText('file_save_saved')).toBeInTheDocument();

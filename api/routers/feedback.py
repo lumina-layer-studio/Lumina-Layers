@@ -18,10 +18,15 @@ from typing import Any, AsyncIterator, Literal, Self
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 from starlette.datastructures import FormData, UploadFile
 from starlette.formparsers import MultiPartException
 
 from api.dependencies import get_file_registry, get_session_store
+from api.dynamic_material_compatibility import (
+    normalize_dynamic_material_request,
+    normalize_material_tolerance_request,
+)
 from api.feedback_assembler import (
     collect_direct_original_upload,
     collect_sync_attachments,
@@ -34,6 +39,11 @@ from api.feedback_sources import collect_source_uploads
 from api.feedback_files import FeedbackMultipartParser
 from api.feedback_time import format_received_cst, now_beijing
 from api.local_origin_guard import require_local_app_origin
+from api.schemas.dynamic_material import (
+    DynamicBenefitScope,
+    DynamicMaterialRecipeResponse,
+    MaterialLayerBenefitPointResponse,
+)
 from api.structured_logging import get_logger
 
 router = APIRouter(prefix="/api/feedback", tags=["feedback"])
@@ -116,6 +126,98 @@ class BugReportWorkshopContext(BaseModel):
     error_code: str | None = Field(default=None)
 
 
+_MATERIAL_DYNAMIC_MAX_TOTAL_BYTES = 1_048_576
+_MATERIAL_DYNAMIC_MAX_RECIPES = 256
+
+
+def _dynamic_json_bytes(value: Any) -> int:
+    return len(json.dumps(
+        value, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8"))
+
+
+class BugReportMaterialDynamic(BaseModel):
+    """Bound dynamic-material solver evidence captured for reproduction.
+
+    The wire shape intentionally mirrors ``ConverterRecipeMaterialDynamic``:
+    it records the selected exact recipes, benefit curve, coverage scope, and
+    effective pixel count as historical evidence only.  It does not hydrate or
+    alter a persisted converter recipe.
+
+    Bug 报告中的动态耗材求解证据，字段形状与
+    ``ConverterRecipeMaterialDynamic`` 保持一致：仅保存已选精确配方、收益
+    曲线、覆盖范围和有效像素数，作为历史复现证据；不恢复或修改持久化配方。
+    """
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    recipes: list[DynamicMaterialRecipeResponse] = Field(
+        default_factory=list,
+        max_length=_MATERIAL_DYNAMIC_MAX_RECIPES,
+    )
+    benefit_curve: list[MaterialLayerBenefitPointResponse] = Field(
+        default_factory=list,
+    )
+    scope: DynamicBenefitScope | None = None
+    pixel_count: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_oversized_and_normalize_dynamic_payload(cls, value: Any) -> Any:
+        """Enforce the raw 1 MiB limit, then normalize legacy keys (409 on conflict).
+
+        先拒绝超过 1 MiB 的原始动态结果，再归一化旧键名（冲突时返回 409），
+        避免对超大嵌套数据做解析、截断或冲突检查。
+        """
+
+        recipes = value.get("recipes") if isinstance(value, dict) else None
+        if isinstance(recipes, list) and len(recipes) > _MATERIAL_DYNAMIC_MAX_RECIPES:
+            raise PydanticCustomError("recipe_limit", "material_dynamic exceeds 256 recipes")
+        if _dynamic_json_bytes(value) > _MATERIAL_DYNAMIC_MAX_TOTAL_BYTES:
+            raise PydanticCustomError("byte_limit", "material_dynamic exceeds the 1 MiB JSON limit")
+        return normalize_dynamic_material_request(value, feedback_validation=True)
+
+    @model_validator(mode="after")
+    def _validate_dynamic_evidence(self) -> "BugReportMaterialDynamic":
+        """Validate shared caps, coverage metadata, and post-coercion size.
+
+        校验共享层数上限、覆盖元数据及类型转换后的总大小。
+        """
+
+        if (self.scope is None) != (self.pixel_count is None):
+            raise ValueError("scope and pixel_count must be supplied together")
+        if not self.recipes and not self.benefit_curve:
+            return self
+        # Full manual coverage retains recipes but leaves no automatic pixels to score.
+        allow_empty_curve = (
+            "benefit_curve" in self.model_fields_set
+            and self.scope == "automatic_pixels"
+            and self.pixel_count == 0
+        )
+        if not self.recipes or (not self.benefit_curve and not allow_empty_curve):
+            raise ValueError("recipes and benefit_curve must be supplied together")
+
+        expected_caps = [
+            option.max_effective_layer_count
+            for option in self.recipes[0].layer_cap_options
+        ]
+        if any(
+            [option.max_effective_layer_count for option in recipe.layer_cap_options]
+            != expected_caps
+            for recipe in self.recipes
+        ):
+            raise ValueError("all dynamic recipes must expose the same layer caps")
+        curve_caps = [point.max_effective_layer_count for point in self.benefit_curve]
+        if curve_caps and curve_caps != expected_caps:
+            raise ValueError("benefit curve caps must match recipe layer caps")
+
+        if _dynamic_json_bytes(self.model_dump(mode="json")) > _MATERIAL_DYNAMIC_MAX_TOTAL_BYTES:
+            raise PydanticCustomError(
+                "expanded_byte_limit", "material_dynamic exceeds the 1 MiB JSON limit after validation"
+            )
+        return self
+
+
 class BugReportContext(BaseModel):
     """Client runtime context attached to a bug report.
 
@@ -152,11 +254,13 @@ class BugReportContext(BaseModel):
     material_dynamic_layer_count_enabled: bool | None = None
     material_min_layer_count: int | None = Field(default=None, ge=5, le=30)
     material_max_layer_count: int | None = Field(default=None, ge=5, le=30)
-    material_delta_e00_tolerance: float | None = Field(
+    material_cam16_ucs_tolerance: float | None = Field(
         default=None,
         ge=0.0,
         le=5.0,
     )
+    material_delta_e00_tolerance: float | None = Field(default=None, ge=0.0, le=5.0)
+    material_dynamic: dict[str, Any] | None = None
     material_layer_height_mm: float | None = Field(default=None, ge=0.0, le=10.0)
     material_backing_material_dir_name: str | None = Field(default=None)
     preserve_upload_filename_for_3mf: bool | None = None
@@ -176,6 +280,45 @@ class BugReportContext(BaseModel):
     workshop: BugReportWorkshopContext | None = None
 
     advanced_params: dict[str, Any] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _validate_material_context(cls, value: Any) -> Any:
+        normalize_material_tolerance_request(value)
+        if not isinstance(value, dict):
+            return value
+        context = dict(value)
+        # Only the server may record an omission. Keep accepted evidence verbatim.
+        context.pop("material_dynamic_omission", None)
+        evidence = context.get("material_dynamic")
+        if evidence is None:
+            return context
+        try:
+            BugReportMaterialDynamic.model_validate(evidence)
+        except ValidationError as exc:
+            errors = exc.errors(include_input=False)
+            reason = errors[0]["type"]
+            if len(errors) != 1 or errors[0]["loc"] or reason not in {
+                "recipe_limit", "byte_limit", "expanded_byte_limit",
+            }:
+                raise
+            recipes = evidence.get("recipes") if isinstance(evidence, dict) else None
+            context.pop("material_dynamic")
+            context["material_dynamic_omission"] = {
+                "omitted": True,
+                "reason": reason,
+                "recipe_count": len(recipes) if isinstance(recipes, list) else None,
+                "original_bytes": _dynamic_json_bytes(evidence),
+            }
+        return context
+
+    @model_validator(mode="after")
+    def _clear_inapplicable_material_dynamic(self) -> Self:
+        if self.material_dynamic is not None and (
+            self.source_version != "material" or self.material_dynamic_layer_count_enabled is not True
+        ):
+            self.material_dynamic = None
+        return self
 
     @field_validator("lut_names", mode="before")
     @classmethod
@@ -279,7 +422,9 @@ _DYNAMIC_MATERIAL_CONTEXT_FIELDS = {
     "material_dynamic_layer_count_enabled",
     "material_min_layer_count",
     "material_max_layer_count",
+    "material_cam16_ucs_tolerance",
     "material_delta_e00_tolerance",
+    "material_dynamic",
 }
 
 

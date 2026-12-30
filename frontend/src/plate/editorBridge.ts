@@ -25,7 +25,7 @@ export type PlateExportRuntimeSettings = Pick<
   | "buildPlateId"
   | "custom3mfTemplateId"
   | "svgPixelsPerMm"
-  | "materialDeltaE00Tolerance"
+  | "materialCam16UcsTolerance"
   | "enableBaseLayerHeightModifier"
   | "enableWipeTowerAutoPlacement"
   | "enableSolverCacheGridSelection"

@@ -9,6 +9,10 @@
 
 import type { LuminaRecipe } from "./types";
 import { DEFAULT_CONVERTER_RECIPE_PUZZLE, RECIPE_FORMAT, RECIPE_SCHEMA_VERSION } from "./types";
+import {
+  normalizeLegacyDynamicMaterialAliases,
+  normalizeLegacyMaterialToleranceField,
+} from "./dynamicMaterialMetadata";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -147,8 +151,25 @@ export function migrateRecipe(raw: unknown): LuminaRecipe {
   // V5 editor assets are optional; missing historical masks are never invented.
   // V5 编辑素材可选；旧项目没有保存的掩码不可凭空生成。
   const converter = recipe.recipe.converter;
-  if (converter && converter.puzzle === undefined) {
-    converter.puzzle = { ...DEFAULT_CONVERTER_RECIPE_PUZZLE };
+  if (converter) {
+    const nextConverter = { ...converter };
+    if (isRecord(nextConverter.source)) {
+      nextConverter.source = normalizeLegacyMaterialToleranceField(
+        nextConverter.source as unknown as Record<string, unknown>,
+      ) as unknown as typeof nextConverter.source;
+    }
+    if (nextConverter.material_dynamic !== undefined) {
+      const snapshot = normalizeLegacyDynamicMaterialAliases(
+        nextConverter.material_dynamic,
+        "share-card",
+      );
+      if (snapshot) nextConverter.material_dynamic = snapshot;
+      else delete nextConverter.material_dynamic;
+    }
+    if (nextConverter.puzzle === undefined) {
+      nextConverter.puzzle = { ...DEFAULT_CONVERTER_RECIPE_PUZZLE };
+    }
+    recipe.recipe = { ...recipe.recipe, converter: nextConverter };
   }
   recipe.schema_version = RECIPE_SCHEMA_VERSION;
   recipe.compat = { ...recipe.compat, min_schema_version: RECIPE_SCHEMA_VERSION };

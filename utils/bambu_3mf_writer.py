@@ -95,6 +95,9 @@ from utils.fatcat_metadata import (
     patch_wipe_tower,
     read_project_layout,
     has_machine_layer_minimum,
+    attach_prusa_orca_compat_project_part,
+    preserve_cross_slicer_project_compatibility,
+    preserve_flashstudio_machine_overrides,
     register_machine_layer_minimum,
     set_process_setting,
     read_project_material_slots,
@@ -922,7 +925,7 @@ def _allow_authored_layer_height(
         minimum_changed = settings["min_layer_height"] != minima
     elif minima is None and slicer_id in {"BambuStudio", "OrcaSlicer"}:
         settings["min_layer_height"] = [f"{height:g}"] * len(layout["nozzle_diameters"])
-    if minimum_changed or slicer_id != "AnycubicSlicerNext":
+    if minimum_changed or slicer_id not in {"AnycubicSlicerNext", "FlashStudio"}:
         register_machine_layer_minimum(settings, slicer_id=slicer_id)
 
 
@@ -1497,6 +1500,8 @@ class Slicer3MFWriter:
             model_metadata, model_request, fatcat_resource_bytes, output_path=self.output_path,
             metadata_date=self.metadata_date, title=self.metadata_title,
         )
+        if self.slicer == "PrusaSlicer":
+            attach_prusa_orca_compat_project_part(model_metadata, project.settings)
         if enamel_ids:
             # Solid infill owns the optical layers. A perimeter around each
             # ink pixel introduces sub-nozzle Arachne return strokes.
@@ -1638,11 +1643,13 @@ class Slicer3MFWriter:
         )
 
         if base_project is None:
-            # FatCat preserves these native preset fields outside its override contract.
+            # FatCat preserves this native preset field outside its override contract.
             align_native_initial_layer_infill_width(final_project, self.nozzle_size, self.slicer)
-            _, native_post = strip_native_post_compose_settings(self.settings)
-            apply_native_post_compose_settings(final_project, native_post, self.slicer)
+        _, native_post = strip_native_post_compose_settings(self.settings)
+        apply_native_post_compose_settings(final_project, native_post, self.slicer)
         disable_bambu_mixed_color_sublayer(final_project, self.slicer)
+        preserve_flashstudio_machine_overrides(final_project, slicer_id=self.slicer)
+        preserve_cross_slicer_project_compatibility(final_project, slicer_id=self.slicer)
 
         # Layout consumes the exact project produced by the one C++ compose
         # call.  The placement result is then patched through Fat Cat's

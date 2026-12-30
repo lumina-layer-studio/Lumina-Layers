@@ -207,6 +207,7 @@ def project_print_regions(
     geometries: list[Any], *, mm_per_unit: float, grid_mm: float,
     metrics: dict | None = None,
     resolve_ownership: bool = True,
+    collect_overlap_stats: bool = False,
 ) -> list[Any]:
     """Project labelled regions through one shared native target grid.
 
@@ -219,6 +220,7 @@ def project_print_regions(
         metrics: Optional timing-record statistics. 可选的既有计时记录统计。
         resolve_ownership: Assign optical overlaps by paint order; auxiliary
             slabs retain intentional overlap. 光学区域按绘制顺序分配，辅助片层可重叠。
+        collect_overlap_stats: Compute diagnostic overlap metrics when requested.
 
     Returns:
         One integer-grid geometry per input region. 每个输入对应的整数网格区域。
@@ -234,7 +236,8 @@ def project_print_regions(
     ownership_tree = shapely.STRtree(values)
     overlap_pair_count = 0
     overlap_area_mm2 = 0.0
-    if metrics is not None:
+    overlap_stats_ready = False
+    if collect_overlap_stats:
         pairs = ownership_tree.query(values, predicate="intersects")
         pairs = pairs[:, pairs[0] < pairs[1]]
         overlaps = shapely.area(shapely.intersection(
@@ -243,6 +246,7 @@ def project_print_regions(
         conflicts = pairs[:, overlaps > 0.0]
         overlap_pair_count = int(conflicts.shape[1])
         overlap_area_mm2 = float(overlaps.sum() * grid_mm**2)
+        overlap_stats_ready = True
     # Build the planar cells once. Sequential rounded differences can move an
     # intersection again and reintroduce overlap with an earlier neighbour.
     linework = shapely.union_all(shapely.boundary(values), grid_size=1.0)
@@ -276,11 +280,12 @@ def project_print_regions(
     if metrics is not None:
         metrics.update({
             "print_projection_region_count": len(output),
-            "print_projection_overlap_pairs": overlap_pair_count,
-            "print_projection_overlap_area_mm2": overlap_area_mm2,
             "print_projection_collapsed_regions": sum(g.is_empty for g in output),
             "print_projection_cell_count": len(cells),
         })
+        if overlap_stats_ready:
+            metrics["print_projection_overlap_pairs"] = overlap_pair_count
+            metrics["print_projection_overlap_area_mm2"] = overlap_area_mm2
     return output
 
 

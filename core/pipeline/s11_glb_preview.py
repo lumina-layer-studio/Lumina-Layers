@@ -15,9 +15,12 @@ from __future__ import annotations
 
 from core.task_cancellation import check_task_cancelled
 from api.structured_logging import get_logger
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from functools import lru_cache
+import hashlib
+import math
 import os
+import struct
 import time
 from types import ModuleType
 from typing import TYPE_CHECKING, Optional
@@ -32,6 +35,7 @@ from core.manifold_compat import (
     cross_section_even_odd,
 )
 from core.print_layers import resolve_layer_height_mm
+from core.color_science import exact_cam16_ucs_best_indices, srgb_to_cam16_ucs
 from core.naming import generate_preview_filename
 
 if TYPE_CHECKING:
@@ -470,8 +474,8 @@ def _merge_low_frequency_colors(
     pixel_counts: np.ndarray,
     max_meshes: int,
 ) -> np.ndarray:
-    """Merge low-frequency colors into their nearest high-frequency neighbors.
-    将低频颜色合并到最近的高频邻居。
+    """Merge low-frequency colors into nearest kept colors in CAM16-UCS.
+    将低频颜色合并到 CAM16-UCS 中最近的高频邻居。
 
     Args:
         unique_colors (np.ndarray): (N, 3) uint8 array of unique RGB colors.
@@ -489,15 +493,11 @@ def _merge_low_frequency_colors(
     keep_indices = order[:max_meshes]
     tail_indices = order[max_meshes:]
 
-    kept_colors = unique_colors[keep_indices].astype(np.float64)
+    kept_ucs = srgb_to_cam16_ucs(unique_colors[keep_indices])
+    tail_ucs = srgb_to_cam16_ucs(unique_colors[tail_indices])
+    nearest, _ = exact_cam16_ucs_best_indices(tail_ucs, kept_ucs)
+
     merged = unique_colors.copy()
-
-    tail_rgb = unique_colors[tail_indices].astype(np.float64)
-    # Vectorized nearest-neighbor via broadcasting: (T, 1, 3) - (1, K, 3)
-    diff = tail_rgb[:, None, :] - kept_colors[None, :, :]
-    dist_sq = np.sum(diff**2, axis=2)
-    nearest = np.argmin(dist_sq, axis=1)
-
     merged[tail_indices] = unique_colors[keep_indices[nearest]]
     return merged
 
@@ -2022,6 +2022,75 @@ def _cloisonne_preview_scene(ctx: dict) -> trimesh.Scene:
     return trimesh.Scene({**scene.geometry, **replacements}, graph=scene.graph.copy(), metadata=scene.metadata.copy())
 
 
+_PREVIEW_GLB_ALGORITHM = "s11-segmented-v1"
+
+
+def _preview_glb_array_digest(value: object) -> bytes | None:
+    if value is None or not hasattr(value, "shape"):
+        return None
+    array = np.ascontiguousarray(value)
+    digest = hashlib.sha256()
+    digest.update(repr((array.shape, str(array.dtype))).encode("ascii"))
+    digest.update(array.tobytes())
+    return digest.digest()
+
+
+def preview_glb_input_signature(source: Mapping[str, object]) -> str:
+    matched = source.get("matched_rgb")
+    scale = source.get("pixel_scale")
+    if not (isinstance(scale, (int, float)) and math.isfinite(float(scale)) and float(scale) > 0.0):
+        width = int(matched.shape[1]) if hasattr(matched, "shape") and len(matched.shape) >= 2 else int(source.get("target_w") or 0)
+        target = source.get("target_width_mm")
+        scale = float(target) / float(width) if width > 0 and isinstance(target, (int, float)) and float(target) > 0.0 else None
+    else:
+        scale = float(scale)
+    budget = source.get("glb_max_meshes")
+    if budget is None and bool(source.get("high_precision_3d_preview", False)):
+        try:
+            budget = int(source.get("quantize_colors") or 0)
+        except (TypeError, ValueError):
+            budget = 0
+        if int(budget) <= 128:
+            budget = None
+    payload = (
+        _preview_glb_array_digest(matched),
+        _preview_glb_array_digest(source.get("mask_solid")),
+        tuple(matched.shape[:2]) if hasattr(matched, "shape") else (source.get("target_h"), source.get("target_w")),
+        scale, resolve_layer_height_mm(source),
+        bool(source.get("high_precision_3d_preview", False)), source.get("quantize_colors"), budget,
+        bool(source.get("batch_preview", False)), bool(source.get("enable_outline", False)),
+        source.get("preview_outline_mesh") is not None, "preview_backing_mesh" in source,
+        bool(source.get("enable_relief", False)), bool(source.get("enable_coating", False)),
+        bool(source.get("enable_cloisonne", False)), bool(source.get("add_loop", False)),
+        bool(source.get("enable_fridge_magnet", False)), _PREVIEW_GLB_ALGORITHM,
+        source.get("preview_edit_revision") or source.get("replacement_regions")
+        or source.get("recipe_overrides") or source.get("free_color_set"),
+    )
+    return hashlib.sha256(repr(payload).encode("utf-8")).hexdigest()
+
+
+def preview_glb_file_complete(path: str) -> bool:
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as handle:
+            header = handle.read(12)
+        version, length = struct.unpack_from("<II", header, 4)
+        return size >= 20 and header[:4] == b"glTF" and version in (1, 2) and int(length) == int(size)
+    except (OSError, TypeError, ValueError, struct.error):
+        return False
+
+
+def preview_glb_reuse_allowed(ctx: Mapping[str, object], path: str) -> bool:
+    if ctx.get("batch_preview") or ctx.get("export_only_3mf_path") or ctx.get("workshop_form_plan") is not None:
+        return False
+    expected = ctx.get("preview_glb_signature")
+    return (
+        isinstance(path, str) and preview_glb_file_complete(path)
+        and isinstance(expected, str) and bool(expected)
+        and expected == preview_glb_input_signature(ctx)
+    )
+
+
 def run(ctx: dict) -> dict:
     """Generate GLB 3D preview for the converted model.
     为转换后的模型生成 GLB 3D 预览。
@@ -2082,7 +2151,7 @@ def run(ctx: dict) -> dict:
     reusable_glb_path = ctx.get("preview_glb_path")
     if (
         isinstance(reusable_glb_path, str)
-        and os.path.exists(reusable_glb_path)
+        and preview_glb_reuse_allowed(ctx, reusable_glb_path)
     ):
         _prog = ctx.get("progress")
         if _prog is not None:

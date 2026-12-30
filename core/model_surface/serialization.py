@@ -3,7 +3,7 @@ from __future__ import annotations
 import shapely.geometry as sg
 
 from core.model_surface.artwork import SurfacePlacement
-from core.model_surface.types import EdgeMode, PlaneFrame, SurfaceFootprint
+from core.model_surface.types import EdgeMode, PlaneFrame, SurfaceFootprint, SurfaceIsland
 
 
 def surface_footprint_from_payload(payload: dict) -> SurfaceFootprint:
@@ -18,19 +18,26 @@ def surface_footprint_from_payload(payload: dict) -> SurfaceFootprint:
 
     outer = _points_2d(payload["outer"])
     holes = tuple(_points_2d(hole) for hole in payload.get("holes", []))
+    extra = tuple(
+        SurfaceIsland(_points_2d(island["outer"]), tuple(_points_2d(hole) for hole in island.get("holes", [])))
+        for island in payload.get("extra_islands", ())
+    )
+    points = outer + tuple(point for part in extra for point in part.outer)
     bounds_min = (
         _point_2d(payload.get("bounds_min"))
         if payload.get("bounds_min") is not None
-        else _bounds_min(outer)
+        else _bounds_min(points)
     )
     bounds_max = (
         _point_2d(payload.get("bounds_max"))
         if payload.get("bounds_max") is not None
-        else _bounds_max(outer)
+        else _bounds_max(points)
     )
     width = float(payload.get("bounds_width_mm") or (bounds_max[0] - bounds_min[0]))
     height = float(payload.get("bounds_height_mm") or (bounds_max[1] - bounds_min[1]))
-    area = float(payload.get("area_mm2") or _polygon_area(outer, holes))
+    area = float(payload.get("area_mm2") or (
+        _polygon_area(outer, holes) + sum(_polygon_area(part.outer, part.holes) for part in extra)
+    ))
     return SurfaceFootprint(
         frame=PlaneFrame(
             origin=_point_3d(frame_payload["origin"]),
@@ -40,12 +47,13 @@ def surface_footprint_from_payload(payload: dict) -> SurfaceFootprint:
         ),
         outer=outer,
         holes=holes,
+        extra_islands=extra,
         bounds_min=bounds_min,
         bounds_max=bounds_max,
         bounds_width_mm=width,
         bounds_height_mm=height,
         area_mm2=area,
-        hole_count=int(payload.get("hole_count", len(holes))),
+        hole_count=int(payload.get("hole_count", len(holes) + sum(len(part.holes) for part in extra))),
         face_indices=tuple(payload.get("face_indices", ())),
     )
 

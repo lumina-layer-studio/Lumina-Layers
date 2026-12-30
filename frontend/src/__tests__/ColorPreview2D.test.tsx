@@ -1611,6 +1611,79 @@ describe('ColorPreview2D hover inspector', () => {
     unmount();
   });
 
+  it('stops requestAnimationFrame spinning when selection is empty or in the blink rest window', () => {
+    const nowMs = 2500;
+    let rafId = 0;
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => nowMs);
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafCallbacks.set(++rafId, cb);
+      return rafId;
+    });
+    const cafSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      rafCallbacks.delete(id);
+    });
+    const timeoutSpy = vi.spyOn(window, 'setTimeout');
+
+    try {
+      useConverterStore.setState({
+        ...DEFAULT_STATE,
+        previewBaseImageUrl: '/preview.png',
+        previewImageUrl: '/preview.png',
+        previewPixelWidth: 100,
+        previewPixelHeight: 100,
+        selectionMode: 'multi-select',
+        selectedRegions: [],
+        selectionBlinkEnabled: true,
+        preview_width_mm: 100,
+        sessionId: 'session-blink-idle',
+        bed_label: '256 x 256 mm',
+        bedSizes: [],
+        fetchLayerImages: vi.fn(async () => {}),
+        layerImagesLoading: false,
+        layerImages: [],
+      });
+
+      const { unmount } = render(<ColorPreview2D />);
+      mockPreviewRect(screen.getByTestId('color-preview-2d-container'));
+      flushPendingImages('/preview.png');
+      expect(screen.getByTestId('selection-blink-canvas')).toBeInTheDocument();
+      expect(rafCallbacks.size).toBe(0);
+
+      act(() => {
+        useConverterStore.setState({
+          selectedRegions: [
+            {
+              regionId: 'region-rest',
+              colorHex: '#222222',
+              pixelCount: 16,
+              previewUrl: '/preview.png',
+              contours: [[[0, 0], [20, 0], [20, 20]]],
+            },
+          ],
+        });
+      });
+      expect(rafCallbacks.size).toBe(1);
+
+      // At phase 1500 ms (inside the rest window), drawFrame parks on setTimeout with 0 queued rAFs.
+      const firstCb = [...rafCallbacks.values()][0];
+      rafCallbacks.clear();
+      timeoutSpy.mockClear();
+      act(() => {
+        firstCb(nowMs);
+      });
+      expect(rafCallbacks.size).toBe(0);
+      expect(timeoutSpy).toHaveBeenCalledTimes(1);
+
+      unmount();
+    } finally {
+      nowSpy.mockRestore();
+      rafSpy.mockRestore();
+      cafSpy.mockRestore();
+      timeoutSpy.mockRestore();
+    }
+  });
+
   it('renders pixel-space region contours when preview width metadata is missing', async () => {
     useConverterStore.setState({
       ...DEFAULT_STATE,

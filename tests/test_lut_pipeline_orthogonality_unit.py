@@ -37,7 +37,7 @@ Adding a new renderer:
 Design notes (see ``core/color_modes.py`` SS6-7 for full
 context):
 - This is a SCHEMA-CONTRACT test, not an end-to-end mesh-build test.
-  Each cell exercises the LUT-loader path + the renderer's kdtree-query
+  Each cell exercises the LUT-loader path + the renderer's ucs_tree-query
   hot loop on a tiny synthetic input. Mesh assembly and 3MF write are
   out of scope; they are tested elsewhere via dedicated suites.
 - Synthetic LUTs are written to ``tmp_path`` via
@@ -81,7 +81,7 @@ _LUT_COLOR_MODE_KEY = "__test_color_mode"
 
 
 # Minimal SVG with one solid-fill rectangle. The SVG renderer's color-matching
-# hot loop maps shape fills through the LUT's CIELAB kdtree, so a single fill
+# hot loop maps shape fills through the LUT's CAM16-UCS tree, so a single fill
 # is enough to exercise the contract.
 SVG_FIXTURE = (
     '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">'
@@ -283,19 +283,6 @@ def _sample_voxel_input() -> np.ndarray:
     return rng.randint(0, 256, size=(8, 8, 3), dtype=np.uint8)
 
 
-def _rgb_to_lab(rgb_flat: np.ndarray) -> np.ndarray:
-    """Convert an ``(N, 3)`` ``uint8`` RGB array to ``(N, 3)`` ``float64``
-    CIELAB via OpenCV. Matches the production conversion in
-    ``lut_loader._rgb_to_lab``.
-    """
-    import cv2
-
-    rgb_3d = rgb_flat.reshape(1, -1, 3).astype(np.uint8)
-    bgr = cv2.cvtColor(rgb_3d, cv2.COLOR_RGB2BGR)
-    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2Lab).reshape(-1, 3).astype(np.float64)
-    return lab
-
-
 def _render_voxel(
     lut: dict[str, Any],
     sample_input: np.ndarray,
@@ -306,9 +293,9 @@ def _render_voxel(
 
     Instantiates ``LuminaImageProcessor`` (the voxel renderer's LUT
     consumer entry point), which loads the on-disk ``.npz`` via
-    ``load_lut`` and exposes ``ref_stacks`` / ``lut_lab`` / ``kdtree`` /
-    ``layer_count`` as instance attributes. Then runs ``kdtree.query`` on
-    the sample image's pixels in CIELAB, the canonical color-matching hot
+    ``load_lut`` and exposes ``ref_stacks`` / ``lut_ucs`` / ``ucs_tree`` /
+    ``layer_count`` as instance attributes. Then runs ``ucs_tree.query`` on
+    the sample image's pixels in CAM16-UCS, the canonical color-matching hot
     loop, and asserts the matched indices map to valid stack rows.
     """
     from core.image_processing import LuminaImageProcessor
@@ -318,16 +305,18 @@ def _render_voxel(
     # Renderer accepted the LUT — the canonical schema fields are populated
     # exactly as ``_finalize_loaded_lut`` produces them.
     assert processor.ref_stacks is not None
-    assert processor.kdtree is not None
-    assert processor.lut_lab is not None
+    assert processor.ucs_tree is not None
+    assert processor.lut_ucs is not None
     assert processor.layer_count == lut["layer_count"], (
         f"voxel renderer surfaced layer_count={processor.layer_count}; "
         f"factory produced {lut['layer_count']}"
     )
 
     flat_rgb = sample_input.reshape(-1, 3).astype(np.uint8)
-    lab = _rgb_to_lab(flat_rgb)
-    _, indices = processor.kdtree.query(lab)
+    from core.color_science import srgb_to_cam16_ucs
+
+    ucs = srgb_to_cam16_ucs(flat_rgb)
+    _, indices = processor.ucs_tree.query(ucs)
     indices = np.asarray(indices)
 
     n_lut = processor.ref_stacks.shape[0]
@@ -348,7 +337,7 @@ def _render_svg(
     Instantiates ``VectorProcessor`` (the SVG renderer's LUT consumer
     entry point), which internally creates a ``LuminaImageProcessor`` and
     so reuses the same ``load_lut`` path as the voxel renderer. Then
-    extracts the SVG's fill color and runs ``kdtree.query`` over its Lab
+    extracts the SVG's fill color and runs ``ucs_tree.query`` over its CAM16-UCS
     representation, mirroring the per-shape color matching that
     ``VectorProcessor`` performs at scale on real SVGs.
     """
@@ -360,8 +349,8 @@ def _render_svg(
     inner = processor.img_processor
 
     assert inner.ref_stacks is not None
-    assert inner.kdtree is not None
-    assert inner.lut_lab is not None
+    assert inner.ucs_tree is not None
+    assert inner.lut_ucs is not None
     assert inner.layer_count == lut["layer_count"], (
         f"svg renderer surfaced layer_count={inner.layer_count}; "
         f"factory produced {lut['layer_count']}"
@@ -381,8 +370,10 @@ def _render_svg(
         dtype=np.uint8,
     )
 
-    lab = _rgb_to_lab(rgb)
-    _, indices = inner.kdtree.query(lab)
+    from core.color_science import srgb_to_cam16_ucs
+
+    ucs = srgb_to_cam16_ucs(rgb)
+    _, indices = inner.ucs_tree.query(ucs)
     indices = np.atleast_1d(np.asarray(indices))
 
     n_lut = inner.ref_stacks.shape[0]
@@ -465,15 +456,18 @@ def test_lut_source_x_renderer_orthogonality(
     assert isinstance(lut, dict), f"{lut_source} factory must return a dict"
     assert "lut_rgb" in lut and lut["lut_rgb"].dtype == np.uint8
     assert "ref_stacks" in lut and np.issubdtype(lut["ref_stacks"].dtype, np.integer)
-    assert "lut_lab" in lut and lut["lut_lab"].dtype == np.float64
-    assert "kdtree" in lut and lut["kdtree"] is not None
+    # Stage 3 consumers still use the historical Lab view.
+    assert "lut_lab" not in lut
+    assert "kdtree" not in lut
+    assert "lut_ucs" in lut and lut["lut_ucs"].dtype == np.float64
+    assert "ucs_tree" in lut and lut["ucs_tree"] is not None
     assert "layer_count" in lut and isinstance(lut["layer_count"], int)
     assert lut["lut_rgb"].shape[0] == lut["ref_stacks"].shape[0]
-    assert lut["lut_rgb"].shape[0] == lut["lut_lab"].shape[0]
+    assert lut["lut_rgb"].shape[0] == lut["lut_ucs"].shape[0]
     assert lut["ref_stacks"].shape[1] == lut["layer_count"]
 
     # Renderer contract — every renderer must consume the canonical LUT and
-    # surface valid matched stacks via the kdtree-query hot loop.
+    # surface valid matched stacks via the ucs_tree-query hot loop.
     sample_input = _resolve_sample_input(renderer)
     output = _RENDERERS[renderer](lut, sample_input, tmp_path)
 

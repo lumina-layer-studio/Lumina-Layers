@@ -12,8 +12,11 @@ import { matchHardwareCandidatesLocally } from "../v3/HardwareConnectBar";
 import { workshopV3Registry } from "../v3/registry";
 import { WorkshopV3Runtime } from "../v3/loader";
 import { activateTestForm, testForm } from "./testFormPlugin";
-import type { V3PluginHostApi } from "../v3/hostApi";
+import type { V3PluginHostApi, WorkshopHostUiContext } from "../v3/hostApi";
+import { ensureWorkshopV3Bootstrapped } from "../v3/bootstrap";
 import { workshopV3Runtime } from "../v3/loader";
+import { useConverterStore } from "../../stores/converter";
+import { useSettingsStore } from "../../stores/settingsStore";
 import {
   buildWorkflowSnapshotFromConverter,
   evaluateWorkshopFormExportGuard,
@@ -77,6 +80,26 @@ describe("Workshop v3 serial hello protocol & Web Serial adapter (P1-04)", () =>
     expect(parseHelloResponseLine(deep, challenge).status).toBe("invalid");
 
     expect(parseHelloResponseLine(new Uint8Array([0xff, 0xfe]), challenge).status).toBe("invalid");
+
+    const ackBytes = new TextEncoder().encode(JSON.stringify({
+      protocol: HELLO_PROTOCOL, version: 1, type: "hello_ack", challenge, device_model: "lab.one",
+    }));
+    const nulPrefixed = new HelloStreamDecoder(challenge).feed(
+      Uint8Array.from([0x00, ...ackBytes, 0x0a]),
+    );
+    expect(nulPrefixed.status).toBe("identified");
+    const bootPrefixed = new HelloStreamDecoder(challenge).feed(
+      Uint8Array.from([...new TextEncoder().encode("boot ok"), 0x00, ...ackBytes, 0x0a]),
+    );
+    expect(bootPrefixed.status).toBe("identified");
+    const garbagePrefixed = new HelloStreamDecoder(challenge).feed(
+      Uint8Array.from([0xff, 0xfe, 0x80, ...ackBytes, 0x0a]),
+    );
+    expect(garbagePrefixed.status).toBe("identified");
+    const noFrame = new HelloStreamDecoder(challenge).feed(
+      new TextEncoder().encode("boot ok without json\n"),
+    );
+    expect(noFrame.status).toBe("pending");
 
     const f1 = JSON.stringify({ protocol: HELLO_PROTOCOL, version: 1, type: "hello_ack", challenge, device_model: "lab.one" });
     const f2 = JSON.stringify({ protocol: HELLO_PROTOCOL, version: 1, type: "hello_ack", challenge, device_model: "lab.two" });
@@ -362,6 +385,12 @@ describe("Workshop v3 runtime concurrency, revoke-first teardown, no auto option
       reflectance: [0.1, 1.35, 0.8],
     });
     expect(saved.backupKey).toBeNull();
+    await expect(
+      capturedHost!.materials.saveWithBackup("mat-too-high", {
+        name: "Invalid Reflectance",
+        reflectance: [1.3, 2.6, 1.0],
+      }),
+    ).rejects.toThrow(/\[0, 2\.5\]/);
     await capturedHost!.storage.set("k1", { v: 1 });
     const predicted = await capturedHost!.optical.predictBatch([{ r: 4.2, g: 55, b: 200 }]);
     expect(predicted[0].r).toBeCloseTo(12.5, 2);
@@ -456,6 +485,87 @@ describe("Workshop v3 creative form guard & strict provider/version/schema match
     } finally {
       fetchSpy.mockRestore();
       await runtime.disposeAll();
+    }
+  });
+});
+
+describe("Workshop v3 host UI context sync & zero-leak cleanup (Item #327)", () => {
+  it("reads initial context, pushes real-time theme/locale/printerBed/artwork updates without noise, and stops after dispose/unsubscribe", async () => {
+    const prevSettings = useSettingsStore.getState();
+    const prevConverter = useConverterStore.getState();
+    const received: WorkshopHostUiContext[] = [];
+    let capturedHost: V3PluginHostApi | null = null;
+    try {
+      await ensureWorkshopV3Bootstrapped();
+      useSettingsStore.setState({ theme: "light", language: "zh", printerModel: "bambu-x1c", lastBedLabel: "256×256 mm" });
+      useConverterStore.setState({
+        bedSizes: [
+          { label: "X1C (256×256 mm)", printer_id: "bambu-x1c", width_mm: 256, height_mm: 256, is_default: true },
+          { label: "A1 Mini (180×180 mm)", printer_id: "bambu-a1-mini", width_mm: 180, height_mm: 180, is_default: false },
+        ],
+        bed_label: "X1C (256×256 mm)",
+        projectSettings: null,
+        imageFile: null,
+        imagePreviewUrl: null,
+      });
+
+      let unsubManual = () => {};
+      const manualReceived: WorkshopHostUiContext[] = [];
+      await workshopV3Runtime.activate(
+        {
+          manifestVersion: 3, id: "lab.ctx", version: "1.0.0", entry: "index.js",
+          nativeApi: { min: "1.0.0", maxExclusive: "2.0.0" }, requiredCapabilities: ["ui"], source: "registry",
+        },
+        {
+          moduleLoader: async () => ({
+            activate(host) {
+              capturedHost = host;
+              host.ui.subscribeContext((ctx) => received.push(ctx));
+              unsubManual = host.ui.subscribeContext((ctx) => manualReceived.push(ctx));
+            },
+          }),
+        },
+      );
+
+      const initial = capturedHost!.ui.getContext();
+      expect(initial.theme).toBe("light");
+      expect(initial.locale).toBe("zh");
+      expect(initial.language).toBe("zh");
+      expect(initial.printerBed).toEqual({ width: 256, height: 256, name: "X1C (256×256 mm)" });
+      expect(initial.printerBedMm).toEqual({ width: 256, height: 256 });
+      expect(initial.artworkSnapshot).toBeNull();
+
+      useSettingsStore.getState().setEnableBlur(!useSettingsStore.getState().enableBlur);
+      expect(received).toHaveLength(0);
+
+      useSettingsStore.getState().setTheme("dark");
+      expect(manualReceived).toHaveLength(1);
+      unsubManual();
+      useSettingsStore.getState().setLanguage("en");
+      useSettingsStore.getState().setPrinterModel("bambu-a1-mini");
+      useConverterStore.setState({ imagePreviewUrl: "blob:preview", target_width_mm: 120, target_height_mm: 80, aspectRatio: 1.5 });
+      expect(manualReceived).toHaveLength(1);
+
+      expect(received.map((c) => `${c.theme}:${c.locale}:${c.printerBed.width}x${c.printerBed.height}`)).toEqual([
+        "dark:zh:256x256",
+        "dark:en:256x256",
+        "dark:en:180x180",
+        "dark:en:180x180",
+      ]);
+      expect(received.at(-1)?.printerBed.name).toBe("A1 Mini (180×180 mm)");
+      expect(received.at(-1)?.printerBedMm).toEqual({ width: 180, height: 180 });
+      expect(received.at(-1)?.artworkSnapshot).toMatchObject({ hasImage: true, widthMm: 120, heightMm: 80, previewUrl: "blob:preview" });
+
+      const countBeforeDispose = received.length;
+      await workshopV3Runtime.dispose("lab.ctx");
+      expect(() => capturedHost!.ui.getContext()).toThrow(/revoked/);
+      useSettingsStore.getState().setTheme("light");
+      useSettingsStore.getState().setLanguage("zh");
+      expect(received).toHaveLength(countBeforeDispose);
+    } finally {
+      await workshopV3Runtime.dispose("lab.ctx");
+      useSettingsStore.setState(prevSettings, true);
+      useConverterStore.setState(prevConverter, true);
     }
   });
 });

@@ -138,6 +138,33 @@ def _estimate_material_mesh_working_bytes(
     return grid_bytes + face_runs * _MESH_WORKING_BYTES_PER_FACE_RUN
 
 
+def _positive_axis_scale_matrix(transform: np.ndarray) -> np.ndarray | None:
+    matrix = np.asarray(transform, dtype=np.float64, order="C")
+    if matrix.shape != (4, 4) or matrix[3, 3] != 1.0:
+        return None
+    if not (matrix[0, 0] > 0.0 and matrix[1, 1] > 0.0 and matrix[2, 2] > 0.0):
+        return None
+    if np.any(matrix[~np.eye(4, dtype=bool)] != 0.0):
+        return None
+    if float(np.abs(matrix - np.eye(4)).max()) < 1e-8:
+        return None
+    return matrix
+
+
+def _scale_fresh_mesh_vertices(mesh: trimesh.Trimesh, matrix: np.ndarray) -> trimesh.Trimesh:
+    from trimesh.transformations import transform_points
+
+    from core.mesh_export_parts import copy_mesh_export_part_ranges
+
+    scaled = trimesh.Trimesh(
+        vertices=transform_points(np.asarray(mesh.vertices, dtype=np.float64), matrix=matrix),
+        faces=np.asarray(mesh.faces), process=False,
+    )
+    scaled.metadata.update(getattr(mesh, "metadata", {}) or {})
+    copy_mesh_export_part_ranges(mesh, scaled)
+    return scaled
+
+
 def _timed_generate_mesh(mesher, full_matrix, mat_id, target_h, z_edges: np.ndarray | None = None):
     """Wrapper that returns (mesh, elapsed_s) measured inside the worker thread."""
     with task_parallelism_worker_scope():
@@ -351,11 +378,15 @@ def run(ctx: dict) -> dict:
 
     log_detail = num_materials <= 8
     preview_color_cache = {idx: preview_colors[idx] for idx in range(num_materials)}
+    axis_scale = _positive_axis_scale_matrix(transform)
     for mat_id in range(num_materials):
         mesh = mesh_results.get(mat_id)
         if mesh:
             _apply_t0 = time.perf_counter()
-            mesh.apply_transform(transform)
+            if axis_scale is not None:
+                mesh = _scale_fresh_mesh_vertices(mesh, axis_scale)
+            else:
+                mesh.apply_transform(transform)
             mesh.visual.face_colors = preview_color_cache[mat_id]
             name = slot_names[mat_id]
             mesh.metadata["name"] = name

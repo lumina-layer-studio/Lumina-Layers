@@ -55,9 +55,8 @@ def _assert_public_lut_path(path: str) -> None:
     assert not PureWindowsPath(path).is_absolute()
     assert "/Users/" not in path
     assert "C:/Users/" not in path.replace("\\", "/")
+    assert "/example/" not in path
     assert "private" not in path
-    assert "lut-secret" not in path
-    assert "native-secret" not in path
 
 
 def _records_for_event(
@@ -592,14 +591,25 @@ def test_public_lut_path_reference_keeps_known_roots_relative(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     preset_root = tmp_path / "lut-preset"
+    custom_root = tmp_path / "user-custom-luts"
+    cloud_root = tmp_path / "user-cloud-luts"
     preset_path = preset_root / "Brand" / "Visible.json"
+    custom_path = custom_root / "MyCustom.json"
+    cloud_path = cloud_root / "Shared" / "CloudLut.json"
     monkeypatch.setattr(lut_router.LUTManager, "LUT_PRESET_DIR", str(preset_root))
+    monkeypatch.setenv("LUMINA_CUSTOM_LUT_DIR", str(custom_root))
+    monkeypatch.setenv("LUMINA_CLOUD_LUT_DIR", str(cloud_root))
 
     reference_path = get_reference_db_root() / "PLA" / "BambuLab" / "CMYW_008_5L.json"
 
     assert public_lut_path_reference(preset_path) == "lut-preset/Brand/Visible.json"
+    assert public_lut_path_reference(custom_path) == "lut-preset/Custom/MyCustom.json"
+    assert public_lut_path_reference(cloud_path) == "lut-preset/Cloud/Shared/CloudLut.json"
     assert public_lut_path_reference(reference_path).startswith("reference-db/")
     assert not public_lut_path_reference(reference_path).startswith("/")
+    assert public_lut_path_reference(_PRIVATE_ERROR_PATH) == "lut-ref/lut-secret.json"
+    assert public_lut_path_reference(_PRIVATE_ERROR_PATH) == public_lut_path_reference(_PRIVATE_ERROR_PATH)
+    assert public_lut_path_reference(_PRIVATE_WINDOWS_LUT_PATH) == "lut-ref/native-secret.json"
 
 
 def _axis_range() -> SimpleNamespace:
@@ -759,7 +769,10 @@ def test_public_lut_listing_and_catalog_responses_hide_local_paths(
     native_path = catalog_response.json()["native_brand_groups"][0]["db_options"][0]["path"]
     details_catalog_path = details_catalog_response.json()["groups"][0]["items"][0]["path"]
     detail_path = detail_response.json()["path"]
-    assert {listed_path, legacy_path, details_catalog_path, detail_path} == {listed_path}
+    assert {listed_path, legacy_path, details_catalog_path, detail_path} == {
+        "lut-ref/lut-secret.json"
+    }
+    assert native_path == "lut-ref/native-secret.json"
     _assert_public_lut_path(listed_path)
     _assert_public_lut_path(native_path)
 
@@ -1335,6 +1348,7 @@ class TestPredictRecipeColor:
         data = response.json()
         assert data["status"] == "ok"
         assert data["rgb"] == [255, 255, 255]
+        assert data["lab"] == [100.0, 0.0, 0.0]
         assert data["runtime_mode_key"] == "0.08x5"
 
     @patch(
@@ -2187,3 +2201,28 @@ class TestCompareNoSharedRecipes:
         assert response.status_code == 200
         warnings = response.json()["warnings"]
         assert any("No shared recipes found" in warning for warning in warnings)
+
+
+def test_recipe_search_preserves_package_encoding_on_ambiguous_slice(monkeypatch) -> None:
+    from core.predictive_lut import PredictiveModeRuntime
+
+    runtime = PredictiveModeRuntime(
+        mode_key="test", layer_height_mm=0.08, color_layers=5, layer_order="Top2Bottom",
+        candidate_recipes=np.array([[0] * 5, [1] * 5]),
+        pred_lab=np.array([[76.5, 108, 98], [255, 128, 128]], dtype=np.float32),
+        threshold=3.05, margin=0.427,
+    )
+    metadata = SimpleNamespace(
+        palette=[SimpleNamespace(color_name="White"), SimpleNamespace(color_name="Black")]
+    )
+    monkeypatch.setattr(lut_router.LUTManager, "get_lut_path", lambda _: "test.json")
+    monkeypatch.setattr(lut_router.LUTManager, "load_lut_with_metadata", lambda _: (None, None, metadata))
+    monkeypatch.setattr(lut_router, "resolve_predictive_runtime", lambda *_: runtime)
+    response = client.post(
+        "/api/lut/test/search-recipes",
+        json={"pattern": "WWWWW", "color_layers": 5, "layer_height_mm": 0.08,
+              "layer_order": "Top2Bottom", "limit": 1},
+    )
+    assert response.status_code == 200, response.text
+    np.testing.assert_allclose(response.json()["items"][0]["rgb"], [0, 81, 116], atol=1)
+    np.testing.assert_allclose(response.json()["items"][0]["lab"], [30.0, -20.0, -30.0])

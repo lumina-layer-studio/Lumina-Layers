@@ -28,8 +28,9 @@ from contextlib import contextmanager
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from typing import Any
+from typing import Any, TYPE_CHECKING
 import numpy as np
+from core.color_science import srgb_to_cam16_ucs
 import time
 import xml.etree.ElementTree as ET
 import trimesh
@@ -91,6 +92,9 @@ try:
     from shapely import disjoint_subset_union_all
 except ImportError:  # Shapely < 2.1; keep the old union path available.
     disjoint_subset_union_all = None
+
+if TYPE_CHECKING:
+    from core.color_replacement import ColorReplacementManager
 
 from api.structured_logging import get_logger
 from api.worker_diagnostics import report_worker_stage
@@ -273,9 +277,37 @@ class _NativeMeshFallback(Exception):
     """Signal fallback from native C++ layer meshing to the Python path."""
 
 
+def _union_coalesce_groups(
+    groups: list[list[dict[str, Any]]],
+) -> list[BaseGeometry | None]:
+    geometries = [[slab["geometry"] for slab in group] for group in groups]
+    from core.system_capacity import get_effective_cpu_capacity
+
+    workers = min(len(geometries), max(1, int(get_effective_cpu_capacity().effective_cpu_count)))
+    if len(geometries) <= 1 or workers <= 1:
+        return [_union_run_group_geometries(item) for item in geometries]
+    results: list[BaseGeometry | None] = [None] * len(geometries)
+    errors: list[BaseException | None] = [None] * len(geometries)
+
+    def _run(index: int) -> None:
+        try:
+            results[index] = _union_run_group_geometries(geometries[index])
+        except Exception as exc:
+            errors[index] = exc
+
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="lumina-vector-coalesce") as pool:
+        list(pool.map(_run, range(len(geometries))))
+    for error in errors:
+        if error is not None:
+            raise error
+    return results
+
+
 def _coalesce_unmerged_slabs(slabs_by_slot: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """Union slabs sharing (z_offset, height) per slot before Python fallback."""
     out: dict[str, dict[str, Any]] = {}
+    pending: list[tuple[str, dict[str, Any], list[tuple[tuple[float, float], list[dict[str, Any]]]]]] = []
+    jobs: list[list[dict[str, Any]]] = []
     for name, data in slabs_by_slot.items():
         slabs = data.get("slabs")
         if not isinstance(slabs, (list, tuple)) or len(slabs) <= 1:
@@ -287,20 +319,29 @@ def _coalesce_unmerged_slabs(slabs_by_slot: dict[str, dict[str, Any]]) -> dict[s
         if all(len(group) == 1 for group in grouped.values()):
             out[name] = data
             continue
+        pending.append((name, data, list(grouped.items())))
+        jobs.extend(group for _key, group in grouped.items() if len(group) > 1)
+    merged_geoms = iter(_union_coalesce_groups(jobs) if jobs else [])
+    pending_by_name = {name: (data, grouped_items) for name, data, grouped_items in pending}
+    for name, data in slabs_by_slot.items():
+        pending_item = pending_by_name.get(name)
+        if pending_item is None:
+            continue
+        pending_data, grouped_items = pending_item
         merged_slabs = []
-        for (z_offset, height), group in grouped.items():
+        for (z_offset, height), group in grouped_items:
             if len(group) == 1:
                 merged_slabs.append(group[0])
                 continue
-            merged_geom = _union_run_group_geometries([s["geometry"] for s in group])
+            merged_geom = next(merged_geoms)
             if merged_geom is None or merged_geom.is_empty:
                 continue
             entry = {"geometry": merged_geom, "z_offset": z_offset, "height": height}
             if PRINT_GRID_KEY in group[0]:
                 entry[PRINT_GRID_KEY] = group[0][PRINT_GRID_KEY]
             merged_slabs.append(entry)
-        out[name] = {**data, "slabs": merged_slabs}
-    return out
+        out[name] = {**pending_data, "slabs": merged_slabs}
+    return {name: out[name] for name in slabs_by_slot}
 
 
 def _materialize_native_layer_meshes(
@@ -870,6 +911,7 @@ def _normalise_vector_replacement_input(
 def _rematch_static_vector_replacement_records(
     replacement_records: object,
     vector_processor: object,
+    query_shapes: list[dict] | None = None,
 ) -> object:
     """Update structured replacement identities for a static vector palette.
 
@@ -882,6 +924,13 @@ def _rematch_static_vector_replacement_records(
     if bool(getattr(matcher, "dynamic_layer_count_enabled", False)):
         return replacement_records
 
+    # Saved quantized_hex refers to the original fill. Refresh matched_hex
+    # against the very same query used by the current preview and export.
+    by_source = {
+        _normalise_rgb_tuple(shape.get("color")): _normalise_rgb_tuple(shape["match_color"])
+        for shape in query_shapes or ()
+        if shape.get("match_color") is not None
+    }
     parsed: list[tuple[dict, tuple[int, int, int] | None]] = []
     source_colors: set[tuple[int, int, int]] = set()
     for item in replacement_records:
@@ -893,6 +942,7 @@ def _rematch_static_vector_replacement_records(
             if isinstance(quantized, str)
             else None
         )
+        source_rgb = by_source.get(source_rgb, source_rgb)
         parsed.append((dict(item), source_rgb))
         if source_rgb is not None:
             source_colors.add(source_rgb)
@@ -2610,6 +2660,23 @@ def _svg_domain_cache_key(
     return None
 
 
+def _records_precision_restored(
+    records: Any, domain: SvgCoordinateDomain, key: str = "geometry",
+) -> bool:
+    """Return True when detached records already carry the declared grid."""
+    for record in records or ():
+        if not isinstance(record, dict):
+            return False
+        geometry = record.get(key)
+        if geometry is not None and get_precision(geometry) != domain.grid_size:
+            return False
+        print_geometry = record.get("print_geometry")
+        if PRINT_GRID_KEY in record and print_geometry is not None:
+            if get_precision(print_geometry) != 1.0:
+                return False
+    return True
+
+
 def _copy_hole_compensation_cache(
     comp_cache: Any, domain: Any
 ) -> dict[Any, dict[str, Any]]:
@@ -2627,9 +2694,11 @@ def _copy_hole_compensation_cache(
         )
         silhouette = value.get("silhouette")
         if isinstance(domain, SvgCoordinateDomain):
-            if patches:
+            if patches and not _records_precision_restored(patches, domain):
                 patches = domain.restore_records(patches)
-            if regions_override is not None:
+            if regions_override is not None and not _records_precision_restored(
+                regions_override, domain,
+            ):
                 regions_override = domain.restore_records(regions_override)
             if silhouette is not None:
                 silhouette = domain.restore_precision(silhouette)
@@ -2655,7 +2724,10 @@ def _copy_structure_body_cache(
             continue
         tag = key[0]
         if tag == "body" and isinstance(domain, SvgCoordinateDomain):
-            copied[key] = domain.restore_precision(value)
+            copied[key] = (
+                value if value is None or get_precision(value) == domain.grid_size
+                else domain.restore_precision(value)
+            )
         elif tag == "outline" and isinstance(value, tuple) and len(value) == 3:
             if isinstance(domain, SvgCoordinateDomain):
                 copied[key] = tuple(domain.restore_precision(g) for g in value)
@@ -2692,8 +2764,10 @@ def _copy_vector_parse_clip_cache_entry(
         "svg_coordinate_domain": domain,
     }
     if isinstance(domain, SvgCoordinateDomain):
-        copied["shape_data"] = domain.restore_records(copied["shape_data"], "poly")
-        copied["clipped_shapes"] = domain.restore_records(copied["clipped_shapes"])
+        if not _records_precision_restored(copied["shape_data"], domain, "poly"):
+            copied["shape_data"] = domain.restore_records(copied["shape_data"], "poly")
+        if not _records_precision_restored(copied["clipped_shapes"], domain):
+            copied["clipped_shapes"] = domain.restore_records(copied["clipped_shapes"])
         copied["silhouette"] = domain.restore_precision(copied["silhouette"])
     comp_cache = _copy_hole_compensation_cache(
         cache_entry.get("hole_compensation_cache"), domain
@@ -3734,7 +3808,7 @@ def _apply_matched_rgb_overrides_to_analysis_impl(
             （可选的 ``(H, W, N)`` 整数配方网格）
         mask_solid: ``(H, W) bool`` array taken from ``cache["mask_solid"]``.
             （取自 ``cache["mask_solid"]`` 的实体像素掩码）
-        img_processor: Object exposing ``_rgb_to_lab``, ``kdtree``,
+        img_processor: Object exposing ``ucs_tree``,
             ``lut_rgb`` and ``ref_stacks`` — the same interface
             ``VectorProcessor._match_colors`` consumes.
             （提供 LUT KDTree / 调色板 / 配方 stack 的处理器对象）
@@ -4011,6 +4085,17 @@ def _apply_matched_rgb_overrides_to_analysis_impl(
     if num_channels <= 0 or num_layers <= 0:
         return 0
 
+    if edit_mask_arr is not None and not np.any(edit_mask_arr):
+        for shape in analysis.matched_shapes:
+            geom = shape.get("geometry")
+            if geom is None or getattr(geom, "is_empty", False) or not _iter_raster_polygon_components(geom):
+                continue
+            shape["height_identity_rgb"] = shape.get("height_identity_rgb")
+            shape["original_recipe"] = list(shape.get("original_recipe") or [])
+        metrics_out["rewritten_component_count"] = 0
+        metrics_out["output_shape_count"] = len(analysis.matched_shapes)
+        return 0
+
     lut_rgb = img_processor.lut_rgb
     ref_stacks = img_processor.ref_stacks
 
@@ -4022,10 +4107,10 @@ def _apply_matched_rgb_overrides_to_analysis_impl(
         cached_index = lut_index_cache.get(rgb)
         if cached_index is not None:
             return cached_index
-        query_lab = img_processor._rgb_to_lab(
+        query_ucs = srgb_to_cam16_ucs(
             np.array([rgb], dtype=np.uint8)
         )
-        _, index = img_processor.kdtree.query(query_lab)
+        _, index = img_processor.ucs_tree.query(query_ucs)
         lut_index = int(np.atleast_1d(index)[0])
         lut_index_cache[rgb] = lut_index
         return lut_index
@@ -4523,6 +4608,7 @@ class VectorProcessor:
         集中初始化与匹配器无关的运行时默认值，避免 LUT/耗材两条
         构造路径走偏。
         """
+        self.auto_dynamic_range = False
         self.sampling_precision = 0.02  # mm
         self.last_stage_timings = {}
         self.parse_warnings: list[str] = []
@@ -4577,7 +4663,11 @@ class VectorProcessor:
         )
         return instance
 
-    def _build_small_shape_match_overrides(self, clipped_shapes, scale_factor):
+    def _build_small_shape_match_overrides(
+        self,
+        clipped_shapes: list[dict[str, Any]],
+        scale_factor: float,
+    ) -> dict[int, tuple[int, int, int]]:
         max_area_ratio = float(
             getattr(VectorConfig, "MATERIAL_VECTOR_SMALL_SHAPE_SNAP_MAX_AREA_RATIO", 0.0)
         )
@@ -4611,12 +4701,12 @@ class VectorProcessor:
 
         source_colors = sorted(area_by_color)
         src_rgb = np.array(source_colors, dtype=np.uint8)
-        src_lab = self.img_processor._rgb_to_lab(src_rgb).reshape(-1, 3).astype(np.float64)
-        _, lut_indices = self.img_processor.kdtree.query(src_lab)
+        src_ucs = srgb_to_cam16_ucs(src_rgb).reshape(-1, 3).astype(np.float64)
+        _, lut_indices = self.img_processor.ucs_tree.query(src_ucs)
         lut_indices = np.asarray(lut_indices).reshape(-1)
         matched_rgb = self.img_processor.lut_rgb[lut_indices].astype(np.uint8, copy=False)
-        matched_lab = self.img_processor._rgb_to_lab(matched_rgb).reshape(-1, 3).astype(np.float64)
-        delta_e = np.linalg.norm(src_lab - matched_lab, axis=1)
+        matched_ucs = srgb_to_cam16_ucs(matched_rgb).reshape(-1, 3).astype(np.float64)
+        delta_e = np.linalg.norm(src_ucs - matched_ucs, axis=1)
 
         area_ratio_by_color = {
             rgb: (float(area_by_color[rgb]) / total_area_mm2)
@@ -4629,8 +4719,8 @@ class VectorProcessor:
         if not anchor_colors:
             anchor_colors = [max(source_colors, key=lambda rgb: area_by_color[rgb])]
 
-        lab_by_color = {
-            rgb: src_lab[idx]
+        ucs_by_color = {
+            rgb: src_ucs[idx]
             for idx, rgb in enumerate(source_colors)
         }
         matched_by_color = {
@@ -4660,10 +4750,10 @@ class VectorProcessor:
             candidate_anchors = [anchor for anchor in anchor_colors if anchor != rgb]
             if not candidate_anchors:
                 continue
-            src_vec = lab_by_color[rgb]
+            src_vec = ucs_by_color[rgb]
             chosen_anchor = min(
                 candidate_anchors,
-                key=lambda anchor: float(np.linalg.norm(src_vec - lab_by_color[anchor])),
+                key=lambda anchor: float(np.linalg.norm(src_vec - ucs_by_color[anchor])),
             )
             if chosen_anchor == rgb:
                 continue
@@ -5805,6 +5895,12 @@ class VectorProcessor:
                 )
 
         report_worker_stage("svg_color_matching", row_count=len(clipped_shapes))
+        # Derive per-run queries once, before either solve. Replacements
+        # project onto these records without changing the original fill keys.
+        query_shapes = self._with_near_fill_match_queries(clipped_shapes)
+        if getattr(self, "auto_dynamic_range", False) and query_shapes:
+            query_shapes = self._with_dynamic_range_queries(query_shapes)
+
         # Material-archive matcher needs to pre-solve every unique fill
         # colour before ``_match_colors`` runs its KDTree query, so the
         # KDTree is populated and ``lut_rgb`` / ``ref_stacks`` carry the
@@ -5826,6 +5922,7 @@ class VectorProcessor:
         color_replacements = _rematch_static_vector_replacement_records(
             color_replacements,
             self,
+            query_shapes if getattr(self, "auto_dynamic_range", False) else None,
         )
         (
             targets_by_matched,
@@ -5848,21 +5945,18 @@ class VectorProcessor:
         # preview, GLB and 3MF generation.
         if dynamic_replacement_projection and clipped_shapes:
             material_solve_t0 = time.perf_counter()
-            solve_for_clipped_shapes(clipped_shapes, scale_factor=scale_factor)
+            solve_for_clipped_shapes(query_shapes, scale_factor=scale_factor)
             stage_timings["material_solve_s"] += (
                 time.perf_counter() - material_solve_t0
             )
-            preflight_input_shapes = self._with_near_fill_match_queries(
-                clipped_shapes
-            )
             preflight_matched_shapes = self._match_colors(
-                preflight_input_shapes,
+                query_shapes,
                 None,
                 num_channels,
                 num_layers=num_layers,
             )
             match_input_shapes, projected_count = _project_dynamic_replacement_targets(
-                preflight_input_shapes,
+                query_shapes,
                 preflight_matched_shapes,
                 targets_by_matched,
                 targets_by_source,
@@ -5906,10 +6000,22 @@ class VectorProcessor:
                         },
                     )
 
+            if (
+                replacement_manager is not None
+                and callable(solve_for_fills)
+                and not getattr(self.img_processor, "dynamic_layer_count_enabled", False)
+            ):
+                # Fixed-material edits are explicit display targets. Solve them
+                # verbatim before any row indices are read: extending the sorted
+                # table later would invalidate already matched shapes.
+                material_solve_t0 = time.perf_counter()
+                solve_for_fills(replacement_manager.get_all_replacements().values())
+                stage_timings["material_solve_s"] += time.perf_counter() - material_solve_t0
+
             if callable(solve_for_clipped_shapes) and clipped_shapes:
                 material_solve_t0 = time.perf_counter()
                 solve_for_clipped_shapes(
-                    clipped_shapes,
+                    query_shapes,
                     scale_factor=scale_factor,
                 )
                 stage_timings["material_solve_s"] += (
@@ -5918,8 +6024,8 @@ class VectorProcessor:
             elif solve_for_fills is not None and clipped_shapes:
                 fill_dedup_t0 = time.perf_counter()
                 unique_fills_set: set = set()
-                for item in clipped_shapes:
-                    color = item.get("color")
+                for item in query_shapes:
+                    color = item.get("match_color", item.get("color"))
                     if color is None:
                         continue
                     try:
@@ -5945,9 +6051,8 @@ class VectorProcessor:
                     # 耗材档案模式禁用小 shape 吸附：材料集缺少深色时 delta_e
                     # 判断会误触发，把深色小碎片全部吸附到大面积锚点色。
 
-            match_input_shapes = self._with_near_fill_match_queries(clipped_shapes)
             matched_shapes = self._match_colors(
-                match_input_shapes,
+                query_shapes,
                 replacement_manager,
                 num_channels,
                 num_layers=num_layers,
@@ -7492,7 +7597,37 @@ class VectorProcessor:
 
     # ── Stage 4: Color matching with per-color cache ─────────────────────
 
-    def _with_near_fill_match_queries(self, clipped_shapes):
+    def _with_dynamic_range_queries(self, shapes: list[dict]) -> list[dict]:
+        """Map unique queries without mutating parse-cache geometry or fill identity."""
+        from core.pipeline.processing_ops.dynamic_range_compressor import (
+            apply_auto_dynamic_range_to_colors,
+            compute_material_j_range,
+            compute_target_l_range,
+        )
+
+        matcher = self.img_processor
+        if getattr(matcher, "materials", None):
+            target = compute_material_j_range(
+                matcher.materials, matcher.layer_count, matcher.layer_height_mm, matcher.substrate
+            )
+        else:
+            target = compute_target_l_range(getattr(matcher, "lut_ucs", None))
+        if target is None:
+            return shapes
+        queries = [
+            _normalise_rgb_tuple(item.get("match_color", item.get("color"))) for item in shapes
+        ]
+        colors = list(dict.fromkeys(rgb for rgb in queries if rgb is not None))
+        mapped, info = apply_auto_dynamic_range_to_colors(colors, *target)
+        if not info["applied"]:
+            return shapes
+        by_color = dict(zip(colors, mapped, strict=True))
+        return [
+            dict(item, match_color=by_color[rgb]) if rgb is not None else item
+            for item, rgb in zip(shapes, queries, strict=True)
+        ]
+
+    def _with_near_fill_match_queries(self, clipped_shapes: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Return shallow-copied shapes with near-identical fills sharing a query."""
         if getattr(self.img_processor, "solve_for_fills", None) is not None:
             return clipped_shapes
@@ -7528,14 +7663,14 @@ class VectorProcessor:
 
         source_colors = list(stats_by_color)
         try:
-            source_lab = self.img_processor._rgb_to_lab(
+            source_ucs = srgb_to_cam16_ucs(
                 np.array(source_colors, dtype=np.uint8)
             ).reshape(-1, 3).astype(np.float64)
         except VECTOR_HANDLED_ERRORS:
             return clipped_shapes
 
-        lab_by_color = {
-            rgb: source_lab[idx]
+        ucs_by_color = {
+            rgb: source_ucs[idx]
             for idx, rgb in enumerate(source_colors)
         }
         ordered_colors = sorted(
@@ -7558,9 +7693,9 @@ class VectorProcessor:
             return tuple(math.floor(float(value) / threshold) for value in lab)
 
         for rgb in ordered_colors:
-            rgb_lab = lab_by_color[rgb]
+            rgb_ucs = ucs_by_color[rgb]
             chosen = None
-            bucket = spatial_bucket(rgb_lab)
+            bucket = spatial_bucket(rgb_ucs)
             if bucket is None:
                 candidate_group_indices = range(len(representatives))
             else:
@@ -7583,7 +7718,7 @@ class VectorProcessor:
             for group_idx in candidate_group_indices:
                 representative = representatives[group_idx]
                 if all(
-                    float(np.linalg.norm(rgb_lab - lab_by_color[member]))
+                    float(np.linalg.norm(rgb_ucs - ucs_by_color[member]))
                     <= threshold
                     for member in representative_members[group_idx]
                 ):
@@ -7655,8 +7790,13 @@ class VectorProcessor:
                 updated_shapes.append(item)
         return updated_shapes if changed else clipped_shapes
 
-    def _match_lut_index_for_rgb(self, query_rgb):
-        """Return the LUT index and Lab distance for one RGB query.
+    def _match_lut_index_for_rgb(
+        self,
+        query_rgb: tuple[int, int, int] | np.ndarray,
+        *,
+        use_hue_matcher: bool = True,
+    ) -> tuple[int, float]:
+        """Return the LUT index and CAM16-UCS distance for one RGB query.
 
         Uses the shared hue-aware matcher when it is enabled on the
         image processor, keeping SVG-native matching aligned with the
@@ -7675,30 +7815,36 @@ class VectorProcessor:
             if exact_index is not None:
                 return int(exact_index), 0.0
 
-        query_lab = self.img_processor._rgb_to_lab(
+        query_ucs = srgb_to_cam16_ucs(
             np.array([query_rgb], dtype=np.uint8)
         )
         hue_matcher = getattr(self.img_processor, "hue_matcher", None)
-        if hue_matcher is not None:
+        if use_hue_matcher and hue_matcher is not None:
             matched_indices = hue_matcher.match_colors_batch(
                 np.array([query_rgb], dtype=np.uint8)
             )
             lut_idx = int(np.asarray(matched_indices).reshape(-1)[0])
-            matched_lab = np.asarray(
-                self.img_processor.lut_lab[lut_idx],
+            matched_ucs = np.asarray(
+                self.img_processor.lut_ucs[lut_idx],
                 dtype=np.float64,
             )
             lab_dist = float(
-                np.linalg.norm(query_lab.reshape(-1) - matched_lab.reshape(-1))
+                np.linalg.norm(query_ucs.reshape(-1) - matched_ucs.reshape(-1))
             )
             return lut_idx, lab_dist
 
-        dist, index = self.img_processor.kdtree.query(query_lab)
+        dist, index = self.img_processor.ucs_tree.query(query_ucs)
         lut_idx = int(index[0])
         lab_dist = float(dist[0]) if hasattr(dist, "__len__") else float(dist)
         return lut_idx, lab_dist
 
-    def _match_colors(self, clipped_shapes, replacement_manager, num_channels, num_layers=None):
+    def _match_colors(
+        self,
+        clipped_shapes: list[dict[str, Any]],
+        replacement_manager: "ColorReplacementManager | None",
+        num_channels: int,
+        num_layers: int | None = None,
+    ) -> list[dict[str, Any]]:
         """Match each shape's fill colour to a LUT recipe.
 
         Identical fill colours share a single KDTree lookup via a cache,
@@ -7752,7 +7898,9 @@ class VectorProcessor:
                 if replacement_manager is not None:
                     replacement = replacement_manager.get_replacement(matched_rgb)
                     if replacement is not None:
-                        lut_idx, _ = self._match_lut_index_for_rgb(replacement)
+                        lut_idx, _ = self._match_lut_index_for_rgb(
+                            replacement, use_hue_matcher=False
+                        )
                         matched_rgb = tuple(int(c) for c in self.img_processor.lut_rgb[lut_idx])
 
                 stack = self.img_processor.ref_stacks[lut_idx]
@@ -7774,8 +7922,8 @@ class VectorProcessor:
                 query_hex = f"#{query_rgb[0]:02x}{query_rgb[1]:02x}{query_rgb[2]:02x}"
                 matched_hex = f"#{matched_rgb[0]:02x}{matched_rgb[1]:02x}{matched_rgb[2]:02x}"
 
-                # Flag suspiciously large Lab distance (>25 is visually very different)
-                if lab_dist > 25.0:
+                # Flag suspiciously large CAM16-UCS distance (>11 is visually very different)
+                if lab_dist > 11.0:
                     large_distance_count += 1
                     if large_distance_warning_count < _VECTOR_LARGE_DISTANCE_WARN_LIMIT:
                         large_distance_warning_count += 1
@@ -7788,7 +7936,7 @@ class VectorProcessor:
                                 "matched_rgb": list(matched_rgb),
                                 "lab_distance": round(lab_dist, 2),
                                 "lut_idx": lut_idx,
-                                "kdtree_size": self.img_processor.kdtree.n if hasattr(self.img_processor.kdtree, 'n') else len(self.img_processor.lut_rgb),
+                                "kdtree_size": self.img_processor.ucs_tree.n if hasattr(self.img_processor.ucs_tree, 'n') else len(self.img_processor.lut_rgb),
                             },
                         )
 

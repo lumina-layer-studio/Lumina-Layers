@@ -626,7 +626,7 @@ export function buildMaterialSourceParams(
     material_dynamic_layer_count_enabled: isDynamicMaterialActive(state),
     material_min_layer_count: state.materialMinLayerCount,
     material_max_layer_count: state.materialMaxLayerCount,
-    material_delta_e00_tolerance: settingsState.materialDeltaE00Tolerance,
+    material_cam16_ucs_tolerance: settingsState.materialCam16UcsTolerance,
   };
 }
 

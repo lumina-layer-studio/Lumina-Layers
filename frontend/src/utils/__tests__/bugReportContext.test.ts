@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ColorMode, ModelingMode } from "../../api/types";
+import { captureProjectSettings } from "../../stores/converter/project";
 import { useConverterStore } from "../../stores/converter";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useSingleStageStore } from "../../stores/singleStageStore";
@@ -26,6 +27,10 @@ describe("collectBugReportContext", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     useConverterStore.setState({
       sessionId: "converter-session",
+      projectSettings: null,
+      materialDynamicRecipes: [],
+      materialLayerBenefitCurve: [],
+      materialDynamicLayerCountEnabled: false,
       imageFile: null,
       batchMode: false,
       batchFiles: [],
@@ -135,7 +140,8 @@ describe("collectBugReportContext", () => {
       material_dynamic_layer_count_enabled: null,
       material_min_layer_count: null,
       material_max_layer_count: null,
-      material_delta_e00_tolerance: null,
+      material_cam16_ucs_tolerance: null,
+      material_dynamic: null,
       material_layer_height_mm: null,
       material_backing_material_dir_name: null,
       preserve_upload_filename_for_3mf: false,
@@ -384,7 +390,7 @@ describe("collectBugReportContext", () => {
       materialMinLayerCount: 5,
       materialMaxLayerCount: 9,
     });
-    useSettingsStore.setState({ materialDeltaE00Tolerance: 0.4 });
+    useSettingsStore.setState({ materialCam16UcsTolerance: 0.4 });
     useWidgetStore.setState({ activeTab: "converter" });
 
     const context = collectBugReportContext() as unknown as Record<string, unknown>;
@@ -392,8 +398,42 @@ describe("collectBugReportContext", () => {
     expect(context.material_dynamic_layer_count_enabled).toBe(true);
     expect(context.material_min_layer_count).toBe(5);
     expect(context.material_max_layer_count).toBe(9);
-    expect(context.material_delta_e00_tolerance).toBe(0.4);
+    expect(context.material_cam16_ucs_tolerance).toBe(0.4);
     expect(context.material_backing_material_dir_name).toBe("brand/white");
+  });
+
+  it("preserves the project tolerance and detached CAM16-UCS evidence", () => {
+    const recipe = {
+      target_srgb: [17, 34, 51] as [number, number, number],
+      matched_srgb: [20, 30, 40] as [number, number, number],
+      actual_layer_count: 5,
+      padding_layer_count: 0,
+      actual_recipe_top_to_bottom: [0, 1, 0, 1, 0],
+      print_recipe_top_to_bottom: [0, 1, 0, 1, 0],
+      selected_cam16_ucs_distance: 0.3,
+      best_range_cam16_ucs_distance: 0.3,
+      fixed_max_cam16_ucs_distance: 0.3,
+      cam16_ucs_distance_sacrifice: 0,
+    };
+    const recipes = [{ ...recipe, layer_cap_options: [{
+      max_effective_layer_count: 5, actual_layer_count: 5, matched_srgb: recipe.matched_srgb,
+      actual_recipe_top_to_bottom: recipe.actual_recipe_top_to_bottom,
+      print_recipe_top_to_bottom: recipe.print_recipe_top_to_bottom, cam16_ucs_distance: 0.3,
+    }] }];
+    const curve = [{ max_effective_layer_count: 5, weighted_mean_cam16_ucs_distance: 0.3,
+      marginal_cam16_ucs_distance_reduction: 0 }];
+    useConverterStore.setState({
+      source_version: "material", materialDynamicLayerCountEnabled: true,
+      materialDynamicRecipes: recipes, materialLayerBenefitCurve: curve,
+      materialLayerBenefitScope: "automatic_pixels", materialLayerBenefitPixelCount: 37,
+      projectSettings: { ...captureProjectSettings(useSettingsStore.getState()), materialCam16UcsTolerance: 0 },
+    });
+    useWidgetStore.setState({ activeTab: "converter" });
+    const context = collectBugReportContext();
+    expect(context.material_cam16_ucs_tolerance).toBe(0);
+    expect(context.material_dynamic).toEqual({ recipes, benefit_curve: curve, scope: "automatic_pixels", pixel_count: 37 });
+    expect(context.material_dynamic?.recipes[0].layer_cap_options).not.toBe(recipes[0].layer_cap_options);
+    expect(context.material_dynamic?.benefit_curve[0]).not.toBe(curve[0]);
   });
 
   it("captures automatic coating with its source materials and thickness", () => {
@@ -856,7 +896,8 @@ describe("collectBugReportContext", () => {
       "material_dynamic_layer_count_enabled",
       "material_min_layer_count",
       "material_max_layer_count",
-      "material_delta_e00_tolerance",
+      "material_cam16_ucs_tolerance",
+      "material_dynamic",
       "material_layer_height_mm",
       "material_backing_material_dir_name",
       "preserve_upload_filename_for_3mf",

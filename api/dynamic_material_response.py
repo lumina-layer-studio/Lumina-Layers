@@ -4,6 +4,7 @@
 
 from typing import Any, Mapping
 
+from api.dynamic_material_compatibility import normalize_dynamic_material_request
 from api.schemas.dynamic_material import DynamicMaterialResultResponse
 
 
@@ -24,11 +25,28 @@ def dynamic_material_result_from_cache(
     """
     if not isinstance(cache, Mapping):
         return DynamicMaterialResultResponse()
-    info = cache.get("material_dynamic_layer_info")
+    info = normalize_dynamic_material_request(
+        cache.get("material_dynamic_layer_info")
+    )
     if not isinstance(info, Mapping):
         return DynamicMaterialResultResponse()
     recipes = info.get("colors")
     benefit_curve = info.get("benefit_curve")
+    # Physical recipes remain in the cache. Publish the linked diagnostics
+    # only when every measurement is available from the current solver.
+    if any(
+        "selected_cam16_ucs_distance" not in recipe
+        or "best_range_cam16_ucs_distance" not in recipe
+        or "fixed_max_cam16_ucs_distance" not in recipe
+        or "cam16_ucs_distance_sacrifice" not in recipe
+        or any("cam16_ucs_distance" not in option for option in recipe.get("layer_cap_options", []))
+        for recipe in recipes or []
+    ) or any(
+        "weighted_mean_cam16_ucs_distance" not in point
+        or "marginal_cam16_ucs_distance_reduction" not in point
+        for point in benefit_curve or []
+    ):
+        return DynamicMaterialResultResponse(material_dynamic_recipes=[], material_layer_benefit_curve=[])
     scope = info.get("benefit_curve_scope")
     if scope not in {"all_printable_pixels", "automatic_pixels"}:
         # Caches written before scope coverage was added described the whole

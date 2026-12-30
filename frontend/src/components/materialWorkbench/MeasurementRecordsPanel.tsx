@@ -72,7 +72,8 @@ function Backing({ item }: { item: BackingRow }) {
 }
 
 function Source({ payload }: { payload: Measurement }) {
-  const channels = payload.observations?.[0]?.reflectance_ratio.length ?? payload.optics.centres_nm?.length;
+  const first = payload.observations?.[0];
+  const channels = first?.reflectance_ratio?.length ?? first?.transmittance_ratio?.length ?? payload.optics.centres_nm?.length;
   return (
     <div className="min-w-0">
       <p className="font-medium">{payload.source_scope} · {payload.op_id}</p>
@@ -123,15 +124,23 @@ function Validation({ payload }: { payload: Measurement }) {
         {substrate && <p className={secondary}>{t("measure_substrate")} · {typeof substrate === "string" ? substrate : JSON.stringify(substrate)}</p>}
       </div>
       <div className="grid content-start gap-1 tabular-nums">
-        <p>{t("measure_lab")} · {payload.measured_lab?.join(", ")}</p>
-        <p className={secondary}>{optics.illuminant} / {optics.observer}</p>
-        {prediction ? (
+        {payload.measured_lab && <>
+          <p>{t("measure_lab")} · {payload.measured_lab.join(", ")}</p>
+          <p className={secondary}>{optics.illuminant} / {optics.observer}</p>
+        </>}
+        {prediction?.predicted_lab ? (
           <>
             <p>{t("measure_prediction")} · {prediction.predicted_lab.join(", ")}</p>
             <p className={secondary}>{t("measure_model")} {prediction.model_version} · {t("measure_method")} {prediction.delta_e_method}</p>
             <p className="font-semibold">{t("measure_delta")} {prediction.delta_e}</p>
           </>
-        ) : <p>{t("measure_prediction")} · {t("measure_pending")}</p>}
+        ) : prediction ? (
+          <>
+            {prediction.predicted_native && <p>{t("measure_native_prediction")} · {prediction.predicted_native.join(", ")}</p>}
+            {prediction.native_residuals && <p>{t("measure_native_residuals")} · {prediction.native_residuals.join(", ")}</p>}
+            <p className={secondary}>{t("measure_model")} {prediction.model_version}</p>
+          </>
+        ) : <p>{t(payload.measured_lab ? "measure_prediction" : "measure_native_prediction")} · {t("measure_pending")}</p>}
       </div>
     </li>
   );

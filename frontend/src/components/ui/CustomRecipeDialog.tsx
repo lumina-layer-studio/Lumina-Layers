@@ -48,6 +48,10 @@ import {
   validateRecipePattern,
 } from "../../utils/recipePattern";
 import { formatDisplayLayerLabelParts } from "../../utils/layerLabels";
+import {
+  cam16UcsDistance,
+  srgbToCam16Ucs,
+} from "../../utils/cam16Ucs";
 
 interface PaletteOption {
   color: string;
@@ -346,7 +350,9 @@ function inferBaseChannelIdx(
   return Math.max(0, Math.min(baseChannelIdx, lutPalette.length - 1));
 }
 
-function nearestLutChannelIdx(
+// Export the pure fallback for direct cross-backend regression tests.
+// eslint-disable-next-line react-refresh/only-export-components
+export function nearestLutChannelIdx(
   lutPalette: PaletteOption[],
   targetHex: string,
   fallbackIdx: number,
@@ -356,6 +362,7 @@ function nearestLutChannelIdx(
   if (!target) {
     return Math.max(0, Math.min(fallbackIdx, lutPalette.length - 1));
   }
+  const targetUcs = srgbToCam16Ucs(target);
   let bestIdx = Math.max(0, Math.min(fallbackIdx, lutPalette.length - 1));
   let bestDist = Number.POSITIVE_INFINITY;
   for (let i = 0; i < lutPalette.length; i += 1) {
@@ -369,10 +376,7 @@ function nearestLutChannelIdx(
     if (!candidateHex) continue;
     const rgb = hexToRgbTriple(candidateHex);
     if (!rgb) continue;
-    const dr = rgb[0] - target[0];
-    const dg = rgb[1] - target[1];
-    const db = rgb[2] - target[2];
-    const dist = dr * dr + dg * dg + db * db;
+    const dist = cam16UcsDistance(targetUcs, srgbToCam16Ucs(rgb));
     if (dist < bestDist) {
       bestDist = dist;
       bestIdx = i;
@@ -383,16 +387,12 @@ function nearestLutChannelIdx(
 
 /**
  * Build the 8-canonical-primary display palette shown in the per-layer
- * dropdown. Every primary is selectable regardless of what the underlying LUT
- * carries: primaries the LUT lacks are mapped to the nearest LUT channel by
- * RGB distance so the apply request stays in valid LUT-channel indices. Any
- * additional LUT channels (e.g. a 5th material) are appended after the eight
- * primaries so no LUT-native material gets hidden.
+ * dropdown. A missing primary uses the nearest CAM16-UCS channel for display
+ * fallback. Applying it still sends the chosen primary in virtual_materials.
+ * Append any remaining native channels so every material stays selectable.
  *
- * 构造下拉固定显示的 8 原色 display palette。所有原色都可选，即使 LUT 没有；
- * LUT 缺的原色按 RGB 距离映射到最接近的 LUT 通道，保证送后端的仍是合法的
- * LUT 通道索引。LUT 里多出来的额外通道（例如第 5 种材料）会追加在 8 原色之后，
- * 避免屏蔽任何原生材料。
+ * 缺失原色按 CAM16-UCS 色距回填显示通道，提交时仍用 virtual_materials
+ * 保留所选原色。其余原生通道追加在八原色之后，保证所有材料可选。
  */
 function buildDisplayPalette(
   lutPalette: PaletteOption[],
@@ -697,9 +697,9 @@ export default function CustomRecipeDialog({
   const draftVersionRef = useRef(0);
   const draftEditedRef = useRef(false);
 
-  // 8 原色的 display palette：LUT 有就用原生通道，缺的按最近 RGB 映射。
+  // 8 原色的 display palette：LUT 有就用原生通道，缺的按最近 CAM16-UCS 映射。
   // 下拉与 pattern 输入都基于此，保证视觉上永远是 8 原色。
-  // Display palette: native channel when the LUT has it, nearest-RGB substitute
+  // Display palette: native channel when the LUT has it, nearest-UCS substitute
   // otherwise. Both the dropdown and the pattern input are keyed off this so
   // users always see the 8 canonical primaries regardless of LUT capability.
   // Declared before the open-effect because that effect both consumes
@@ -832,7 +832,7 @@ export default function CustomRecipeDialog({
         // Translate LUT channel indices to displayPalette indices so the
         // dropdowns echo the primary the user actually sees (e.g. White on
         // a sparse LUT). Prefer native (LUT channel == primary) entries,
-        // fall back to the nearest-RGB substitute, finally to index 0 —
+        // fall back to the nearest-UCS substitute, finally to index 0 —
         // matches ``findDisplayIdxForLutIdx`` exactly. Inlined here because
         // that callback is defined after this effect in the component body;
         // keeping the logic local also avoids threading yet another ref

@@ -21,6 +21,8 @@ from core.errors import (
     MaterialRegistryNetworkError,
     MaterialRegistryTimeoutError,
     MaterialRegistryPackageError,
+    MaterialRegistryNotFoundError,
+    MaterialRegistryUnavailableError,
     NativeMaterialSelectionError,
     PreviewCacheStorageError,
     ExportStorageError,
@@ -116,8 +118,10 @@ def resource_error(exc: BaseException, stage: str) -> HTTPException | None:
             status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else exc.code
             if status in (408, 504):
                 return to_http_exception(MaterialRegistryTimeoutError(), stage)
+            if status == 404:
+                return to_http_exception(MaterialRegistryNotFoundError(), stage)
             if 500 <= status < 600:
-                return to_http_exception(MaterialRegistryNetworkError(), stage)
+                return to_http_exception(MaterialRegistryUnavailableError(), stage)
         cause = exc.reason if isinstance(exc, URLError) else exc
         if isinstance(cause, (TimeoutError, httpx.TimeoutException)):
             return to_http_exception(MaterialRegistryTimeoutError(), stage)
@@ -302,10 +306,12 @@ def to_http_exception(exc: Exception, context: str) -> HTTPException:
             status_code=WORKSHOP_BACKEND_STATUS_BY_CODE.get(exc.code, 422),
             detail={"code": exc.code, "message": str(exc)},
         )
-    if isinstance(exc, (MaterialSyncBusyError, MaterialRegistryNetworkError, MaterialRegistryPackageError)):
+    if isinstance(exc, (MaterialSyncBusyError, MaterialRegistryNetworkError, MaterialRegistryPackageError,
+                        MaterialRegistryNotFoundError, MaterialRegistryUnavailableError)):
         status = (409 if isinstance(exc, MaterialSyncBusyError) else
                   504 if isinstance(exc, MaterialRegistryTimeoutError) else
-                  502 if isinstance(exc, MaterialRegistryNetworkError) else 422)
+                  404 if isinstance(exc, MaterialRegistryNotFoundError) else
+                  502 if isinstance(exc, (MaterialRegistryNetworkError, MaterialRegistryUnavailableError)) else 422)
         return HTTPException(status_code=status, detail={"code": exc.error_type, "message": exc.detail, "recoverable": True})
     if isinstance(exc, MaterialArchiveUnavailableError):
         return HTTPException(status_code=422, detail={"code": exc.error_type, "message": exc.detail})

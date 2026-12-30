@@ -18,6 +18,7 @@ from copy import deepcopy
 import pickle
 import cv2
 import numpy as np
+from core.color_science import srgb_to_cam16_ucs
 
 from core.edit_projection import EditProjectionGrid
 from core.recipe_order import pad_material_matrix_layers as _upgrade_material_matrix_layers
@@ -420,7 +421,7 @@ def _apply_material_archive_color_replacements(
     # to the strict MITM solver otherwise.
     # 优先走持久化缓存；无缓存时退回严格 MITM 求解器。
     try:
-        from core.material_cache import DEFAULT_GRID_RESOLUTION
+        from core.material_cache import DEFAULT_GRID_RESOLUTION, lookup_with_compat
         from core.material_color_solver import MITM_MAX_LAYER_COUNT
         from core.material_lut_provider import load_solver_cache, load_solver_runtime
         from core.material_lut_synthesis import (
@@ -444,8 +445,8 @@ def _apply_material_archive_color_replacements(
     )
     try:
         if cache is not None:
-            matched_rgb_unique, recipes_unique, delta_e = cache.lookup(
-                unique_repl_srgb, materials
+            matched_rgb_unique, recipes_unique, delta_e = lookup_with_compat(
+                cache, unique_repl_srgb, materials, hue_weight=0.0
             )
             solver_path = "cache"
         elif int(layer_count) > MITM_MAX_LAYER_COUNT:
@@ -458,8 +459,8 @@ def _apply_material_archive_color_replacements(
                 substrate=substrate,
                 grid_resolution=effective_grid,
             )
-            matched_rgb_unique, recipes_unique, delta_e = runtime.lookup(
-                unique_repl_srgb, materials
+            matched_rgb_unique, recipes_unique, delta_e = lookup_with_compat(
+                runtime, unique_repl_srgb, materials, hue_weight=0.0
             )
             solver_path = "runtime"
         else:
@@ -570,7 +571,7 @@ def _apply_dynamic_material_archive_color_replacements(
     backing_material_index: int,
     min_layer_count: int,
     max_layer_count: int,
-    delta_e00_tolerance: float,
+    cam16_ucs_tolerance: float,
     layer_height_mm: float,
     substrate: str,
     dynamic_layer_info: dict | None,
@@ -677,7 +678,7 @@ def _apply_dynamic_material_archive_color_replacements(
     (
         _resolved,
         _recipes,
-        _delta_e00,
+        _cam16_ucs_distance,
         new_info,
         new_solver_info,
     ) = _solve_dynamic_material_targets(
@@ -689,7 +690,7 @@ def _apply_dynamic_material_archive_color_replacements(
         substrate=str(substrate),
         min_layer_count=int(min_layer_count),
         max_layer_count=int(max_layer_count),
-        delta_e00_tolerance=float(delta_e00_tolerance),
+        cam16_ucs_tolerance=float(cam16_ucs_tolerance),
     )
     solved_colors = new_info.get("colors") if isinstance(new_info, dict) else None
     entries_by_target: dict[tuple[int, int, int], dict] = {}
@@ -1115,7 +1116,7 @@ def run(ctx: dict) -> dict:
                             pack_rgb24(diff_pixels), return_index=True, return_inverse=True,
                         )
                         unique_colors = diff_pixels[first]
-                        _, lut_idx = processor.kdtree.query(processor._rgb_to_lab(unique_colors))
+                        _, lut_idx = processor.ucs_tree.query(srgb_to_cam16_ucs(unique_colors))
                         material_matrix[diff_mask] = processor.ref_stacks[lut_idx][inverse]
                         _log.debug(
                             f"matched_rgb override applied: "
@@ -1292,8 +1293,8 @@ def run(ctx: dict) -> dict:
                     max_layer_count=int(
                         ctx.get("material_max_layer_count") or 10
                     ),
-                    delta_e00_tolerance=float(
-                        ctx.get("material_delta_e00_tolerance", 0.5)
+                    cam16_ucs_tolerance=float(
+                        ctx.get("material_cam16_ucs_tolerance", 0.5)
                     ),
                     layer_height_mm=layer_height_mat,
                     substrate=substrate_mat,
@@ -1334,8 +1335,8 @@ def run(ctx: dict) -> dict:
         for repl_hex, orig_mask in effective_color_replacements:
             repl_rgb_tuple = _hex_to_rgb_tuple(repl_hex)
             matched_rgb[orig_mask] = repl_rgb_tuple
-            repl_lab = processor._rgb_to_lab(np.array([repl_rgb_tuple], dtype=np.uint8))
-            _, lut_idx = processor.kdtree.query(repl_lab)
+            repl_ucs = srgb_to_cam16_ucs(np.array([repl_rgb_tuple], dtype=np.uint8))
+            _, lut_idx = processor.ucs_tree.query(repl_ucs)
             lut_idx = lut_idx[0]
             new_stacks = processor.ref_stacks[lut_idx]
             material_matrix[orig_mask] = new_stacks
@@ -1590,9 +1591,9 @@ def run(ctx: dict) -> dict:
         )
     elif replacement_regions:
 
-        def _resolve_lut_index_for_rgb(replacement_rgb):
-            repl_lab = processor._rgb_to_lab(np.array([replacement_rgb], dtype=np.uint8))
-            _, lut_idx = processor.kdtree.query(repl_lab)
+        def _resolve_lut_index_for_rgb(replacement_rgb: tuple[int, int, int]) -> int | np.integer:
+            repl_ucs = srgb_to_cam16_ucs(np.array([replacement_rgb], dtype=np.uint8))
+            _, lut_idx = processor.ucs_tree.query(repl_ucs)
             return lut_idx[0]
 
         matched_rgb, material_matrix = _apply_regions_to_raster_outputs(

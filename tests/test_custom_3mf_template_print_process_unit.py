@@ -188,3 +188,116 @@ def test_list_templates_lazily_parses_legacy_json_without_print_process(
     assert process["initial_layer_line_width_mm"] == 0.42
     assert process["min_feature_size_pct"] == 15.0
     assert process["min_bead_width_pct"] == 80.0
+
+
+def test_custom_template_planar_export_applies_post_compose_protocol_without_clobbering_user_tuning(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    from io import BytesIO
+    from zipfile import ZipFile
+    import trimesh
+    from core import custom_3mf_templates
+    from utils.bambu_3mf_writer import BambuStudio3MFWriter, export_scene_with_slicer_metadata
+
+    monkeypatch.setattr(custom_3mf_templates, "_root", lambda: tmp_path / "templates")
+    seed_writer = BambuStudio3MFWriter(
+        str(tmp_path / "seed.3mf"),
+        printer_id="bambu-p1s",
+        slicer="OrcaSlicer",
+        nozzle_size="0.4",
+        device_profile_id="OrcaSlicer:bbl:bambu-lab-p1s:0.4",
+        enable_wipe_tower_auto_placement=False,
+    )
+    seed_writer.add_mesh(trimesh.creation.box((12, 12, 1.2)), "White", (255, 255, 255))
+    source = seed_writer._get_base_config_template()
+    source.update(
+        initial_layer_infill_line_width="0.36",
+        bottom_surface_pattern="archimedeanchords",
+        sparse_infill_pattern="gyroid",
+        infill_direction="45",
+        internal_solid_infill_pattern="rectilinear",
+    )
+    tokens = set(source["different_settings_to_system"][0].split(";")) | {
+        "initial_layer_infill_line_width",
+        "bottom_surface_pattern",
+        "sparse_infill_pattern",
+        "infill_direction",
+        "internal_solid_infill_pattern",
+    }
+    source["different_settings_to_system"][0] = ";".join(sorted(tokens - {""}))
+    payload = BytesIO()
+    with ZipFile(payload, "w") as package:
+        package.writestr("Metadata/project_settings.config", json.dumps(source))
+        package.writestr("3D/3dmodel.model", '<model><metadata name="OrcaSlicer">2.4.2</metadata></model>')
+    record = custom_3mf_templates.import_template(payload.getvalue(), "User tuned Orca")
+
+    scene = trimesh.Scene()
+    box = trimesh.creation.box((20.0, 20.0, 1.28))
+    box.apply_translation((10.0, 10.0, 0.64))
+    scene.add_geometry(box, node_name="White", geom_name="White")
+
+    plan_up = resolve_export_plan({
+        "layer_height_mm": 0.08,
+        "bambu_color_height_mm": 0.48,
+        "bambu_face_orientation": "up",
+    })
+    planar_out = tmp_path / "custom_planar_up.3mf"
+    export_scene_with_slicer_metadata(
+        scene,
+        str(planar_out),
+        ["White"],
+        preview_colors={"White": (255, 255, 255)},
+        settings=plan_up.layer_settings(),
+        printer_id="bambu-p1s",
+        slicer="OrcaSlicer",
+        nozzle_size="0.4",
+        device_profile_id="OrcaSlicer:bbl:bambu-lab-p1s:0.4",
+        custom_3mf_template_id=record["id"],
+        face_orientation="up",
+        base_height_mm=0.8,
+        color_height_mm=0.48,
+        enable_wipe_tower_auto_placement=False,
+    )
+    with ZipFile(planar_out) as zf:
+        planar_cfg = json.loads(zf.read("Metadata/project_settings.config"))
+
+    assert planar_cfg["top_shell_layers"] == "6"
+    assert planar_cfg["top_surface_pattern"] == "monotonicline"
+    assert planar_cfg["infill_direction"] == "0"
+    assert planar_cfg["solid_infill_direction"] == "0"
+    assert planar_cfg["internal_solid_infill_pattern"] == "monotonic"
+    assert planar_cfg["bottom_shell_thickness"] == "0"
+    assert planar_cfg["top_shell_thickness"] == "0"
+    assert planar_cfg["initial_layer_infill_line_width"] == "0.36"
+    assert planar_cfg["bottom_surface_pattern"] == "archimedeanchords"
+    assert planar_cfg["sparse_infill_pattern"] == "gyroid"
+
+    plan_relief = resolve_export_plan({
+        "layer_height_mm": 0.08,
+        "bambu_color_height_mm": 0.48,
+        "bambu_face_orientation": "up",
+        "enable_relief": True,
+    })
+    relief_out = tmp_path / "custom_relief.3mf"
+    export_scene_with_slicer_metadata(
+        scene,
+        str(relief_out),
+        ["White"],
+        preview_colors={"White": (255, 255, 255)},
+        settings=plan_relief.layer_settings(),
+        printer_id="bambu-p1s",
+        slicer="OrcaSlicer",
+        nozzle_size="0.4",
+        device_profile_id="OrcaSlicer:bbl:bambu-lab-p1s:0.4",
+        custom_3mf_template_id=record["id"],
+        enable_relief=True,
+        face_orientation="up",
+        enable_wipe_tower_auto_placement=False,
+    )
+    with ZipFile(relief_out) as zf:
+        relief_cfg = json.loads(zf.read("Metadata/project_settings.config"))
+    assert relief_cfg["infill_direction"] == "45"
+    assert relief_cfg["internal_solid_infill_pattern"] == "rectilinear"
+    assert relief_cfg["initial_layer_infill_line_width"] == "0.36"
+

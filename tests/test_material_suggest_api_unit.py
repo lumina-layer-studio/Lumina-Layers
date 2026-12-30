@@ -230,7 +230,7 @@ class TestSuggestColorsRuntimePath:
                 assert target_rgb.tolist() == [130, 98, 70]
                 assert len(materials) == 12
                 assert top_k == 3
-                assert min_spacing == 1.5
+                assert min_spacing == pytest.approx(1.0)
                 return [stub_suggestion]
 
         monkeypatch.setattr(
@@ -349,3 +349,31 @@ class TestSuggestColorsValidation:
         )
         assert response.status_code == 422
         assert "material_directory_names" in response.json()["detail"]
+
+
+def test_suggestions_use_project_material_snapshot(monkeypatch, tmp_path, stub_cache_miss):
+    from core.color_science import srgb_to_cam16_ucs
+
+    client, store, _ = _client_with_state()
+    session_id = store.create()
+    names = ["red", "blue", "white"]
+    store.put(session_id, "selected_materials", names)
+    store.put(session_id, "project_materials_dir", str(tmp_path))
+
+    def load_snapshot(directories, *, materials_dir):
+        assert directories == names
+        assert materials_dir == str(tmp_path)
+        return _SYNTHETIC_PALETTE
+
+    monkeypatch.setattr("api.routers.single_stage.load_multiple_materials", load_snapshot)
+    response = client.post(
+        "/api/extractor/material-solver-cache/suggest-colors",
+        data={
+            "session_id": session_id, "material_directory_names": json.dumps(names),
+            "layer_count": 5, "layer_height_mm": 0.08, "target_hex": "#C86432",
+        },
+    )
+    assert response.status_code == 200, response.text
+    suggestion = response.json()["suggestions"][0]
+    target, matched = srgb_to_cam16_ucs(np.array([[200, 100, 50], suggestion["rgb"]], np.uint8))
+    assert suggestion["delta_e"] == pytest.approx(np.linalg.norm(target - matched), abs=1e-3)

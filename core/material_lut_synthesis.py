@@ -29,6 +29,7 @@ from core.material_color_solver import (  # noqa: F401
     DEFAULT_LAYER_COUNT,
     DEFAULT_LAYER_HEIGHT_MM,
     MAX_LAYER_COUNT,
+    MAX_OPTICAL_REFLECTANCE,
     MIN_LAYER_COUNT,
     MaterialParams,
     beer_lambert_layer as _beer_lambert_layer,
@@ -119,6 +120,7 @@ def _solver_vector(
     bounded_unit: bool = False,
     non_negative: bool = False,
     positive: bool = False,
+    max_value: float | None = None,
 ) -> np.ndarray:
     if not isinstance(raw_value, (list, tuple)) or len(raw_value) != 3:
         raise _material_solver_value_error(
@@ -157,6 +159,11 @@ def _solver_vector(
         raise _material_solver_value_error(
             material_label,
             f"{field_path} must contain positive numbers",
+        )
+    if max_value is not None and not np.all(vector <= float(max_value)):
+        raise _material_solver_value_error(
+            material_label,
+            f"{field_path} must contain numbers <= {max_value:g}",
         )
     return vector
 
@@ -206,6 +213,7 @@ def validate_stage_a_solver_parameters(
         material_label=material_label,
         field_path="parameters.channels[0].E",
         non_negative=True,
+        max_value=MAX_OPTICAL_REFLECTANCE,
     )
     k = _solver_vector(
         channel0.get("k"),
@@ -242,6 +250,7 @@ def validate_stage_a_solver_parameters(
         material_label=material_label,
         field_path="white substrate C0",
         non_negative=True,
+        max_value=MAX_OPTICAL_REFLECTANCE,
     )
     return E, k, C0_white
 

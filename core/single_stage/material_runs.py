@@ -186,7 +186,8 @@ def measured_gradient_preview(archive: dict[str, Any]) -> dict[str, Any]:
         observations = np.asarray([samples["black_linear"], samples["white_linear"]])
         if (
             not np.isfinite(thickness).all() or (thickness < 0).any()
-            or not np.isfinite(observations).all() or (observations < 0).any() or (observations > 1).any()
+            or not np.isfinite(observations).all() or (observations < 0).any()
+            or (observations > material_calibration.MAX_OPTICAL_REFLECTANCE).any()
         ):
             continue
         _, ordered = np.unique(thickness, return_index=True)

@@ -554,6 +554,14 @@ export const translations: Record<string, TranslationEntry> = {
     zh: "当前耗材预设组合没有共同兼容的打印板。请调整耗材预设或设备后重试。",
     en: "The current filament presets have no compatible build plate in common. Change the presets or machine and try again.",
   },
+  native_material_plate_selection_pending: {
+    zh: "当前打印板与最新检查结果不一致。请选择一块兼容打印板后再确认。",
+    en: "The selected build plate does not match the latest compatibility check. Choose a compatible build plate before confirming.",
+  },
+  native_material_confirm_blocked: {
+    zh: "当前耗材配置尚未通过检查，请按上方提示调整后再确认。",
+    en: "This filament configuration has not passed the check. Follow the messages above, then confirm.",
+  },
   native_material_ambiguous: {
     zh: "“{material}”对应多个 {type} 耗材预设，请选择实际使用的耗材。",
     en: "Several {type} presets match “{material}”. Choose the filament you will use.",
@@ -773,8 +781,8 @@ export const translations: Record<string, TranslationEntry> = {
     en: "Could not find the material catalog (HTTP 404). Check the catalog address in Source Settings and retry.",
   },
   api_error_registry_unavailable: {
-    zh: "耗材服务暂不可用，请检查网络连接或来源地址后重试。",
-    en: "The material catalog service is temporarily unavailable. Check your connection or source address and retry.",
+    zh: "远端耗材服务暂时不可用。请稍后重试。",
+    en: "The remote material service is temporarily unavailable. Try again later.",
   },
   api_error_out_of_memory: {
     zh: "当前任务所需内存超出可用上限。请适当调小目标尺寸、降低像素密度，或关闭其他占内存的程序后重试。",
@@ -3092,6 +3100,10 @@ export const translations: Record<string, TranslationEntry> = {
     zh: "创意工坊",
     en: "Creative Workshop",
   },
+  "tab.workshopManager": {
+    zh: "工坊管理",
+    en: "Workshop Manager",
+  },
   "tab.settings": {
     zh: "设置",
     en: "Settings",
@@ -3117,8 +3129,8 @@ export const translations: Record<string, TranslationEntry> = {
     en: "Tolerance",
   },
   selection_color_range_hint: {
-    zh: "点击图中的颜色，会选中所有色差（ΔE00）不超过容差的色块；容差为 0 时只选完全相同的颜色。再点一次同一颜色可取消。",
-    en: "Click a color on the image to select every block whose color difference (ΔE00) is within the tolerance; 0 selects only the exact color. Click the same color again to deselect.",
+    zh: "点击图中的颜色，会选中所有色差（CAM16-UCS）不超过容差的色块；容差为 0 时只选完全相同的颜色。再点一次同一颜色可取消。",
+    en: "Click a color on the image to select every block whose color difference (CAM16-UCS) is within the tolerance; 0 selects only the exact color. Click the same color again to deselect.",
   },
   quick_replace_title: {
     zh: "快速换色与相似配方",
@@ -3244,19 +3256,19 @@ export const translations: Record<string, TranslationEntry> = {
     zh: "当前图像里已经用到了这个颜色",
     en: "This color is already used in the current image",
   },
-  quick_replace_delta_e_value: {
-    zh: "色差 ΔE {value}",
-    en: "ΔE {value}",
+  quick_replace_cam16_ucs_value: {
+    zh: "色差 CAM16-UCS {value}",
+    en: "CAM16-UCS {value}",
   },
-  quick_replace_delta_e_close: {
+  color_match_close: {
     zh: "几乎一致",
     en: "Near match",
   },
-  quick_replace_delta_e_near: {
+  color_match_near: {
     zh: "接近",
     en: "Close",
   },
-  quick_replace_delta_e_far: {
+  color_match_far: {
     zh: "差异明显",
     en: "Visible difference",
   },
@@ -4839,8 +4851,8 @@ export const translations: Record<string, TranslationEntry> = {
     en: "Hue protection is automatically handled when high-precision matching is enabled; no need to enable manually.",
   },
   adv_hue_protection_dynamic_hint: {
-    zh: "动态有效叠层模式由精确 CIEDE2000 统一评分，色相保护和暗色彩度修正不会参与计算。",
-    en: "Dynamic effective-layer mode is scored entirely by exact CIEDE2000; hue protection and dark-chroma adjustments are not applied.",
+    zh: "动态有效叠层模式由精确 CAM16-UCS 统一评分，色相保护和暗色彩度修正不会参与计算。",
+    en: "Dynamic effective-layer mode is scored entirely by exact CAM16-UCS; hue protection and dark-chroma adjustments are not applied.",
   },
   adv_hue_protection_dynamic_status: {
     zh: "动态叠层模式下，色相保护和暗色彩度修正不可用。",
@@ -5301,17 +5313,17 @@ export const translations: Record<string, TranslationEntry> = {
     zh: "节省层数",
     en: "Layers saved",
   },
-  palette_dynamic_selected_delta_e00: {
-    zh: "当前 ΔE00",
-    en: "Selected ΔE00",
+  palette_dynamic_selected_cam16_ucs_distance: {
+    zh: "当前 CAM16-UCS",
+    en: "Selected CAM16-UCS",
   },
-  palette_dynamic_fixed_delta_e00: {
-    zh: "固定最大层数 ΔE00",
-    en: "Fixed-max ΔE00",
+  palette_dynamic_fixed_cam16_ucs_distance: {
+    zh: "固定最大层数 CAM16-UCS",
+    en: "Fixed-max CAM16-UCS",
   },
-  palette_dynamic_best_delta_e00: {
-    zh: "范围最佳 ΔE00",
-    en: "Range-best ΔE00",
+  palette_dynamic_best_cam16_ucs_distance: {
+    zh: "范围最佳 CAM16-UCS",
+    en: "Range-best CAM16-UCS",
   },
   palette_dynamic_sacrifice: {
     zh: "容差损失",
@@ -5330,8 +5342,8 @@ export const translations: Record<string, TranslationEntry> = {
     en: "{count} layers",
   },
   palette_dynamic_benefit_mean: {
-    zh: "平均 ΔE00 {value}",
-    en: "Mean ΔE00 {value}",
+    zh: "平均 CAM16-UCS {value}",
+    en: "Mean CAM16-UCS {value}",
   },
   palette_dynamic_benefit_baseline: {
     zh: "起始层数",
@@ -5836,6 +5848,18 @@ export const translations: Record<string, TranslationEntry> = {
   "vec.image_decode_failed": {
     zh: "无法读取图片。请从原图重新导出 PNG 后再试。",
     en: "The image could not be read. Please re-export the original as PNG and try again.",
+  },
+  "vec.empty_content": {
+    zh: "图片没有可矢量化的可见内容。请换一张非全透明、包含图形的图片，或调低滤斑等过滤参数后再试。",
+    en: "The image has no visible content to vectorize. Upload a non-transparent image that contains artwork, or lower filter settings such as speckle removal and try again.",
+  },
+  "vec.image_too_large": {
+    zh: "图片像素尺寸过大，无法安全处理。请缩小图片分辨率后重新上传。",
+    en: "The image dimensions are too large to process safely. Reduce the image resolution and upload it again.",
+  },
+  "vec.image_too_small": {
+    zh: "图片尺寸过小，无法矢量化。请上传宽高均大于 0 的图片。",
+    en: "The image is too small to vectorize. Upload an image whose width and height are greater than 0.",
   },
   "vec.svg_input_hint": {
     zh: "SVG 已经是矢量图，请在「图像转换」中直接上传。",
@@ -6762,16 +6786,20 @@ export const translations: Record<string, TranslationEntry> = {
     en: "The system proxy could not connect to the cloud LUT library. Check your proxy settings. If you run from source with a SOCKS proxy, install httpx[socks] and try again.",
   },
   mat_sync_network_error: {
-    zh: "耗材下载连接失败，请检查网络后重试。",
-    en: "Material download failed; check your network and retry.",
+    zh: "无法连接云端耗材库。请检查网络或代理后重试。",
+    en: "Could not connect to the cloud material library. Check the network or proxy and retry.",
   },
   mat_sync_timeout_error: {
-    zh: "耗材下载连接超时，请检查网络后重试。",
-    en: "Material download timed out; check your network and retry.",
+    zh: "连接云端耗材库超时。请检查网络或代理后重试。",
+    en: "Connecting to the cloud material library timed out. Check the network or proxy and retry.",
   },
   mat_sync_package_error: {
-    zh: "耗材包完整性校验失败，请重新下载。",
-    en: "Material package validation failed; download it again.",
+    zh: "耗材包完整性校验失败。请重新下载；若多次失败，请提交反馈。",
+    en: "Material package integrity check failed. Download it again. If this keeps happening, send feedback.",
+  },
+  mat_sync_entry_missing: {
+    zh: "远端没有找到该耗材条目。请刷新耗材目录后重试。",
+    en: "The remote catalog does not contain this material entry. Refresh the material catalog and retry.",
   },
   mat_sync_history_hint: { zh: "按本地安装时间查看版本，选择要恢复的版本。", en: "Versions are listed by local installation date. Select a version to restore." },
   mat_sync_history_unknown_date: { zh: "日期未知", en: "Date unknown" },

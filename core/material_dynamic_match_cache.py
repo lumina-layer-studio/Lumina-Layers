@@ -31,14 +31,14 @@ from core.material_dynamic_solver import (
 )
 
 
-DYNAMIC_MATCH_ALGORITHM_VERSION = "dynamic-exact-ciede2000-v2"
+DYNAMIC_MATCH_ALGORITHM_VERSION = "dynamic-exact-cam16-ucs-v3"
 _SCHEMA_VERSION = 2
 _MAX_TARGET_ROWS = 65_536
 _MAX_CACHE_BYTES = 128 * 1024 * 1024
 _LOCK_SLOT_COUNT = 32
 _log = get_logger(__name__)
 _ARRAY_FIELDS = (
-    "target_srgb", "candidate_indices", "delta_e00", "fixed_max_delta_e00",
+    "target_srgb", "candidate_indices", "cam16_ucs_distance", "fixed_max_cam16_ucs_distance",
 )
 
 
@@ -117,7 +117,7 @@ def _solve_signature(
         min_layer_count=config.min_layer_count,
         max_layer_count=config.max_layer_count,
         candidate_budget=candidate_budget,
-        delta_e00_tolerance=config.delta_e00_tolerance,
+        cam16_ucs_tolerance=config.cam16_ucs_tolerance,
         algorithm_version=DYNAMIC_MATCH_ALGORITHM_VERSION,
         catalog_algorithm_version=catalog_key.algorithm_version,
         candidate_source_version=catalog_key.candidate_source_version,
@@ -148,7 +148,7 @@ def _validate_search(
 ) -> None:
     """Reject partial/invalid results before they can become reusable evidence."""
     indices = search.cumulative_best_candidate_indices
-    values = search.cumulative_best_delta_e00
+    values = search.cumulative_best_cam16_ucs_distance
     caps = np.arange(signature.min_layer_count, signature.max_layer_count + 1)
     if indices.shape != (len(targets), len(caps)):
         raise DynamicMaterialCandidateError(
@@ -165,12 +165,12 @@ def _validate_search(
             layer_count=int(caps[offset]), phase="exact_search",
             target_srgb=tuple(int(value) for value in targets[row]),
         )
-    if np.any(~np.isfinite(search.fixed_max_delta_e00)) or np.any(search.fixed_max_delta_e00 < 0):
+    if np.any(~np.isfinite(search.fixed_max_cam16_ucs_distance)) or np.any(search.fixed_max_cam16_ucs_distance < 0):
         raise DynamicMaterialCandidateError(
             "fixed maximum-layer baseline is unavailable",
             layer_count=signature.max_layer_count, phase="fixed_max_baseline",
         )
-    if np.any(np.diff(values, axis=1) > 0) or np.any(values[:, -1] > search.fixed_max_delta_e00):
+    if np.any(np.diff(values, axis=1) > 0) or np.any(values[:, -1] > search.fixed_max_cam16_ucs_distance):
         raise DynamicMaterialCandidateError(
             "exact search frontier or fixed maximum-layer baseline is inconsistent",
             layer_count=signature.max_layer_count, phase="exact_search",
@@ -214,7 +214,7 @@ def _load_artifact(
                 return None
             search = ExactDynamicSearchResult(
                 cumulative_best_candidate_indices=indices,
-                cumulative_best_delta_e00=values, fixed_max_delta_e00=fixed,
+                cumulative_best_cam16_ucs_distance=values, fixed_max_cam16_ucs_distance=fixed,
                 engine=metadata["engine"],
             )
             _validate_search(search, targets, catalog, signature)
@@ -230,7 +230,7 @@ def _save_artifact(path: Path, artifact: _ExactMatchArtifact) -> None:
     search = artifact.search
     arrays = (
         artifact.targets, search.cumulative_best_candidate_indices,
-        search.cumulative_best_delta_e00, search.fixed_max_delta_e00,
+        search.cumulative_best_cam16_ucs_distance, search.fixed_max_cam16_ucs_distance,
     )
     payload = dict(zip(_ARRAY_FIELDS, arrays))
     payload["metadata_json"] = _metadata_bytes({
@@ -245,8 +245,8 @@ def _save_artifact(path: Path, artifact: _ExactMatchArtifact) -> None:
 def _take_search(search: ExactDynamicSearchResult, positions: np.ndarray) -> ExactDynamicSearchResult:
     return ExactDynamicSearchResult(
         cumulative_best_candidate_indices=search.cumulative_best_candidate_indices[positions],
-        cumulative_best_delta_e00=search.cumulative_best_delta_e00[positions],
-        fixed_max_delta_e00=search.fixed_max_delta_e00[positions], engine=search.engine,
+        cumulative_best_cam16_ucs_distance=search.cumulative_best_cam16_ucs_distance[positions],
+        fixed_max_cam16_ucs_distance=search.fixed_max_cam16_ucs_distance[positions], engine=search.engine,
     )
 
 
@@ -348,11 +348,11 @@ def load_or_search_dynamic_matches(
                         cached.search.cumulative_best_candidate_indices,
                         fresh.cumulative_best_candidate_indices,
                     )),
-                    cumulative_best_delta_e00=np.concatenate((
-                        cached.search.cumulative_best_delta_e00, fresh.cumulative_best_delta_e00,
+                    cumulative_best_cam16_ucs_distance=np.concatenate((
+                        cached.search.cumulative_best_cam16_ucs_distance, fresh.cumulative_best_cam16_ucs_distance,
                     )),
-                    fixed_max_delta_e00=np.concatenate((
-                        cached.search.fixed_max_delta_e00, fresh.fixed_max_delta_e00,
+                    fixed_max_cam16_ucs_distance=np.concatenate((
+                        cached.search.fixed_max_cam16_ucs_distance, fresh.fixed_max_cam16_ucs_distance,
                     )), engine=fresh.engine,
                 )
             order = np.argsort(_pack_srgb(merged_targets))

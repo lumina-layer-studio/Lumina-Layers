@@ -370,7 +370,7 @@ def convert_image_to_3d(
     material_dynamic_layer_count_enabled: bool = False,
     material_min_layer_count: int = 5,
     material_max_layer_count: int = 10,
-    material_delta_e00_tolerance: float = 0.5,
+    material_cam16_ucs_tolerance: float = 0.5,
     svg_hole_compensation_enabled: bool = False,
     svg_hole_max_area_mm2: float = 0.5,
     svg_hole_max_width_mm: float = 0.1,
@@ -389,6 +389,7 @@ def convert_image_to_3d(
     enable_inner_outline: bool | None = None,
     inner_outline_width: float = 2.0,
     target_height_mm: float | None = None,
+    preview_glb_signature: str | None = None,
 ) -> tuple[str | None, str | None, Image.Image | None, str, str | None]:
     """Main conversion function: Convert image to 3D model.
     主要转换函数：将图像转换为 3D 模型。
@@ -438,8 +439,8 @@ def convert_image_to_3d(
             有效层数)
         material_max_layer_count: Maximum dynamic effective and physical
             layers. (动态最大有效层数及物理模型层数)
-        material_delta_e00_tolerance: Allowed CIEDE2000 loss when preferring a
-            shorter recipe. (优先短配方时允许的 CIEDE2000 损失)
+        material_cam16_ucs_tolerance: Allowed CAM16-UCS loss when preferring a
+            shorter recipe. (优先短配方时允许的 CAM16-UCS 损失)
         quantized_image_path: Optional dynamic preview-analysis asset used
             together with the other authority arrays when puzzle generation
             explicitly reuses a confirmed material matrix.
@@ -549,6 +550,7 @@ def convert_image_to_3d(
         "reuse_preview_analysis": reuse_preview_analysis,
         "cached_raster_pixel_scale": cached_raster_pixel_scale,
         "preview_glb_path": preview_glb_path,
+        "preview_glb_signature": preview_glb_signature,
         "vector_parse_clip_cache_path": vector_parse_clip_cache_path,
         "piece_boundary_geometry_path": piece_boundary_geometry_path,
         "disable_material_dilation": disable_material_dilation,
@@ -599,7 +601,7 @@ def convert_image_to_3d(
         "material_dynamic_layer_count_enabled": material_dynamic_layer_count_enabled,
         "material_min_layer_count": material_min_layer_count,
         "material_max_layer_count": material_max_layer_count,
-        "material_delta_e00_tolerance": material_delta_e00_tolerance,
+        "material_cam16_ucs_tolerance": material_cam16_ucs_tolerance,
         "svg_hole_compensation_enabled": svg_hole_compensation_enabled,
         "svg_hole_max_area_mm2": svg_hole_max_area_mm2,
         "svg_hole_max_width_mm": svg_hole_max_width_mm,
@@ -650,7 +652,7 @@ def generate_preview_cached(
     material_dynamic_layer_count_enabled: bool = False,
     material_min_layer_count: int = 5,
     material_max_layer_count: int = 10,
-    material_delta_e00_tolerance: float = 0.5,
+    material_cam16_ucs_tolerance: float = 0.5,
     svg_hole_compensation_enabled: bool = False,
     svg_hole_max_area_mm2: float = 0.5,
     svg_hole_max_width_mm: float = 0.1,
@@ -678,8 +680,8 @@ def generate_preview_cached(
             有效层数)
         material_max_layer_count: Maximum dynamic effective and physical
             layers. (动态最大有效层数及物理模型层数)
-        material_delta_e00_tolerance: Allowed CIEDE2000 loss for shorter
-            recipes. (短配方允许的 CIEDE2000 损失)
+        material_cam16_ucs_tolerance: Allowed CAM16-UCS loss for shorter
+            recipes. (短配方允许的 CAM16-UCS 损失)
         quantized_image_path: Optional dynamic preview-analysis asset
             forwarded with the authority matrix for puzzle reuse.
             (拼图复用时随权威矩阵透传的可选动态预览分析资产)
@@ -726,7 +728,7 @@ def generate_preview_cached(
         "material_dynamic_layer_count_enabled": material_dynamic_layer_count_enabled,
         "material_min_layer_count": material_min_layer_count,
         "material_max_layer_count": material_max_layer_count,
-        "material_delta_e00_tolerance": material_delta_e00_tolerance,
+        "material_cam16_ucs_tolerance": material_cam16_ucs_tolerance,
         "svg_hole_compensation_enabled": svg_hole_compensation_enabled,
         "svg_hole_max_area_mm2": svg_hole_max_area_mm2,
         "svg_hole_max_width_mm": svg_hole_max_width_mm,
@@ -882,7 +884,7 @@ def generate_final_model(
     material_dynamic_layer_count_enabled: bool = False,
     material_min_layer_count: int = 5,
     material_max_layer_count: int = 10,
-    material_delta_e00_tolerance: float = 0.5,
+    material_cam16_ucs_tolerance: float = 0.5,
     svg_hole_compensation_enabled: bool = False,
     svg_hole_max_area_mm2: float = 0.5,
     svg_hole_max_width_mm: float = 0.1,
@@ -900,6 +902,7 @@ def generate_final_model(
     enable_inner_outline: bool | None = None,
     inner_outline_width: float = 2.0,
     target_height_mm: float | None = None,
+    preview_glb_signature: str | None = None,
 ) -> tuple[str | None, str | None, Image.Image | None, str, str | None]:
     """Wrapper function for generating final model.
     包装函数，用于生成最终模型。
@@ -947,8 +950,8 @@ def generate_final_model(
             有效层数)
         material_max_layer_count: Maximum dynamic effective and physical
             layers. (动态最大有效层数及物理模型层数)
-        material_delta_e00_tolerance: Allowed CIEDE2000 loss for shorter
-             recipes. (短配方允许的 CIEDE2000 损失)
+        material_cam16_ucs_tolerance: Allowed CAM16-UCS loss for shorter
+             recipes. (短配方允许的 CAM16-UCS 损失)
         height_identity_rgb_path: Optional ``.npy`` path containing immutable
             per-pixel source RGB identities for relief-height lookup. It is
             keyword-only to preserve all legacy positional argument bindings.
@@ -1142,12 +1145,13 @@ def generate_final_model(
         material_dynamic_layer_count_enabled=material_dynamic_layer_count_enabled,
         material_min_layer_count=material_min_layer_count,
         material_max_layer_count=material_max_layer_count,
-        material_delta_e00_tolerance=material_delta_e00_tolerance,
+        material_cam16_ucs_tolerance=material_cam16_ucs_tolerance,
         cover_source_path=cover_source_path,
         export_transform_metadata=export_transform_metadata,
         export_only_3mf_path=export_only_3mf_path,
         managed_download=managed_download,
         plate_z_boundaries_um=plate_z_boundaries_um,
+        preview_glb_signature=preview_glb_signature,
     )
 
 
@@ -1226,108 +1230,6 @@ def update_preview_with_backing_color(cache, backing_color_id: int):
         # Return original preview from cache if available
         original_preview = cache.get("preview_rgba") if cache else None
         return original_preview, f"[WARNING] Preview update failed: {str(exc)}. Showing original preview."
-
-
-def update_preview_with_replacements(
-    cache,
-    replacement_regions=None,
-    loop_pos=None,
-    add_loop=False,
-    loop_width=4,
-    loop_length=8,
-    loop_hole=2.5,
-    loop_angle=0,
-    lang: str = "zh",
-    merge_map: dict = None,
-):
-    """
-    Update preview image with color replacements and optional color merging applied.
-    """
-    if cache is None:
-        return None, None, ""
-
-    # Get original matched_rgb (use stored original if available)
-    original_rgb = cache.get("original_matched_rgb", cache["matched_rgb"])
-    mask_solid = cache["mask_solid"]
-    color_conf = cache["color_conf"]
-    backing_color_id = cache.get("backing_color_id", 0)
-    target_h, target_w = original_rgb.shape[:2]
-    # Start with original RGB
-    matched_rgb = original_rgb.copy()
-
-    # Apply merge map first (if provided)
-    if merge_map:
-        from core.color_merger import ColorMerger
-        from core.image_processing import LuminaImageProcessor
-
-        merger = ColorMerger(LuminaImageProcessor._rgb_to_lab)
-        matched_rgb = merger.apply_color_merging(matched_rgb, merge_map)
-
-    # Apply region replacements in-order (later items override earlier items)
-    for item in replacement_regions or []:
-        region_mask = item.get("mask")
-        replacement_hex = item.get("replacement")
-        if region_mask is None or not replacement_hex:
-            continue
-        replacement_rgb = _hex_to_rgb_tuple(replacement_hex)
-        effective_mask = region_mask & mask_solid
-        if np.any(effective_mask):
-            matched_rgb[effective_mask] = np.array(replacement_rgb, dtype=np.uint8)
-
-    # Build new preview RGBA
-    preview_rgba = np.zeros((target_h, target_w, 4), dtype=np.uint8)
-    preview_rgba[mask_solid, :3] = matched_rgb[mask_solid]
-    preview_rgba[mask_solid, 3] = 255
-
-    # Update cache with new data
-    updated_cache = cache.copy()
-    updated_cache["matched_rgb"] = matched_rgb
-    updated_cache["preview_rgba"] = preview_rgba.copy()
-    updated_cache["backing_color_id"] = backing_color_id
-
-    # Store original if not already stored
-    if "original_matched_rgb" not in updated_cache:
-        updated_cache["original_matched_rgb"] = original_rgb
-
-    # Re-extract palette with new colors
-    color_palette = extract_color_palette(updated_cache)
-    updated_cache["color_palette"] = color_palette
-
-    # Render display with loop if enabled
-    display = render_preview(
-        preview_rgba,
-        loop_pos if add_loop else None,
-        loop_width,
-        loop_length,
-        loop_hole,
-        loop_angle,
-        add_loop,
-        color_conf,
-        bed_label=cache.get("bed_label"),
-        target_width_mm=cache.get("target_width_mm"),
-        is_dark=cache.get("is_dark", True),
-    )
-
-    # Build auto pairs (quantized -> matched) for right table display
-    auto_pairs = []
-    q_img = updated_cache.get("quantized_image")
-    if q_img is not None:
-        h, w = matched_rgb.shape[:2]
-        for y in range(h):
-            for x in range(w):
-                if not mask_solid[y, x]:
-                    continue
-                qh = _rgb_to_hex(q_img[y, x])
-                mh = _rgb_to_hex(matched_rgb[y, x])
-                auto_pairs.append({"quantized_hex": qh, "matched_hex": mh})
-
-    # Generate palette HTML for display.
-    # NOTE: Palette HTML generation used to be delegated to legacy UI extension
-    # modules. It now intentionally returns empty because the web frontend renders
-    # this through API data.
-    palette_html = ""
-
-    return display, updated_cache, palette_html
 
 
 # ========== Color Highlight Functions ==========

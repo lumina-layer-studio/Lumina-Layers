@@ -16,6 +16,7 @@ from api.structured_logging import get_logger
 import time
 
 import numpy as np
+from core.color_science import srgb_to_cam16_ucs
 
 from config import (
     MIN_PRINTABLE_ALPHA,
@@ -28,6 +29,30 @@ from core.print_layers import resolve_layer_height_mm
 from core.pipeline.processing_ops.color_histogram import count_visible_rgb
 
 _log = get_logger(__name__)
+
+
+def _diagonal_stroke_ids(
+    grid: np.ndarray, palette: np.ndarray, candidates: np.ndarray
+) -> np.ndarray:
+    """Find four-pixel diagonal runs that are not blends of their flanks."""
+    start = grid[:-3, :-3]
+    runs = candidates[start] & (start == grid[1:-2, 1:-2])
+    runs &= (start == grid[2:-1, 2:-1]) & (start == grid[3:, 3:])
+    y, x = np.nonzero(runs)
+    ids = start[y, x]
+    # Sample across the second pixel, which always has both horizontal
+    # neighbors. A rasterized straight edge can repeat the same blend for
+    # its entire length. Check the sRGB mixing line before perceptual snap.
+    left, right = grid[y + 1, x], grid[y + 1, x + 2]
+    check = (left >= 0) & (right >= 0) & (left != right)
+    base = palette[left[check]].astype(np.float32)
+    span = palette[right[check]] - base
+    offset = palette[ids[check]] - base
+    fraction = np.sum(span * offset, axis=1) / np.sum(span * span, axis=1)
+    residual = offset - np.clip(fraction[:, None], 0, 1) * span
+    keep = ~check
+    keep[check] = np.any(np.abs(residual) > 1, axis=1)
+    return ids[keep]
 
 
 def _snap_svg_to_fill_palette(
@@ -48,20 +73,10 @@ def _snap_svg_to_fill_palette(
     cover large contiguous regions while AA pixels are spread thin** (each
     unique blend RGB appears only at pixel-thick transitions).
 
-    Algorithm:
-
-    1. Build a histogram over visible (non-transparent) pixels: ``(unique
-       RGB, count)``.
-    2. Sort by count descending and take the smallest prefix whose
-       cumulative count covers ``coverage_threshold`` of visible pixels.
-       For SVGs with N pure fills, this prefix is exactly the N fills (AA
-       contributes <1% in aggregate). For gradient SVGs, the prefix grows
-       gracefully with the gradient's pixel count distribution.
-    3. Cap by ``quantize_budget`` so the user's quantize cap still binds.
-    4. KDTree-snap every visible pixel to its nearest selected fill.
-       Transparent pixels are reassigned to ``fill_palette[0]`` so they
-       don't pollute ``unique_colors`` (they'll be set to -1 in the
-       material matrix later anyway).
+    The frequency prefix explains the requested coverage. Rescue small
+    flat patches and continuous one-pixel strokes before applying the
+    palette budget. Isolated transition samples remain eligible for snapping.
+    All distance comparisons use CAM16-UCS.
 
     Args:
         rgb_arr: ``(H, W, 3)`` uint8 RGB after rasterization (no alpha).
@@ -70,9 +85,7 @@ def _snap_svg_to_fill_palette(
         quantize_budget: Upper bound on resulting unique colors. The user's
             ``quantize_colors`` setting from the request.
         coverage_threshold: Cumulative pixel fraction that the fill palette
-            must explain. Defaults to 0.99 — empirically this captures all
-            real fills of a typical multi-color SVG while excluding the
-            sub-1% noise floor of anti-aliased edge blends.
+            must explain. Defaults to 0.99 before rescuing small fills.
 
     Returns:
         ``(H, W, 3)`` uint8 image with at most ``min(len(fill_palette),
@@ -85,18 +98,40 @@ def _snap_svg_to_fill_palette(
         return rgb_arr.copy()
 
     visible_pixels = rgb_arr[visible_mask].reshape(-1, 3)
-    unique_rgb, counts = np.unique(visible_pixels, axis=0, return_counts=True)
+    unique_rgb, inverse, counts = np.unique(
+        visible_pixels, axis=0, return_counts=True, return_inverse=True
+    )
+    inverse = inverse.reshape(-1)
 
     # Sort by frequency descending. Real fills are dense; AA pixels are rare.
-    order = np.argsort(-counts)
-    unique_rgb = unique_rgb[order]
-    counts = counts[order]
+    order = np.argsort(-counts, kind="stable")
 
     total_visible = int(visible_pixels.shape[0])
-    cumulative = np.cumsum(counts)
+    cumulative = np.cumsum(counts[order])
     coverage_cap = int(np.searchsorted(cumulative, total_visible * coverage_threshold)) + 1
     fill_count = max(1, min(coverage_cap, int(quantize_budget), int(unique_rgb.shape[0])))
-    fill_palette = unique_rgb[:fill_count]
+    selected = order[:fill_count]
+    if fill_count < min(quantize_budget, len(order)):
+        # A tiny solid patch or a straight stroke can fall below 1% of the
+        # image. Require spatial support so scattered AA colors stay excluded.
+        ids = np.full(visible_mask.shape, -1, dtype=np.int32)
+        ids[visible_mask] = inverse
+        supported = np.zeros(len(order) + 1, dtype=bool)
+        block = ids[:-1, :-1]
+        solid = (block == ids[1:, :-1]) & (block == ids[:-1, 1:]) & (block == ids[1:, 1:])
+        supported[block[solid]] = True
+        for grid in (ids, ids.T):
+            start = grid[:, :-3]
+            runs = (start == grid[:, 1:-2]) & (start == grid[:, 2:-1]) & (start == grid[:, 3:])
+            supported[start[runs]] = True
+        tail = order[fill_count:]
+        candidates = np.zeros_like(supported)  # -1 is transparent, never a candidate.
+        candidates[tail] = True
+        for grid in (ids, ids[:, ::-1]):
+            supported[_diagonal_stroke_ids(grid, unique_rgb, candidates)] = True
+        selected = np.concatenate((selected, tail[supported[tail]]))[:quantize_budget]
+        fill_count = len(selected)
+    fill_palette = unique_rgb[selected]
 
     _log.debug(
         "SVG fill palette: %d/%d unique RGB selected (coverage=%.3f, budget=%d)",
@@ -107,9 +142,9 @@ def _snap_svg_to_fill_palette(
     )
 
     quantized_image = np.empty_like(rgb_arr)
-    tree = KDTree(fill_palette.astype(np.float32))
-    _, idx = tree.query(visible_pixels.astype(np.float32))
-    quantized_image[visible_mask] = fill_palette[idx]
+    unique_ucs = srgb_to_cam16_ucs(unique_rgb)
+    _, idx = KDTree(unique_ucs[selected]).query(unique_ucs)
+    quantized_image[visible_mask] = fill_palette[idx[inverse]]
     # Transparent pixels: assign palette[0] so they share an existing
     # ``unique_colors`` entry (they'll be masked out via material_matrix=-1).
     if np.any(mask_transparent):
@@ -206,7 +241,7 @@ def _run_material_archive_branch(ctx: dict) -> dict:
     耗材档案模式处理：量化图像，通过求解运行时生成配方。
 
     Solver selection:
-      1. Dynamic mode delegates all sorted targets to the exact CIEDE2000
+      1. Dynamic mode delegates all sorted targets to the exact CAM16-UCS
          dynamic solver and consumes fixed-width padded recipes.
       2. Fixed mode tries a persisted
          :class:`core.material_cache.MaterialSolverCache`.
@@ -243,11 +278,21 @@ def _run_material_archive_branch(ctx: dict) -> dict:
     # validation and normalization when dynamic mode is active.
     dynamic_min_layer_count = ctx.get("material_min_layer_count", 5)
     dynamic_max_layer_count = ctx.get("material_max_layer_count", 10)
-    dynamic_delta_e00_tolerance = ctx.get("material_delta_e00_tolerance", 0.5)
+    dynamic_cam16_ucs_tolerance = ctx.get("material_cam16_ucs_tolerance", 0.5)
     layer_count = fixed_layer_count
     layer_height_mm = resolve_layer_height_mm(ctx)
     substrate = str(ctx.get("material_substrate") or "white")
     requested_grid = int(ctx.get("grid_resolution") or DEFAULT_GRID_RESOLUTION)
+    try:
+        hue_weight = float(ctx.get("hue_weight") or 0.0)
+    except (TypeError, ValueError):
+        hue_weight = 0.0
+    try:
+        chroma_gate = float(
+            ctx.get("chroma_gate") if ctx.get("chroma_gate") is not None else 15.0
+        )
+    except (TypeError, ValueError):
+        chroma_gate = 15.0
 
     reused_analysis = None
     if dynamic_layer_count_enabled and bool(ctx.get("reuse_preview_analysis")):
@@ -395,62 +440,17 @@ def _run_material_archive_branch(ctx: dict) -> dict:
         ).astype(np.uint8)
         del alpha_u16, rgb_u16
 
-    # ---- Load persisted solver cache early for auto dynamic range L* targets ----
-    # 自动动态范围只需要已有 legacy cache 的 ``lab_centers``；不要在量化前构建
-    # candidate runtime，否则透明图/空色集也会提前分配大候选数组。
-    # Auto dynamic range only benefits from a persisted legacy cache's
-    # ``lab_centers``. Do not build a candidate runtime before quantization:
-    # transparent/empty inputs should not allocate candidate arrays at all.
-    cache = None
-    actual_grid = None
-    if not dynamic_layer_count_enabled:
-        try:
-            cache, actual_grid = load_solver_cache(
-                materials=materials,
-                layer_count=layer_count,
-                layer_height_mm=layer_height_mm,
-                substrate=substrate,
-                grid_resolution=requested_grid,
-            )
-        except (RuntimeError, ValueError) as exc:
-            _log.error(
-                "Material solver cache load failed: %s",
-                exc,
-                extra={
-                    "event": "material_solver_cache_load_failed",
-                    "material_count": len(materials),
-                    "layer_count": layer_count,
-                    "layer_height_mm": layer_height_mm,
-                    "substrate": substrate,
-                    "error_type": type(exc).__name__,
-                    "error_message": str(exc),
-                },
-            )
-            ctx["error"] = (
-                "[P03] 耗材求解缓存加载失败。"
-                " / Material solver cache load failed."
-            )
-            return ctx
-
-    # ---- Auto dynamic range (optional) ----
-    if ctx.get("auto_dynamic_range"):
+    if ctx.get("auto_dynamic_range") and mask_solid.any():
         from core.pipeline.processing_ops.dynamic_range_compressor import (
             apply_auto_dynamic_range,
-            compute_target_l_range,
+            compute_material_j_range,
         )
-        target_lab = None
-        if cache is not None and getattr(cache, "lab_centers", None) is not None:
-            target_lab = np.asarray(cache.lab_centers, dtype=np.float64)
-        target_range = compute_target_l_range(target_lab) if target_lab is not None else None
+        target_range = compute_material_j_range(
+            materials, int(dynamic_max_layer_count) if dynamic_layer_count_enabled else layer_count,
+            layer_height_mm, substrate,
+        )
         if target_range is not None:
-            dynamic_range_input = (
-                rgb_arr[mask_solid].reshape(1, -1, 3)
-                if is_pixel_raster
-                else rgb_arr
-            )
-            rgb_arr_compressed, dr_info = apply_auto_dynamic_range(
-                dynamic_range_input, target_range[0], target_range[1]
-            )
+            rgb_arr, dr_info = apply_auto_dynamic_range(rgb_arr, *target_range, mask=mask_solid)
             if dr_info.get("applied"):
                 _log.info(
                     "Auto dynamic range applied (material archive)",
@@ -461,11 +461,6 @@ def _run_material_archive_branch(ctx: dict) -> dict:
                         "branch": "material_archive",
                     },
                 )
-                if is_pixel_raster:
-                    rgb_arr = rgb_arr.copy()
-                    rgb_arr[mask_solid] = rgb_arr_compressed.reshape(-1, 3)
-                else:
-                    rgb_arr = rgb_arr_compressed
             else:
                 _log.debug(
                     "Auto dynamic range skipped (material archive)",
@@ -477,7 +472,7 @@ def _run_material_archive_branch(ctx: dict) -> dict:
                 )
         else:
             _log.debug(
-                "Auto dynamic range skipped: no lab_centers in cache",
+                "Auto dynamic range skipped: no material J′ range",
                 extra={
                     "event": "auto_dynamic_range_skipped",
                     "reason": "no_target_range",
@@ -495,23 +490,8 @@ def _run_material_archive_branch(ctx: dict) -> dict:
     #    spend clusters on transition bands; each transition cluster then
     #    resolves to its own material recipe, producing the "noise pixels
     #    not following the SVG strokes" symptom. Instead we derive the fill
-    #    palette directly from the RGB histogram of visible pixels:
-    #    real fills cover dense regions while AA edge blends are spread
-    #    thin, so the smallest top-K colors covering 99% of visible pixels
-    #    are exactly the SVG's true fills. We then KDTree-snap every
-    #    visible pixel to its nearest fill. This keeps ``unique_colors``
-    #    bounded by the SVG's actual fill count, no matter how large the
-    #    user's ``quantize_colors`` is. (NB: with an opaque background the
-    #    AA blending happens entirely in RGB while alpha stays at 255, so
-    #    an alpha-based heuristic cannot distinguish fills from edges —
-    #    the histogram-frequency signal is the robust one.)
-    #    (SVG 走线杂色根因：resvg 抗锯齿边缘是相邻填充色的混合 RGB，K-Means
-    #    给 256 预算时会专门给过渡带开簇，过渡带每个 cluster 又被独立查表
-    #    成不相关配方，这就是「不沿走线的杂色」。改为：对可见像素做 RGB 直方图，
-    #    取累计覆盖 99% 像素的高频色作为填充色板（AA 像素分布稀疏总和 <1% 自然
-    #    被剔除），其余可见像素 KDTree 吸附到最近填充色。注意当 SVG 有不透明
-    #    背景时，AA 混合完全发生在 RGB 上而 alpha 仍为 255，因此只有频次信号
-    #    可靠，alpha 阈值无效。)
+    #    palette from frequent colors and spatially supported thin fills,
+    #    then snap remaining edge samples in CAM16-UCS.
     #
     # 2. **Raster path** (PNG/JPG/HEIC). High-fidelity raster previews still
     #    apply edge-preserving smoothing before K-Means. Pixel-mode raster art
@@ -541,7 +521,7 @@ def _run_material_archive_branch(ctx: dict) -> dict:
     else:
         rgb_processed = apply_bilateral_filter(rgb_arr, 10)
         rgb_processed = apply_median_filter(rgb_processed, 0)
-        quantized_image = kmeans_quantize(rgb_processed, quantize_colors_n)
+        quantized_image = kmeans_quantize(rgb_processed, quantize_colors_n, mask=mask_solid)
         del rgb_processed
     # Source/compositing buffers are no longer needed once quantization is
     # complete. Release them before allocating the per-pixel layer tensor.
@@ -554,9 +534,37 @@ def _run_material_archive_branch(ctx: dict) -> dict:
     )
 
     # ---- Resolve recipes: cache lookup or per-image B&B fallback ----
-    # ``cache`` / ``actual_grid`` were pre-loaded above for auto dynamic range;
-    # reuse them here to avoid a second disk read.
-    # 上面已为自动动态范围预先加载 ``cache`` / ``actual_grid``，此处直接复用，避免重复读盘。
+    cache = None
+    actual_grid = None
+    if not dynamic_layer_count_enabled and unique_colors.size:
+        try:
+            cache, actual_grid = load_solver_cache(
+                materials=materials,
+                layer_count=layer_count,
+                layer_height_mm=layer_height_mm,
+                substrate=substrate,
+                grid_resolution=requested_grid,
+            )
+        except (RuntimeError, ValueError) as exc:
+            _log.error(
+                "Material solver cache load failed: %s",
+                exc,
+                extra={
+                    "event": "material_solver_cache_load_failed",
+                    "material_count": len(materials),
+                    "layer_count": layer_count,
+                    "layer_height_mm": layer_height_mm,
+                    "substrate": substrate,
+                    "error_type": type(exc).__name__,
+                    "error_message": str(exc),
+                },
+            )
+            ctx["error"] = (
+                "[P03] 耗材求解缓存加载失败。"
+                " / Material solver cache load failed."
+            )
+            return ctx
+
     solver_t0 = time.perf_counter()
     solver_path: str
     solver_meta: dict = {}
@@ -587,7 +595,7 @@ def _run_material_archive_branch(ctx: dict) -> dict:
                 substrate=substrate,
                 min_layer_count=dynamic_min_layer_count,
                 max_layer_count=dynamic_max_layer_count,
-                delta_e00_tolerance=dynamic_delta_e00_tolerance,
+                cam16_ucs_tolerance=dynamic_cam16_ucs_tolerance,
             )
         except (
             dynamic_solver.DynamicMaterialCandidateError,
@@ -637,8 +645,10 @@ def _run_material_archive_branch(ctx: dict) -> dict:
         cache_layer_count = int(getattr(cache, "layer_count", layer_count))
         cache_grid_resolution = int(getattr(cache, "grid_resolution", requested_grid))
         cache_valid_cell_count = int(getattr(cache, "valid_cell_count", 0))
-        matched_rgb_unique, recipes_unique, delta_e = cache.lookup(
-            unique_colors, materials
+        from core.material_cache import lookup_with_compat
+
+        matched_rgb_unique, recipes_unique, delta_e = lookup_with_compat(
+            cache, unique_colors, materials, hue_weight=hue_weight, chroma_gate=chroma_gate
         )
         solver_path = "cache"
         solver_meta = {
@@ -714,7 +724,7 @@ def _run_material_archive_branch(ctx: dict) -> dict:
     # 仅当 runtime 已完整覆盖 M**N 且组合数很小时才做跨 N 保底；近似候选
     # runtime 和分桶缓存仍跳过，避免回到大调色板 OOM 路径。
     _run_cross_n = False
-    if not dynamic_layer_count_enabled:
+    if not dynamic_layer_count_enabled and hue_weight <= 0.0:
         _run_cross_n = should_run_cross_n_fallback(
             solver_path=solver_path,
             runtime=cache,
@@ -812,6 +822,7 @@ def _run_material_archive_branch(ctx: dict) -> dict:
                     material_matrix,
                     matched_rgb,
                     quantized_image,
+                    mask=mask_solid,
                 )
             )
             if isinstance(dynamic_layer_info, dict):
@@ -829,6 +840,7 @@ def _run_material_archive_branch(ctx: dict) -> dict:
             matched_rgb, material_matrix = cleanup_isolated_pixels(
                 material_matrix,
                 matched_rgb,
+                mask=mask_solid,
             )
 
     # Transparent pixels are air in both current and pristine recipes.
@@ -897,7 +909,7 @@ def _run_material_archive_branch(ctx: dict) -> dict:
                     backing_material_index=int(backing_material_index),
                     min_layer_count=int(dynamic_min_layer_count),
                     max_layer_count=int(dynamic_max_layer_count),
-                    delta_e00_tolerance=float(dynamic_delta_e00_tolerance),
+                    cam16_ucs_tolerance=float(dynamic_cam16_ucs_tolerance),
                     layer_height_mm=layer_height_mm,
                     substrate=substrate,
                     dynamic_layer_info=dynamic_layer_info,
@@ -1127,10 +1139,10 @@ def run(ctx: dict) -> dict:
             for target_hex, source_mask in replacements:
                 target_rgb = _hex_to_rgb_tuple(target_hex)
                 matched_rgb[source_mask] = target_rgb
-                target_lab = processor._rgb_to_lab(
+                target_ucs = srgb_to_cam16_ucs(
                     np.array([target_rgb], dtype=np.uint8)
                 )
-                _, lut_index = processor.kdtree.query(target_lab)
+                _, lut_index = processor.ucs_tree.query(target_ucs)
                 material_matrix[source_mask] = processor.ref_stacks[lut_index[0]]
 
     # ---- 写入输出 ----

@@ -41,7 +41,7 @@
   <a href="https://wiki.luminastudio.com.cn/"><img src="https://img.shields.io/badge/Wiki-使用指南-2563EB?style=flat-square" alt="项目 Wiki"></a>
   <a href="https://b23.tv/CCxxiKC"><img src="https://img.shields.io/badge/Bilibili-Lumina%20Studio-00A1D6?style=flat-square&amp;logo=bilibili&amp;logoColor=white" alt="Bilibili"></a>
   <a href="https://www.youtube.com/channel/UCyP2Euw9whk1j-MT8d652Kw"><img src="https://img.shields.io/badge/YouTube-Lumina%20Studio-FF0000?style=flat-square&amp;logo=youtube&amp;logoColor=white" alt="YouTube"></a>
-  <a href="https://qm.qq.com/q/vocxOMTnj2"><img src="https://img.shields.io/badge/QQ-交流群-12B7F5?style=flat-square" alt="QQ 交流群"></a>
+  <a href="https://qm.qq.com/q/oKCY9KxLlQ"><img src="https://img.shields.io/badge/QQ-FDM%2F%E7%89%88%E7%94%BB3%E7%BE%A4%201139548953-12B7F5?style=flat-square" alt="QQ FDM/版画交流3群 1139548953"></a>
   <a href="https://discord.gg/57whRe3C8G"><img src="https://img.shields.io/badge/Discord-社区-5865F2?style=flat-square&amp;logo=discord&amp;logoColor=white" alt="Discord"></a>
 </p>
 
@@ -217,7 +217,7 @@ python start_all.py
 
 源码运行默认不连接在线耗材库，本地耗材档案可离线使用。连接自建或已获授权的云库时，需要另外配置服务地址，见 [Registry 连接说明](docs/material-registry-connection.md)。
 
-安装 `requirements.txt` 时会从 PyPI 下载 `fatcat-metadata==0.1.13`、`neroued-3mf==0.4.2` 和 `lumina-svg-core==0.3.6` 的预编译包。支持的平台见[原生依赖指南](docs/desktop-electron.md)。
+安装 `requirements.txt` 时会从 PyPI 下载 `fatcat-metadata==0.1.14`、`neroued-3mf==0.4.2` 和 `lumina-svg-core==0.3.6` 的预编译包。支持的平台见[原生依赖指南](docs/desktop-electron.md)。
 同时下载 `lumina-kernels==0.1.1` 的预编译包。
 
 启动时会先检查当前 Python 环境与前端依赖；缺包、版本不匹配或原生模块无法加载时，会显示问题和对应解释器的安装命令。只想检查环境，可以运行 `python start_all.py --check-dependencies`；仅运行后端时用 `python api_server.py --check-dependencies`。更新源码后，在同一个虚拟环境中重新执行上面的 Python 和 pnpm 安装命令。

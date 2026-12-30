@@ -6,8 +6,6 @@ import os
 
 from core.resource_sources import effective_preferences
 
-PUBLIC_REGISTRY_URL = "https://materials.luminastudio.com.cn/api/material-registry/v1"
-PUBLIC_REGISTRY_FALLBACK_URL = "https://dan5.shmx.top/api/material-registry/v1"
 PUBLIC_CHANNELS = ("official", "community")
 GITHUB_CATALOG_URL = "https://lumina-layer-studio.github.io/Lumina-materials/public/v1"
 LEGACY_GITHUB_CATALOG_URL = "https://raw.githubusercontent.com/lumina-layer-studio/Lumina-materials/master/public/v1"

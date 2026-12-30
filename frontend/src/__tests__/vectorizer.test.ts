@@ -670,3 +670,31 @@ it.each(["zh", "en"] as const)("shows localized image decode guidance in %s", la
     useSettingsStore.setState({ language: previous });
   }
 });
+
+it.each([
+  ["vectorizer_empty_content", /调低滤斑等过滤参数后再试/, /lower filter settings such as speckle removal/i],
+  ["vectorizer_image_too_large", /缩小图片分辨率后重新上传/, /Reduce the image resolution/i],
+  ["vectorizer_image_too_small", /宽高均大于 0/, /width and height are greater than 0/i],
+] as const)("shows localized %s guidance without bilingual slash text", (code, zhPattern, enPattern) => {
+  const previous = useSettingsStore.getState().language;
+  const bilingual = "中文提示 / English hint";
+  try {
+    useSettingsStore.setState({ language: "zh" });
+    const zhMessage = apiErrorToVisibleMessage({
+      response: { status: 422, data: { detail: { code, message: bilingual } } },
+    });
+    expect(zhMessage).toMatch(zhPattern);
+    expect(zhMessage).not.toMatch(/[A-Za-z]{3,}/);
+    expect(zhMessage).not.toContain(" / ");
+
+    useSettingsStore.setState({ language: "en" });
+    const enMessage = apiErrorToVisibleMessage({
+      response: { status: 422, data: { detail: { code, message: bilingual } } },
+    });
+    expect(enMessage).toMatch(enPattern);
+    expect(enMessage).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(enMessage).not.toContain(" / ");
+  } finally {
+    useSettingsStore.setState({ language: previous });
+  }
+});

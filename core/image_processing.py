@@ -8,7 +8,6 @@ Handles image loading, preprocessing, color quantization and matching.
 import os
 import time
 import numpy as np
-import cv2
 from PIL import Image
 
 from api.structured_logging import get_logger
@@ -72,31 +71,10 @@ class LuminaImageProcessor:
     Handles LUT loading, image processing, and color matching.
     """
 
-    @staticmethod
-    def _rgb_to_lab(rgb_array):
-        """将 RGB 数组转换为 CIELAB 色彩空间，用于色差计算。
-
-        Args:
-            rgb_array: numpy array, shape (N, 3) 或 (H, W, 3), dtype uint8
-
-        Returns:
-            numpy array, 同输入 shape, dtype float64, Lab 色彩空间
-        """
-        original_shape = rgb_array.shape
-        if rgb_array.ndim == 2:
-            rgb_3d = rgb_array.reshape(1, -1, 3).astype(np.uint8)
-        else:
-            rgb_3d = rgb_array.astype(np.uint8)
-        bgr = cv2.cvtColor(rgb_3d, cv2.COLOR_RGB2BGR)
-        lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2Lab).astype(np.float64)
-        if len(original_shape) == 2:
-            return lab.reshape(original_shape)
-        return lab
-
     def __init__(
         self,
-        lut_path,
-        color_mode,
+        lut_path: str,
+        color_mode: str,
         hue_weight: float = 0.0,
         chroma_gate: float = 15.0,
         color_layers: int | None = None,
@@ -108,7 +86,7 @@ class LuminaImageProcessor:
         use_lut_constrained: bool = False,
         auto_dynamic_range: bool = False,
         svg_pixels_per_mm: float = SVG_PIXELS_PER_MM_DEFAULT,
-    ):
+    ) -> None:
         """Initialize image processor.
         加载 LUT 文件并初始化图像处理器。
         Args:
@@ -117,7 +95,7 @@ class LuminaImageProcessor:
             hue_weight: 色相权重 (0.0-1.0)
             chroma_gate: 色度门限 (0-50)
             use_lut_constrained: 启用 LUT-Constrained K-Means 量化
-            auto_dynamic_range: 启用自动动态范围压缩（实验性，仅作用于 L*）
+            auto_dynamic_range: 启用自动动态范围压缩（实验性，仅作用于 J′）
             svg_pixels_per_mm: 高保真 SVG 光栅化采样密度（px/mm）
         """
         self.lut_path = lut_path
@@ -173,11 +151,11 @@ class LuminaImageProcessor:
             model_margin=self.model_margin,
         )
 
-    def _apply_lut_data(self, lut_data):
+    def _apply_lut_data(self, lut_data: dict) -> None:
         self.lut_rgb = lut_data["lut_rgb"]
-        self.lut_lab = lut_data["lut_lab"]
+        self.lut_ucs = lut_data["lut_ucs"]
+        self.ucs_tree = lut_data["ucs_tree"]
         self.ref_stacks = lut_data["ref_stacks"]
-        self.kdtree = lut_data["kdtree"]
         self.layer_count = lut_data["layer_count"]
         self.predictive_runtime = lut_data.get("predictive_runtime")
         self.predictive_modes = lut_data.get("predictive_modes", [])
@@ -225,17 +203,26 @@ class LuminaImageProcessor:
             },
         )
 
-    def _init_hue_matcher(self):
+    def _init_hue_matcher(self) -> None:
         """Initialize hue-aware color matcher if hue_weight > 0.
         如果 hue_weight > 0，则初始化色相感知的颜色匹配器。
         """
-        if self.hue_weight > 0:
-            if self.lut_rgb.size == 0 or self.lut_lab.size == 0:
+        if self.predictive_runtime is not None and self.hue_weight > 0:
+            log.debug(
+                "Skipping hue protection because predictive LUT matching is active",
+                extra={"event": "predictive_lut_hue_skipped", "hue_weight": self.hue_weight},
+            )
+        if self.hue_weight > 0 and self.predictive_runtime is None:
+            if self.lut_rgb.size == 0 or self.lut_ucs.size == 0:
                 return
             from core.color_matching_hue_aware import HueAwareColorMatcher
 
             self.hue_matcher = HueAwareColorMatcher(
-                self.lut_rgb, self.lut_lab, hue_weight=self.hue_weight, chroma_gate=self.chroma_gate
+                self.lut_rgb,
+                self.lut_ucs,
+                hue_weight=self.hue_weight,
+                chroma_gate=self.chroma_gate,
+                ucs_tree=self.ucs_tree,
             )
 
     def _load_svg(self, svg_path, target_width_mm, pixels_per_mm: float = 20.0):
@@ -281,11 +268,15 @@ class LuminaImageProcessor:
             image_path, target_width_mm, modeling_mode, blur_kernel, smooth_sigma, target_height_mm
         )
         rgb_arr, mask_transparent = self._extract_rgba_arrays(img)
-        rgb_arr = self._maybe_apply_auto_dynamic_range(rgb_arr)
+        visible = ~mask_transparent
+        rgb_arr = self._maybe_apply_auto_dynamic_range(rgb_arr, mask=visible)
         matched_rgb, material_matrix, debug_data = self._run_mode_pipeline(
-            modeling_mode, rgb_arr, target_h, target_w, quantize_colors, blur_kernel, smooth_sigma
+            modeling_mode, rgb_arr, target_h, target_w, quantize_colors, blur_kernel, smooth_sigma,
+            mask=visible,
         )
-        matched_rgb, material_matrix = self._apply_cleanup(modeling_mode, matched_rgb, material_matrix)
+        matched_rgb, material_matrix = self._apply_cleanup(
+            modeling_mode, matched_rgb, material_matrix, mask=visible
+        )
         # Result contract keys: 'matched_rgb', 'material_matrix', 'mask_solid',
         # 'dimensions', 'pixel_scale', 'mode_info', 'quantized_image'.
         result = self._finalize_process_result(
@@ -354,16 +345,18 @@ class LuminaImageProcessor:
             },
         )
 
-    def _maybe_apply_auto_dynamic_range(self, rgb_arr):
-        """Apply auto dynamic range compression in-place if enabled.
-        若启用自动动态范围，则将输入压缩到 LUT/耗材调色板可达的 L* 区间。
+    def _maybe_apply_auto_dynamic_range(
+        self, rgb_arr: np.ndarray, *, mask: np.ndarray | None = None
+    ) -> np.ndarray:
+        """Map visible pixels to the LUT lightness range if enabled.
+        若启用自动动态范围，则将输入压缩到 LUT/耗材调色板可达的 J′ 区间。
         """
         if not self.auto_dynamic_range:
             return rgb_arr
-        target = compute_target_l_range(getattr(self, "lut_lab", None))
+        target = compute_target_l_range(getattr(self, "lut_ucs", None))
         if target is None:
             log.debug(
-                "Auto dynamic range skipped: no target L* range available",
+                "Auto dynamic range skipped: no target J′ range available",
                 extra={
                     "event": "auto_dynamic_range_skipped",
                     "reason": "no_target_range",
@@ -371,7 +364,7 @@ class LuminaImageProcessor:
             )
             return rgb_arr
         target_lo, target_hi = target
-        rgb_out, info = apply_auto_dynamic_range(rgb_arr, target_lo, target_hi)
+        rgb_out, info = apply_auto_dynamic_range(rgb_arr, target_lo, target_hi, mask=mask)
         if info.get("applied"):
             log.info(
                 "Auto dynamic range applied",
@@ -411,14 +404,22 @@ class LuminaImageProcessor:
         return rgb_arr, mask_transparent
 
     def _run_mode_pipeline(
-        self, modeling_mode, rgb_arr, target_h, target_w, quantize_colors, blur_kernel, smooth_sigma
-    ):
+        self,
+        modeling_mode: ModelingMode,
+        rgb_arr: np.ndarray,
+        target_h: int,
+        target_w: int,
+        quantize_colors: int,
+        blur_kernel: int,
+        smooth_sigma: float,
+        *, mask: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, dict | None]:
         """Run processing pipeline for current modeling mode.
         运行当前建模模式的处理流程。
         """
         if modeling_mode == ModelingMode.HIGH_FIDELITY:
             return self._process_high_fidelity_mode(
-                rgb_arr, target_h, target_w, quantize_colors, blur_kernel, smooth_sigma
+                rgb_arr, target_h, target_w, quantize_colors, blur_kernel, smooth_sigma, mask=mask
             )
         matched_rgb, material_matrix = self._process_pixel_mode(rgb_arr, target_h, target_w)
         return matched_rgb, material_matrix, None
@@ -455,7 +456,14 @@ class LuminaImageProcessor:
             result["debug_data"] = debug_data
         return result
 
-    def _apply_cleanup(self, modeling_mode, matched_rgb, material_matrix):
+    def _apply_cleanup(
+        self,
+        modeling_mode: ModelingMode,
+        matched_rgb: np.ndarray,
+        material_matrix: np.ndarray,
+        *,
+        mask: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray]:
         """Apply isolated pixel cleanup if enabled.
         如果启用，则应用孤立像素清理。
 
@@ -473,7 +481,7 @@ class LuminaImageProcessor:
             try:
                 from core.isolated_pixel_cleanup import cleanup_isolated_pixels
 
-                return cleanup_isolated_pixels(material_matrix, matched_rgb)
+                return cleanup_isolated_pixels(material_matrix, matched_rgb, mask=mask)
             except ImportError:
                 log.debug(
                     "Isolated pixel cleanup module unavailable",
@@ -597,7 +605,16 @@ class LuminaImageProcessor:
         )
         return target_w, target_h, pixel_scale
 
-    def _process_high_fidelity_mode(self, rgb_arr, target_h, target_w, quantize_colors, blur_kernel, smooth_sigma):
+    def _process_high_fidelity_mode(
+        self,
+        rgb_arr: np.ndarray,
+        target_h: int,
+        target_w: int,
+        quantize_colors: int,
+        blur_kernel: int,
+        smooth_sigma: float,
+        *, mask: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, dict]:
         """高保真模式处理流程：bilateral -> median -> kmeans -> lut match。
         High-fidelity mode image processing with filtering, quantization and LUT matching.
 
@@ -605,7 +622,7 @@ class LuminaImageProcessor:
             tuple: (matched_rgb, material_matrix, debug_data)
         """
         quantized_image, unique_colors, rgb_processed = self._prepare_high_fidelity_images(
-            rgb_arr, quantize_colors, blur_kernel, smooth_sigma
+            rgb_arr, quantize_colors, blur_kernel, smooth_sigma, mask=mask
         )
         unique_indices = self._match_high_fidelity_unique_colors(unique_colors)
         matched_rgb, material_matrix = map_pixels_to_lut(
@@ -623,7 +640,15 @@ class LuminaImageProcessor:
         )
         return matched_rgb, material_matrix, debug_data
 
-    def _prepare_high_fidelity_images(self, rgb_arr, quantize_colors, blur_kernel, smooth_sigma):
+    def _prepare_high_fidelity_images(
+        self,
+        rgb_arr: np.ndarray,
+        quantize_colors: int,
+        blur_kernel: int,
+        smooth_sigma: float,
+        *,
+        mask: np.ndarray | None = None
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Run filtering + quantization and compute unique colors."""
         log.debug(
             "Edge-preserving processing started",
@@ -636,13 +661,16 @@ class LuminaImageProcessor:
             extra={"event": "image_sharpening_skipped", "reason": "reduce_noise"},
         )
         quantized_image = kmeans_quantize(
-            rgb_processed, quantize_colors,
-            lut_lab=self.lut_lab if self.use_lut_constrained else None,
+            rgb_processed, quantize_colors, mask=mask,
+            lut_ucs=self.lut_ucs if self.use_lut_constrained else None,
             lut_rgb=self.lut_rgb if self.use_lut_constrained else None,
-            lut_tree=self.kdtree if self.use_lut_constrained else None,
+            lut_tree=self.ucs_tree if self.use_lut_constrained else None,
             use_lut_constrained=self.use_lut_constrained,
         )
         t0 = time.perf_counter()
+        if mask is not None and not mask.all():
+            # Air is discarded at finalization. Keep it out of the LUT query palette.
+            quantized_image[~mask] = quantized_image.reshape(-1, 3)[mask.argmax()] if mask.any() else 0
         unique_colors = _unique_rgb_rows_fast(quantized_image.reshape(-1, 3))
         self._last_unique_colors = int(len(unique_colors))
         log.debug(
@@ -655,7 +683,7 @@ class LuminaImageProcessor:
         )
         return quantized_image, unique_colors, rgb_processed
 
-    def _match_high_fidelity_unique_colors(self, unique_colors):
+    def _match_high_fidelity_unique_colors(self, unique_colors: np.ndarray) -> np.ndarray | dict[str, object]:
         """Match unique colors to LUT indices in high-fidelity mode."""
         log.debug(
             "High-fidelity colors matching",
@@ -669,8 +697,8 @@ class LuminaImageProcessor:
         match_result = match_colors_to_lut(
             unique_colors,
             self.lut_rgb,
-            self.lut_lab,
-            self.kdtree,
+            self.lut_ucs,
+            self.ucs_tree,
             self.hue_matcher,
             predictive_runtime=self.predictive_runtime,
             source_kind=self.source_kind,
@@ -749,12 +777,12 @@ class LuminaImageProcessor:
         self._log_pixel_mode_step("complete")
         return matched_rgb, material_matrix
 
-    def _match_pixel_unique_colors(self, unique_colors):
+    def _match_pixel_unique_colors(self, unique_colors: np.ndarray) -> np.ndarray | dict[str, object]:
         unique_match = match_colors_to_lut(
             unique_colors,
             self.lut_rgb,
-            self.lut_lab,
-            self.kdtree,
+            self.lut_ucs,
+            self.ucs_tree,
             self.hue_matcher,
             predictive_runtime=self.predictive_runtime,
             source_kind=self.source_kind,

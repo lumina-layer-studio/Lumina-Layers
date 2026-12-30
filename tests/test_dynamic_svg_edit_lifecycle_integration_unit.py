@@ -184,7 +184,7 @@ def _preview_form_data() -> dict[str, str]:
         "material_dynamic_layer_count_enabled": "true",
         "material_min_layer_count": "5",
         "material_max_layer_count": str(_EXPECTED_MAX_LAYERS),
-        "material_delta_e00_tolerance": "0.5",
+        "material_cam16_ucs_tolerance": "0.5",
         "hue_weight": "0",
     }
 
@@ -205,7 +205,7 @@ def _generate_params() -> dict[str, object]:
         "material_dynamic_layer_count_enabled": True,
         "material_min_layer_count": 5,
         "material_max_layer_count": _EXPECTED_MAX_LAYERS,
-        "material_delta_e00_tolerance": 0.5,
+        "material_cam16_ucs_tolerance": 0.5,
         "hue_weight": 0,
         "use_cached_matched_rgb": True,
     }

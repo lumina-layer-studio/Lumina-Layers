@@ -3,7 +3,7 @@ Lumina Studio - LUT Merger Engine
 
 Core module for merging LUT color cards from different color modes.
 Supports BW(2-color), 4-Color, 6-Color, and 8-Color LUT merging
-with Delta-E (CIE2000) based deduplication.
+with CAM16-UCS based deduplication.
 """
 
 import os
@@ -12,20 +12,13 @@ import itertools
 import json
 import numpy as np
 
+from typing import TYPE_CHECKING, Any
+
 from api.structured_logging import get_logger
+from core.color_science import srgb_to_cam16_ucs
 
-from colormath.color_objects import sRGBColor, LabColor
-from colormath.color_conversions import convert_color
-from colormath.color_diff import delta_e_cie2000
-
-# Try to import color selection for 5-Color Extended mode reconstruction
-try:
-    from .calibration import select_extended_1444_colors
-except ImportError:
-    try:
-        from core.calibration import select_extended_1444_colors
-    except ImportError:
-        select_extended_1444_colors = None
+if TYPE_CHECKING:
+    from colormath.color_objects import LabColor
 
 # Try to import ColorSystem for layer_count
 try:
@@ -55,6 +48,8 @@ from core.color_modes import ColorMode, lut_2468_should_be_merged
 _SHORT_KEY_BY_NAME = {
     "bw": "BW",
     "4-color-rybw": "4-Color",
+    "4-color-cmyw": "4-Color",
+    "6-color-rybw-1296": "6-Color",
     "6-color-cmyw-1296": "6-Color",
     "5-color-extended": "5-Color Extended",
     "8-color-max": "8-Color",
@@ -272,10 +267,12 @@ _REMAP_TO_8COLOR = {
 }
 
 
-def _delta_e00_safe(color_a: LabColor, color_b: LabColor) -> float:
+def _delta_e00_safe(color_a: Any, color_b: Any) -> float:
     """Return Delta-E 2000 with NumPy 2 compatibility fallback.
     返回 Delta-E 2000，并兼容 NumPy 2 的 asscalar 移除问题。
     """
+    from colormath.color_diff import delta_e_cie2000
+
     try:
         return float(delta_e_cie2000(color_a, color_b))
     except AttributeError as exc:
@@ -375,7 +372,7 @@ class LUTMerger:
     """LUT 色卡合并引擎"""
 
     @staticmethod
-    def detect_color_mode(lut_path: str):
+    def detect_color_mode(lut_path: str) -> tuple[str, int]:
         """检测 LUT 文件的色彩模式和颜色数量
 
         Args:
@@ -389,20 +386,21 @@ class LUTMerger:
 
         ext = os.path.splitext(lut_path)[1].lower()
 
-        if ext == ".npz":
-            data = np.load(lut_path)
-            if "rgb" in data and "stacks" in data:
-                count = data["rgb"].shape[0]
-                return ("Merged", count)
-            raise ValueError("Invalid .npz: missing 'rgb' or 'stacks' key")
-
-        if ext in {".json", ".msgpack"}:
+        if ext in {".json", ".msgpack", ".npz"}:
             from utils.lut_manager import LUTManager
 
             rgb, stacks, metadata = LUTManager.load_lut_with_metadata(lut_path)
-            count = len(rgb)
-            mode = metadata.color_mode or _detect_mode_by_size(count) or "Merged"
-            return (mode, count)
+            count = rgb.reshape(-1, 3).shape[0]
+            standard = ColorMode.from_lut_size(count)
+            if ext == ".npz":
+                if count and stacks is not None:
+                    return ("Merged", count)
+                if standard is None:
+                    raise ValueError("Invalid .npz: missing 'rgb' or 'stacks' key")
+            if stacks is None and standard is not None:
+                return _short_key_for(standard), count
+            mode = _short_key_for(ColorMode.from_name(metadata.color_mode))
+            return (mode or _detect_mode_by_size(count) or "Merged", count)
 
         # .npy file
         lut_data = np.load(lut_path)
@@ -456,7 +454,7 @@ class LUTMerger:
         return (True, "")
 
     @staticmethod
-    def load_lut_with_stacks(lut_path: str, color_mode: str):
+    def load_lut_with_stacks(lut_path: str, color_mode: str) -> tuple[np.ndarray, np.ndarray]:
         """加载 LUT 的 RGB 数组和对应的堆叠数组
 
         Args:
@@ -466,24 +464,27 @@ class LUTMerger:
         Returns:
             (rgb_array[N,3], stacks_array[N,L]) where L is layer_count (5 or 6)
         """
-        # .npz 格式直接读取
-        if lut_path.endswith(".npz"):
-            data = np.load(lut_path)
-            return (data["rgb"], data["stacks"])
-
-        # .json 格式：通过 LUTManager 加载
-        if lut_path.endswith(".json"):
+        ext = os.path.splitext(lut_path)[1].lower()
+        if ext in {".json", ".msgpack", ".npz"}:
             from utils.lut_manager import LUTManager
 
             rgb, stacks, metadata = LUTManager.load_lut_with_metadata(lut_path)
-            if stacks is not None and stacks.ndim >= 2 and stacks.shape[0] > 0 and stacks.shape[1] > 0:
+            if ext == ".npz" and not rgb.size:
+                raise ValueError(f"Merged LUT file missing RGB: {lut_path}")
+            if stacks is not None and stacks.ndim == 2 and stacks.size:
+                if ext == ".npz":
+                    return rgb, stacks
                 palette_remap = _build_palette_index_to_8color_remap(metadata.palette)
                 if palette_remap:
-                    return (rgb, _apply_stack_id_remap(stacks, palette_remap))
-                return (rgb, _remap_stacks(stacks, color_mode, lut_path, metadata=metadata))
-            # 回退到索引重建：stacks 为 None 或 shape[1]==0
-            count = len(rgb)
-            return LUTMerger._rebuild_stacks_from_index(rgb, count, color_mode, lut_path, metadata=metadata)
+                    return rgb, _apply_stack_id_remap(stacks, palette_remap)
+                mode = _short_key_for(ColorMode.from_name(color_mode)) or color_mode
+                return rgb, _remap_stacks(stacks, mode, lut_path, metadata=metadata)
+            rgb = rgb.reshape(-1, 3)
+            if ext == ".npz" and ColorMode.from_lut_size(len(rgb)) is None:
+                raise ValueError(f"Merged LUT file missing stacks: {lut_path}")
+            return LUTMerger._rebuild_stacks_from_index(
+                rgb, len(rgb), color_mode, lut_path, metadata=metadata
+            )
 
         # .npy 格式：加载 RGB，根据模式重建堆叠
         lut_data = np.load(lut_path)
@@ -493,7 +494,13 @@ class LUTMerger:
         return LUTMerger._rebuild_stacks_from_index(rgb, count, color_mode, lut_path)
 
     @staticmethod
-    def _rebuild_stacks_from_index(rgb, count, color_mode, lut_path, metadata=None):
+    def _rebuild_stacks_from_index(
+        rgb: np.ndarray,
+        count: int,
+        color_mode: str,
+        lut_path: str,
+        metadata: "LUTMetadata | None" = None,
+    ) -> tuple[np.ndarray, np.ndarray]:
         """根据索引重建堆叠数组（从 .npy 或 .json 无 stacks 时回退使用）。
         Rebuild stacks array from index when loading .npy or .json without stacks.
 
@@ -508,6 +515,19 @@ class LUTMerger:
         Returns:
             (rgb_array[N,3], stacks_array[N,L]). (RGB 和堆叠数组)
         """
+        standard = ColorMode.from_lut_size(count)
+        if standard is not None:
+            from utils.lut_manager import LUTManager
+
+            stacks = LUTManager._legacy_standard_stacks_for_count(count)
+            mode = _short_key_for(standard)
+            if metadata is not None and len(metadata.palette) == standard.n_materials:
+                remap = _build_palette_index_to_8color_remap(metadata.palette)
+                if len(remap) == standard.n_materials:
+                    return rgb, _apply_stack_id_remap(stacks, remap)
+            return rgb, _remap_stacks(stacks, mode, lut_path, metadata=metadata)
+
+        color_mode = _short_key_for(ColorMode.from_name(color_mode)) or color_mode
         if color_mode == "BW":
             stacks = []
             for i in range(count):
@@ -533,18 +553,10 @@ class LUTMerger:
             return (rgb, _remap_stacks(stacks_arr, color_mode, lut_path, metadata=metadata))
 
         elif color_mode == "6-Color":
-            subtype = _detect_6color_subtype(lut_path, metadata=metadata) if lut_path else "6-Color"
-            if "RYBW" in subtype:
-                from core.calibration import get_top_1296_colors_rybw
+            from core.calibration import smart_6color_stacks
 
-                raw_stacks = get_top_1296_colors_rybw()
-            else:
-                from core.calibration import get_top_1296_colors
-
-                raw_stacks = get_top_1296_colors()
-            stacks = [tuple(reversed(s)) for s in raw_stacks]
-            min_len = min(len(stacks), count)
-            stacks_arr = np.array(stacks[:min_len])
+            stacks_arr = smart_6color_stacks()[:count]
+            min_len = len(stacks_arr)
             return (rgb[:min_len], _remap_stacks(stacks_arr, color_mode, lut_path, metadata=metadata))
 
         elif color_mode == "8-Color":
@@ -557,46 +569,9 @@ class LUTMerger:
             return (rgb[:min_len], np.array(stacks[:min_len]))
 
         elif color_mode == "5-Color Extended":
-            if lut_path.endswith(".npz"):
-                data = np.load(lut_path)
-                stacks = data["stacks"]
-                return (rgb, _remap_stacks(stacks, color_mode, lut_path, metadata=metadata))
+            from core.calibration import extended_5color_stacks
 
-            base_stacks = []
-            for i in range(1024):
-                digits = []
-                temp = i
-                for _ in range(5):
-                    digits.append(temp % 4)
-                    temp //= 4
-                base_stacks.append(tuple(reversed(digits)))
-
-            if select_extended_1444_colors:
-                ext_stacks = select_extended_1444_colors(base_stacks)
-            else:
-                log.warning(
-                    "Extended color selector unavailable; using linear fallback",
-                    extra={"event": "lut_extended_selector_unavailable", "color_mode": "5-Color Extended"},
-                )
-                ext_stacks = []
-                for ext_idx in range(1444):
-                    if ext_idx == 0:
-                        stack = (4, 0, 0, 0, 0, 0)
-                    else:
-                        b_idx = (ext_idx - 1) % 1024
-                        l6 = ((ext_idx - 1) // 1024) + 1
-                        digits = []
-                        temp = b_idx
-                        for _ in range(5):
-                            digits.append(temp % 4)
-                            temp //= 4
-                        stack = (l6,) + tuple(reversed(digits))
-                    ext_stacks.append(stack)
-
-            padded_base = [(-1,) + s for s in base_stacks]
-            stacks = padded_base + ext_stacks
-
-            stacks_arr = np.array(stacks[:count])
+            stacks_arr = extended_5color_stacks()[:count]
             return (rgb, _remap_stacks(stacks_arr, color_mode, lut_path, metadata=metadata))
 
         else:
@@ -689,7 +664,13 @@ class LUTMerger:
         return labels
 
     @staticmethod
-    def compare_luts_by_recipe(rgb_a, stacks_a, rgb_b, stacks_b, top_n: int = 10) -> dict:
+    def compare_luts_by_recipe(
+        rgb_a: Any,
+        stacks_a: Any,
+        rgb_b: Any,
+        stacks_b: Any,
+        top_n: int = 10,
+    ) -> dict[str, Any]:
         """Compare two LUTs by shared normalized recipe keys.
         按共享的归一化配方键比较两个 LUT。
 
@@ -726,6 +707,9 @@ class LUTMerger:
                 local_warnings.append(
                     f"{label} row mismatch: rgb={rgb_arr.shape[0]}, stacks={stacks_arr.shape[0]}; using first {row_count}"
                 )
+
+            from colormath.color_conversions import convert_color
+            from colormath.color_objects import LabColor, sRGBColor
 
             lookup: dict[tuple[int, ...], dict] = {}
             duplicate_count = 0
@@ -933,13 +917,19 @@ class LUTMerger:
         return _apply_stack_id_remap(stacks, remap)
 
     @staticmethod
-    def merge_luts(lut_entries, dedup_threshold=3.0, metadata_list=None, output_path=None, source_names=None):
+    def merge_luts(
+        lut_entries: list[tuple[np.ndarray, np.ndarray, str]],
+        dedup_threshold: float = 3.5,
+        metadata_list: "list[LUTMetadata] | None" = None,
+        output_path: str | None = None,
+        source_names: list[str] | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, dict]:
         """执行 LUT 合并，支持可选的元数据集成。
         Execute LUT merge with optional metadata integration.
 
         Args:
             lut_entries: [(rgb_array, stacks_array, color_mode), ...]
-            dedup_threshold: Delta-E 阈值，0 表示仅精确去重
+            dedup_threshold: CAM16-UCS 欧氏色距阈值，0 表示仅精确去重
             metadata_list (list[LUTMetadata] | None): Optional metadata for each LUT entry.
                 (每个 LUT 条目的可选元数据)
             output_path (str | None): Optional output path; if provided, saves merged .npz
@@ -1060,31 +1050,21 @@ class LUTMerger:
                 unique_modes.append(all_modes[i])
                 unique_sources.append(all_sources[i])
 
-        # 4. Delta-E 相近色去除
+        # 4. CAM16-UCS 相近色去除（严格小于阈值，且只与已保留色比较）
         similar_removed = 0
         if dedup_threshold > 0 and len(unique_rgb) > 1:
-            # 转换为 Lab 色彩空间
-            lab_colors = []
-            for r, g, b in unique_rgb:
-                srgb = sRGBColor(r / 255.0, g / 255.0, b / 255.0)
-                lab = convert_color(srgb, LabColor)
-                lab_colors.append(lab)
+            ucs_colors = srgb_to_cam16_ucs(np.asarray(unique_rgb, dtype=np.uint8))
 
             kept_indices = []
             for i in range(len(unique_rgb)):
-                is_similar = False
-                for j in kept_indices:
-                    try:
-                        de = _delta_e00_safe(lab_colors[i], lab_colors[j])
-                        if de < dedup_threshold:
-                            is_similar = True
-                            break
-                    except Exception:
+                if kept_indices:
+                    distances = np.linalg.norm(
+                        ucs_colors[np.asarray(kept_indices)] - ucs_colors[i], axis=1
+                    )
+                    if bool(np.any(distances < dedup_threshold)):
+                        similar_removed += 1
                         continue
-                if not is_similar:
-                    kept_indices.append(i)
-                else:
-                    similar_removed += 1
+                kept_indices.append(i)
 
             unique_rgb = [unique_rgb[i] for i in kept_indices]
             unique_stacks = [unique_stacks[i] for i in kept_indices]

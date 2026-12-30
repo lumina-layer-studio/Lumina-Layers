@@ -63,7 +63,12 @@ def present_material_selection(
     result["machine_profile_id"] = profile.machine_profile_id
     native_plates = {plate["build_plate_uid"]: plate for plate in selection["build_plates"]}
     result["build_plates"] = [
-        {**native_plates[uid], "id": plate.id, "name": plate.display_name}
+        {
+            **native_plates[uid],
+            "id": plate.id,
+            "name": plate.display_name,
+            "display_name_zh": plate.display_name_zh,
+        }
         for plate in profile.build_plates
         if (uid := native_build_plate_uid(plate.id)) in native_plates
     ]

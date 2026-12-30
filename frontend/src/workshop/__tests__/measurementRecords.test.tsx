@@ -466,3 +466,19 @@ it("protects non-measurement plugins, blocks stale upgrade clicks, coalesces/rev
   rejectSlowFetch(new Error("network failed"));
   await expect(clickA).resolves.toEqual({ status: "superseded" });
 });
+
+it("renders native transmission and prediction without inventing a Lab comparison", async () => {
+  const native = {
+    ...payload, observations: [{ transmittance_ratio: [0.42, 0.31] }],
+    prediction: { model_version: "native-v1", predicted_native: [0.41, 0.32] },
+  };
+  vi.spyOn(apiClient, "get").mockImplementation(async url => ({
+    data: url.endsWith("recipe-validations")
+      ? { records: [{ receipt: { record_id: "native" }, payload: native }] }
+      : replies[url.slice(base.length)],
+  }));
+  render(<MeasurementRecordsPanel />);
+  const validation = (await screen.findByText(/native-v1/)).closest("li")!;
+  expect(validation).toHaveTextContent("0.41, 0.32");
+  expect(validation).not.toHaveTextContent(/Lab|ΔE/);
+});

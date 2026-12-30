@@ -4,8 +4,126 @@ import type {
   MaterialLayerBenefitPoint,
   MaterialLayerBenefitScope,
 } from "../api/types";
-import type { ConverterRecipeMaterialDynamic } from "./types";
+import type { ConverterRecipeMaterialDynamic, ConverterRecipeSource } from "./types";
 import { MATERIAL_DYNAMIC_LAYER_COUNT_MAX } from "../stores/converter/sources";
+
+export const MATERIAL_CAM16_UCS_TOLERANCE_FIELD =
+  "material_cam16_ucs_tolerance";
+export const LEGACY_MATERIAL_DELTA_E00_TOLERANCE_FIELD =
+  "material_delta_e00_tolerance";
+
+export const DYNAMIC_MATERIAL_CAM16_UCS_ALIASES: Readonly<
+  Record<string, string>
+> = {
+  delta_e00: "cam16_ucs_distance",
+  selected_delta_e00: "selected_cam16_ucs_distance",
+  best_range_delta_e00: "best_range_cam16_ucs_distance",
+  fixed_max_delta_e00: "fixed_max_cam16_ucs_distance",
+  delta_e00_sacrifice: "cam16_ucs_distance_sacrifice",
+  weighted_mean_delta_e00: "weighted_mean_cam16_ucs_distance",
+  marginal_delta_e00_reduction: "marginal_cam16_ucs_distance_reduction",
+  delta_e00_tolerance: "cam16_ucs_tolerance",
+  dynamic_delta_e00_tolerance: "dynamic_cam16_ucs_tolerance",
+};
+
+function aliasValuesEqual(left: unknown, right: unknown): boolean {
+  if (typeof left === "boolean" || typeof right === "boolean") {
+    return left === right;
+  }
+  if (
+    typeof left === "number" &&
+    typeof right === "number" &&
+    Number.isFinite(left) &&
+    Number.isFinite(right)
+  ) {
+    return Math.abs(left - right) <= 1e-12;
+  }
+  return Object.is(left, right);
+}
+
+/**
+ * A receipt or share card with only
+ * legacy measurements cannot establish which metric the solver used.
+ */
+export function normalizeLegacyDynamicMaterialAliases<T>(
+  value: T,
+  source: "receipt" | "share-card",
+): T | undefined {
+  let unverified = false;
+  function visit(item: unknown, path: string): unknown {
+    if (Array.isArray(item)) {
+      return item.map((entry, index) => visit(entry, `${path}[${index}]`));
+    }
+    if (!isRecord(item)) return item;
+
+    const normalized: Record<string, unknown> = {};
+    for (const [key, raw] of Object.entries(item)) {
+      const canonical = Object.hasOwn(DYNAMIC_MATERIAL_CAM16_UCS_ALIASES, key)
+        ? DYNAMIC_MATERIAL_CAM16_UCS_ALIASES[key]
+        : undefined;
+      if (!canonical) {
+        normalized[key] = visit(raw, `${path}.${key}`);
+      } else if (Object.hasOwn(item, canonical)) {
+        if (!aliasValuesEqual(raw, item[canonical])) {
+          throw new Error(
+            `Invalid ${source}: conflicting ${key} and ${canonical} at ${path}.${canonical}`,
+          );
+        }
+      } else if (!key.endsWith("_tolerance")) {
+        // Discard the entire linked recipe/curve snapshot after checking
+        // every field for conflicts. A fresh preview will repopulate both.
+        unverified = true;
+      } else {
+        normalized[canonical] = raw;
+      }
+    }
+    return normalized;
+  }
+  const normalized = visit(value, "material_dynamic");
+  return unverified ? undefined : (normalized as T);
+}
+
+/**
+ * Normalize only the top-level dynamic material tolerance key on a source object.
+ * Preserves explicit zero vs omission and throws when legacy and canonical keys disagree.
+ */
+export function normalizeLegacyMaterialToleranceField(
+  source: Record<string, unknown>,
+  path = "converter.source",
+): Record<string, unknown> {
+  const hasLegacy = Object.prototype.hasOwnProperty.call(
+    source,
+    LEGACY_MATERIAL_DELTA_E00_TOLERANCE_FIELD,
+  );
+  if (!hasLegacy) {
+    return source;
+  }
+  const hasCanonical = Object.prototype.hasOwnProperty.call(
+    source,
+    MATERIAL_CAM16_UCS_TOLERANCE_FIELD,
+  );
+  const legacyValue = source[LEGACY_MATERIAL_DELTA_E00_TOLERANCE_FIELD];
+  const canonicalValue = source[MATERIAL_CAM16_UCS_TOLERANCE_FIELD];
+  if (hasCanonical && !aliasValuesEqual(legacyValue, canonicalValue)) {
+    throw new Error(
+      `Invalid recipe: conflicting ${LEGACY_MATERIAL_DELTA_E00_TOLERANCE_FIELD} and ${MATERIAL_CAM16_UCS_TOLERANCE_FIELD} at ${path}`,
+    );
+  }
+  const migrated: Record<string, unknown> = { ...source };
+  delete migrated[LEGACY_MATERIAL_DELTA_E00_TOLERANCE_FIELD];
+  if (!hasCanonical) {
+    migrated[MATERIAL_CAM16_UCS_TOLERANCE_FIELD] = legacyValue;
+  }
+  return migrated;
+}
+
+export function readMaterialTolerance(source?: ConverterRecipeSource): number | undefined {
+  if (source?.source_version !== "material") return undefined;
+  const value = normalizeLegacyMaterialToleranceField({ ...source }).material_cam16_ucs_tolerance;
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 5
+    ? value
+    : undefined;
+}
 
 function emptyDynamicMaterialMetadata(): ConverterRecipeMaterialDynamic {
   return { recipes: [], benefit_curve: [] };
@@ -73,7 +191,7 @@ function isLayerCapOption(
     printable
       .slice(actualLayerCount)
       .every((entry) => entry === printable[actualLayerCount]) &&
-    isNonNegativeFiniteNumber(value.delta_e00)
+    isNonNegativeFiniteNumber(value.cam16_ucs_distance)
   );
 }
 
@@ -124,10 +242,10 @@ function isDynamicMaterialRecipe(
     printable
       .slice(actualLayerCount)
       .every((entry) => entry === printable[actualLayerCount]) &&
-    isNonNegativeFiniteNumber(value.selected_delta_e00) &&
-    isNonNegativeFiniteNumber(value.best_range_delta_e00) &&
-    isNonNegativeFiniteNumber(value.fixed_max_delta_e00) &&
-    isNonNegativeFiniteNumber(value.delta_e00_sacrifice) &&
+    isNonNegativeFiniteNumber(value.selected_cam16_ucs_distance) &&
+    isNonNegativeFiniteNumber(value.best_range_cam16_ucs_distance) &&
+    isNonNegativeFiniteNumber(value.fixed_max_cam16_ucs_distance) &&
+    isNonNegativeFiniteNumber(value.cam16_ucs_distance_sacrifice) &&
     options.length > 0 &&
     capsAreConsecutive &&
     caps[caps.length - 1] === printable.length &&
@@ -140,7 +258,7 @@ function isDynamicMaterialRecipe(
     options.some(
       (option) =>
         option.actual_layer_count === actualLayerCount &&
-        option.delta_e00 === value.selected_delta_e00 &&
+        option.cam16_ucs_distance === value.selected_cam16_ucs_distance &&
         option.matched_srgb.every(
           (entry, index) => entry === (value.matched_srgb as number[])[index],
         ) &&
@@ -159,8 +277,8 @@ function isMaterialLayerBenefitPoint(
   }
   return (
     isPositiveInteger(value.max_effective_layer_count) &&
-    isNonNegativeFiniteNumber(value.weighted_mean_delta_e00) &&
-    isNonNegativeFiniteNumber(value.marginal_delta_e00_reduction)
+    isNonNegativeFiniteNumber(value.weighted_mean_cam16_ucs_distance) &&
+    isNonNegativeFiniteNumber(value.marginal_cam16_ucs_distance_reduction)
   );
 }
 

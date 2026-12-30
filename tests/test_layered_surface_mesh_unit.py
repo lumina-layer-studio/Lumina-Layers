@@ -9,15 +9,18 @@ import subprocess
 import sys
 import textwrap
 import tracemalloc
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import trimesh
 
 import core.layered_meshing as layered_meshing
+import core.mesh_writer_domain as mesh_writer_domain
 import kernel_python_reference as reference
 from core.layered_meshing import build_labeled_surface_mesh
 from core.mesh_export_parts import (
+    MeshExportPartRange,
     get_mesh_export_part_ranges,
     mesh_export_parts_are_conditional,
 )
@@ -1161,3 +1164,192 @@ def test_native_component_array_contract_and_ownership() -> None:
         native.mesh_components(mask[:, :, ::-1], origins, 20, False)
     with pytest.raises(ValueError):
         native.mesh_components(mask, origins[:, :2].copy(), 20, False)
+
+
+# ---------------------------------------------------------------------------
+# Writer-domain duplicate detection must match np.unique bit for bit
+# ---------------------------------------------------------------------------
+
+_SHIFT_STEPS = (0.0001, 0.0002, 0.0004)
+
+
+def _unique_duplicate_mask(vertices: np.ndarray) -> np.ndarray:
+    if len(vertices) == 0:
+        return np.zeros(0, dtype=bool)
+    _unique, inverse, counts = np.unique(
+        vertices, axis=0, return_inverse=True, return_counts=True,
+    )
+    return counts[np.ravel(inverse)] > 1
+
+
+def _assert_mask_matches_unique(vertices: np.ndarray) -> np.ndarray:
+    vertices = np.ascontiguousarray(vertices, dtype=np.float32)
+    before = vertices.tobytes()
+    mask = mesh_writer_domain._duplicate_vertex_mask(vertices)
+    assert mask.dtype == np.bool_
+    np.testing.assert_array_equal(mask, _unique_duplicate_mask(vertices))
+    assert vertices.tobytes() == before
+    return mask
+
+
+def _grid_vertices(count: int, side: int, seed: int = 511) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    return rng.integers(-side, side, size=(count, 3)).astype(np.float32) * np.float32(0.1)
+
+
+@pytest.mark.parametrize(
+    ("vertices", "expected"),
+    [
+        pytest.param(np.zeros((0, 3)), 0, id="empty"),
+        pytest.param([[1.0, 2.0, 3.0]], 0, id="single"),
+        pytest.param(np.arange(300).reshape(100, 3), 0, id="all-unique"),
+        pytest.param(np.tile([[1.5, -2.0, 0.25]], (64, 1)), 64, id="all-duplicate"),
+        pytest.param(
+            [[0.0, 0.0, 0.0], [-0.0, 0.0, -0.0], [0.0, -0.0, 1.0], [-0.0, 0.0, 1.0],
+             *np.arange(3, 63).reshape(20, 3).tolist()],
+            4, id="signed-zero",
+        ),
+    ],
+)
+def test_duplicate_vertex_mask_matches_unique(vertices, expected: int) -> None:
+    assert int(_assert_mask_matches_unique(vertices).sum()) == expected
+
+
+@pytest.mark.parametrize("side", [200, 40, 12, 6, 2])
+def test_duplicate_vertex_mask_matches_unique_across_densities(side: int) -> None:
+    _assert_mask_matches_unique(_grid_vertices(20_000, side))
+
+
+@pytest.mark.parametrize(
+    "multipliers",
+    [(0, 0, 0), (2654435761, 0, 0), (0, 2246822519, 0), (0, 0, 3266489917)],
+)
+def test_duplicate_vertex_mask_resolves_forced_hash_collisions(
+    monkeypatch: pytest.MonkeyPatch, multipliers: tuple[int, int, int],
+) -> None:
+    monkeypatch.setattr(mesh_writer_domain, "_VERTEX_HASH_MULTIPLIERS", multipliers)
+    vertices = _grid_vertices(2_000, 1_000)
+    vertices[:60] = vertices[-60:]
+    # Distinct rows that differ on a single axis share the forced bucket.
+    vertices[100:300] = vertices[300]
+    vertices[100:300, 0] = np.arange(200, dtype=np.float32) + 500
+    vertices[400:600] = vertices[600]
+    vertices[400:600, 2] = np.arange(200, dtype=np.float32) + 500
+    assert _assert_mask_matches_unique(vertices).sum() >= 120
+
+
+def _contact_shells(shells, static=()):
+    """Build one-triangle shells; each contact vertex moves along ``direction`` in Z."""
+
+    vertices, faces, ranges = [], [], []
+    for index, (point, direction) in enumerate(shells):
+        x, y, z = point
+        start = len(vertices)
+        # The inward shift opposes the outward normal.
+        corners = [(x + 1.0 + index, y, z), (x, y + 1.0 + index, z)]
+        if direction > 0:
+            corners.reverse()
+        vertices.extend([point, *corners])
+        ranges.append(MeshExportPartRange(start, start + 3, index, index + 1))
+        faces.append((start, start + 1, start + 2))
+    vertices.extend(static)
+    mesh = SimpleNamespace(
+        vertices=np.asarray(vertices, dtype=np.float32),
+        faces=np.asarray(faces, dtype=np.uint32),
+    )
+    return mesh, tuple(ranges)
+
+
+def _shifted(value: float, direction: int, step: float) -> np.float32:
+    return np.float32(np.float64(np.float32(value)) + direction * step)
+
+
+def _assert_repair_step(shells, static, expected_step) -> None:
+    mesh, ranges = _contact_shells(shells, static)
+    prepare = mesh_writer_domain.prepare_indexed_shells_for_float32_export
+    if expected_step is None:
+        with pytest.raises(ValueError, match="exceed the bounded repair grid"):
+            prepare(mesh, ranges)
+        return
+    prepared, faces = prepare(mesh, ranges)
+    expected = mesh.vertices.copy()
+    for index, (point, direction) in enumerate(shells):
+        expected[index * 3, 2] = _shifted(point[2], direction, expected_step)
+    assert prepared.tobytes() == expected.tobytes()
+    assert faces.tobytes() == mesh.faces.tobytes()
+
+
+@pytest.mark.parametrize("blocked", [0, 1, 2, 3])
+def test_contact_repair_rejects_steps_that_hit_a_static_vertex(blocked: int) -> None:
+    shells = [((0.0, 0.0, 0.0), 1), ((0.0, 0.0, 0.0), -1)]
+    static = [(0.0, 0.0, _shifted(0.0, 1, step)) for step in _SHIFT_STEPS[:blocked]]
+    expected = _SHIFT_STEPS[blocked] if blocked < 3 else None
+    _assert_repair_step(shells, static, expected)
+
+
+@pytest.mark.parametrize(
+    ("height", "expected"),
+    [(3000.0, 0.0002), (6000.0, 0.0004), (16384.0, None)],
+)
+def test_contact_repair_rejects_steps_lost_to_float32_rounding(height, expected) -> None:
+    shells = [((0.0, 0.0, height), 1), ((0.0, 0.0, height), -1)]
+    _assert_repair_step(shells, (), expected)
+
+
+@pytest.mark.parametrize("blocked", [1, 2])
+def test_contact_repair_rejects_steps_where_moved_vertices_meet(blocked: int) -> None:
+    shells = []
+    for index, step in enumerate(_SHIFT_STEPS[:blocked]):
+        x, upper = 20.0 * index, float(np.float32(2 * step))
+        assert _shifted(0.0, 1, step) == _shifted(upper, -1, step)
+        shells += [
+            ((x, 0.0, 0.0), 1), ((x, 0.0, 0.0), -1),
+            ((x, 0.0, upper), -1), ((x, 0.0, upper), 1),
+        ]
+    _assert_repair_step(shells, (), _SHIFT_STEPS[blocked])
+
+
+def test_contact_repair_keeps_negative_zero_bits() -> None:
+    prepare = mesh_writer_domain.prepare_indexed_shells_for_float32_export
+    mesh, ranges = _contact_shells([((-0.0, -0.0, -0.0), 1)])
+    mesh.vertices.setflags(write=False)
+    prepared, _faces = prepare(mesh, ranges)
+    assert prepared.tobytes() == mesh.vertices.tobytes()
+    assert np.all(prepared[0].view(np.uint32) == 0x80000000)
+
+    mesh, ranges = _contact_shells(
+        [((-0.0, 0.0, 0.0), 1), ((0.0, -0.0, -0.0), -1)], static=[(-0.0, 9.0, -0.0)],
+    )
+    prepared, _faces = prepare(mesh, ranges)
+    assert prepared[-1].tobytes() == mesh.vertices[-1].tobytes()
+    assert prepared[0, 2] == _shifted(0.0, 1, 0.0001)
+    assert prepared[3, 2] == _shifted(0.0, -1, 0.0001)
+
+
+def test_contact_repair_on_labeled_mesh_matches_unique_reference(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rng = np.random.default_rng(511)
+    labels = np.where(rng.random((4, 24, 24)) < 0.4, 3, -1).astype(np.int16)
+    mesh = build_labeled_surface_mesh(labels, material_id=3, height_px=24)
+    assert mesh is not None
+    ranges = get_mesh_export_part_ranges(mesh)
+    source = np.ascontiguousarray(mesh.vertices, dtype=np.float32)
+    mask = _unique_duplicate_mask(source)
+    assert mask.any()
+
+    monkeypatch.setattr(mesh_writer_domain, "_FACE_CHUNK_SIZE", 97)
+    prepare = mesh_writer_domain.prepare_indexed_shells_for_float32_export
+    prepared, faces = prepare(mesh, ranges)
+
+    moved, directions = mesh_writer_domain._duplicate_vertex_directions(
+        source, np.asarray(mesh.vertices), faces, mask,
+    )
+    np.testing.assert_array_equal(moved, np.flatnonzero(mask))
+    for step in _SHIFT_STEPS:
+        expected = source.copy()
+        expected[moved] = np.asarray(source[moved].astype(np.float64) + directions * step, dtype=np.float32)
+        if len(np.unique(expected, axis=0)) == len(expected):
+            break
+    assert prepared.tobytes() == expected.tobytes()
+    assert faces.tobytes() == np.asarray(mesh.faces, dtype=np.uint32).tobytes()

@@ -10,6 +10,7 @@ import { useI18n } from '../../i18n/context';
 import type { TabId, ConverterSubTabId } from '../../types/widget';
 import { ClipboardDocumentListIcon, PuzzlePieceIcon } from '@heroicons/react/24/outline';
 import { useMaterialTabs } from '../../workshop/v3/useMaterialTabs';
+import { useWorkspaceTabs } from '../../workshop/v3/useWorkspaceTabs';
 import { resolvePrimaryTab, type MaterialSubTabId } from './TabNavBar';
 import { useWidgetStore } from '../../stores/widgetStore';
 import { motion } from 'framer-motion';
@@ -161,6 +162,7 @@ interface SubTabBarProps {
 export default function SubTabBar({ activeTab, onTabChange, compact = false }: SubTabBarProps) {
   const { t, lang } = useI18n();
   const materialTabs = useMaterialTabs();
+  const workspaceTabs = useWorkspaceTabs();
   const primaryTab = resolvePrimaryTab(activeTab);
   const activeConverterSubTab = useWidgetStore((s) => s.activeConverterSubTab);
   const setActiveConverterSubTab = useWidgetStore((s) => s.setActiveConverterSubTab);
@@ -168,8 +170,9 @@ export default function SubTabBar({ activeTab, onTabChange, compact = false }: S
   const showConverterSecondary = primaryTab === 'converter';
   const showLutSubTabs = primaryTab === 'lut-management';
   const showMaterialSubTabs = primaryTab === 'material-management';
+  const showWorkshopSubTabs = primaryTab === 'workshop' && workspaceTabs.length > 0;
 
-  if (!showConverterSecondary && !showLutSubTabs && !showMaterialSubTabs) {
+  if (!showConverterSecondary && !showLutSubTabs && !showMaterialSubTabs && !showWorkshopSubTabs) {
     return null;
   }
 
@@ -181,7 +184,39 @@ export default function SubTabBar({ activeTab, onTabChange, compact = false }: S
 
   return (
     <NavTabStrip role="tablist">
-      {showConverterSecondary
+      {showWorkshopSubTabs ? (
+        <>
+          <SubTabButton
+            testId="subtab-workshop-manager"
+            label={t('tab.workshopManager')}
+            icon={(
+              <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
+                <rect x="4" y="4" width="6" height="6" rx="1.5" />
+                <rect x="14" y="4" width="6" height="6" rx="1.5" />
+                <rect x="4" y="14" width="6" height="6" rx="1.5" />
+                <path strokeLinecap="round" strokeLinejoin="round" d="M17 14v6m-3-3h6" />
+              </svg>
+            )}
+            isActive={activeTab === 'workshop'}
+            indicatorLayoutId="active-secondary-tab-indicator"
+            compact={compact}
+            onSelect={() => onTabChange('workshop')}
+          />
+          {workspaceTabs.map((tab) => (
+            <SubTabButton
+              key={tab.qualifiedId}
+              testId={`subtab-workshop-plugin-${tab.qualifiedId}`}
+              label={tab.titleByLocale?.[lang] ?? tab.title}
+              icon={<PuzzlePieceIcon />}
+              isActive={activeTab === `workshop-plugin:${tab.qualifiedId}`}
+              indicatorLayoutId="active-secondary-tab-indicator"
+              compact={compact}
+              onPrefetch={() => prefetchTab(`workshop-plugin:${tab.qualifiedId}`)}
+              onSelect={() => onTabChange(`workshop-plugin:${tab.qualifiedId}`)}
+            />
+          ))}
+        </>
+      ) : showConverterSecondary
         ? CONVERTER_SUB_TAB_LIST.map(({ id, titleKey }) => (
             <SubTabButton
               key={id}

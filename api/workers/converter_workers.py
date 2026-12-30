@@ -503,7 +503,7 @@ def worker_generate_preview(
     material_dynamic_layer_count_enabled: bool = False,
     material_min_layer_count: int = 5,
     material_max_layer_count: int = 10,
-    material_delta_e00_tolerance: float = 0.5,
+    material_cam16_ucs_tolerance: float = 0.5,
     svg_hole_compensation_enabled: bool = False,
     svg_hole_max_area_mm2: float = 0.5,
     svg_hole_max_width_mm: float = 0.1,
@@ -541,8 +541,8 @@ def worker_generate_preview(
             有效层数)
         material_max_layer_count: Maximum dynamic effective and physical
             layers. (动态最大有效层数及物理模型层数)
-        material_delta_e00_tolerance: Allowed CIEDE2000 loss for shorter
-            recipes. (短配方允许的 CIEDE2000 损失)
+        material_cam16_ucs_tolerance: Allowed CAM16-UCS loss for shorter
+            recipes. (短配方允许的 CAM16-UCS 损失)
 
     Returns:
         dict: Result dictionary with keys: (结果字典，包含以下键)
@@ -647,7 +647,7 @@ def worker_generate_preview(
             ),
             material_min_layer_count=material_min_layer_count,
             material_max_layer_count=material_max_layer_count,
-            material_delta_e00_tolerance=material_delta_e00_tolerance,
+            material_cam16_ucs_tolerance=material_cam16_ucs_tolerance,
             replacement_regions=replacement_regions,
         )
     except (
@@ -977,7 +977,7 @@ def worker_batch_convert_item(
     material_dynamic_layer_count_enabled: bool = False,
     material_min_layer_count: int = 5,
     material_max_layer_count: int = 10,
-    material_delta_e00_tolerance: float = 0.5,
+    material_cam16_ucs_tolerance: float = 0.5,
     separate_backing: bool = False,
     enable_wipe_tower_auto_placement: bool = True,
     svg_hole_compensation_enabled: bool = False,
@@ -1062,8 +1062,8 @@ def worker_batch_convert_item(
             有效层数)
         material_max_layer_count: Maximum dynamic effective and physical
             layers. (动态最大有效层数及物理模型层数)
-        material_delta_e00_tolerance: Allowed CIEDE2000 loss for shorter
-            recipes. (短配方允许的 CIEDE2000 损失)
+        material_cam16_ucs_tolerance: Allowed CAM16-UCS loss for shorter
+            recipes. (短配方允许的 CAM16-UCS 损失)
         separate_backing: Whether the backing plate remains a separate mesh.
             (是否将底板保留为独立网格)
 
@@ -1150,7 +1150,7 @@ def worker_batch_convert_item(
         material_dynamic_layer_count_enabled=material_dynamic_layer_count_enabled,
         material_min_layer_count=material_min_layer_count,
         material_max_layer_count=material_max_layer_count,
-        material_delta_e00_tolerance=material_delta_e00_tolerance,
+        material_cam16_ucs_tolerance=material_cam16_ucs_tolerance,
         enable_coating=enable_coating,
         coating_height_mm=coating_height_mm,
         coating_material=coating_material,
@@ -1569,10 +1569,24 @@ def worker_generate_model_surface_overlay(
             pocket_depth_mm=pocket_depth_mm,
             model_transform=model_transform,
         )
+        effective_face_orientation = str(
+            overlay.scene.metadata.get("model_surface_effective_face_orientation")
+            or ("up" if (overlay.embedding_report and overlay.embedding_report.auto_flipped_up) else "down")
+        )
+        effective_enable_coating = (
+            False
+            if (overlay.embedding_report and overlay.embedding_report.coating_adjusted)
+            else converter_params.get("enable_coating")
+        )
         plan = resolve_export_plan({
-            **converter_params, "surface_overlay_enabled": True,
-            "display_layer_heights_mm": overlay.scene.metadata.get(MODEL_SURFACE_DISPLAY_LAYER_HEIGHTS_KEY,
-                                                                    converter_params.get("display_layer_heights_mm")),
+            **converter_params,
+            "enable_coating": effective_enable_coating,
+            "bambu_face_orientation": effective_face_orientation,
+            "surface_overlay_enabled": True,
+            "display_layer_heights_mm": overlay.scene.metadata.get(
+                MODEL_SURFACE_DISPLAY_LAYER_HEIGHTS_KEY,
+                converter_params.get("display_layer_heights_mm"),
+            ),
         })
         # The native writer owns temporary creation, storage errors, and atomic publication.
         out_path = os.path.join(TEMP_DIR, f"surface-{uuid4().hex}.3mf")
@@ -1609,7 +1623,7 @@ def worker_generate_model_surface_overlay(
                 converter_params.get("enable_wipe_tower_auto_placement", True)
             ),
             coating_height_mm=plan.coating_height_mm,
-            face_orientation="down",
+            face_orientation=effective_face_orientation,
             base_height_mm=plan.base_height_mm,
             color_height_mm=plan.color_height_mm,
         )
@@ -1794,7 +1808,6 @@ def worker_generate_large_format_svg_native(
     vector_processor.layer_height_mm = layer_height_mm
     vector_processor.enable_coating = bool(worker_ctx.get("enable_coating", False))
     vector_processor.coating_height_mm = resolve_coating_height_mm(worker_ctx.get("coating_height_mm"))
-    vector_processor.auto_dynamic_range = bool(params.get("auto_dynamic_range", False))
     analysis = vector_processor.analyze_svg(
         svg_path=image_path,
         target_width_mm=total_width_mm,

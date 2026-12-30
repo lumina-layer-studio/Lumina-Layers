@@ -43,7 +43,7 @@ def test_prepare_model_surface_union_memory_error_is_fatal(monkeypatch) -> None:
     right.apply_translation((2.0, 0.0, 0.0))
     source = trimesh.util.concatenate((left, right))
     monkeypatch.setattr(
-        "trimesh.boolean.union",
+        "manifold3d.Manifold.batch_boolean",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             MemoryError("surface union allocation")
         ),

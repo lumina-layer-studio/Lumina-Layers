@@ -1,4 +1,4 @@
-"""Benchmark LUT-Constrained K-Means vs legacy cv2.kmeans with LUT matching.
+"""Benchmark ordinary and LUT-constrained K-Means in CAM16-UCS.
 
 多量化级别矩阵测试：原始像素 → 量化 → LUT匹配 → 最终输出。
 每种颜色模式使用对应 LUT，覆盖多个 n_colors 级别。
@@ -9,6 +9,7 @@ from __future__ import annotations
 import time
 import sys
 import os
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -16,22 +17,23 @@ from scipy.spatial import KDTree
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core.pipeline.processing_ops.kmeans_quantizer import quantize_colors
-from core.image_processing import LuminaImageProcessor
+from core.color_science import srgb_to_cam16_ucs
+from core.pipeline.processing_ops.kmeans_quantizer import _kmeans_cache, quantize_colors
 
-LUT_DIR = r"G:\Lumina\Lumina-Layers\lut-preset\Aliz\PETG"
+ROOT = Path(__file__).resolve().parents[1]
+LUT_DIR = ROOT / "tests" / "fixtures" / "frozen_assets" / "luts"
 
 MODE_CONFIGS = [
-    ("BW",        f"{LUT_DIR}\\Aliz&4色PETG&RYBW.npy"),
-    ("4-Color",   f"{LUT_DIR}\\Aliz&4色PETG&RYBW.npy"),
-    ("6-Color",   f"{LUT_DIR}\\Aliz&6色PETG&RYBWGK.npy"),
-    ("8-Color",   f"{LUT_DIR}\\Aliz&8色PETG.npy"),
+    ("BW", LUT_DIR / "2c/Bambulab&PLA&BW&白-黑.npy"),
+    ("4-Color", LUT_DIR / "4c/Aliz&PLA&4色RYBW&20260211.npy"),
+    ("6-Color", LUT_DIR / "6c/Aliz&PLA&RYBW&红-蓝-黄-绿-白-黑&20260211.npy"),
+    ("8-Color", LUT_DIR / "8c/Aliz&PLA&8色红-黄-蓝-品红-青-白-绿-黑&20260213.npy"),
 ]
 
 N_COLORS_LEVELS = [36, 72, 144, 256, 1024]
 
 
-def _load_lut_rgb(path: str) -> np.ndarray:
+def _load_lut_rgb(path: Path) -> np.ndarray:
     lut = np.load(path)
     if lut.ndim == 3:
         lut = lut.reshape(-1, 3)
@@ -41,25 +43,18 @@ def _load_lut_rgb(path: str) -> np.ndarray:
 def _lut_match_quantized(
     quantized: np.ndarray,
     lut_rgb: np.ndarray,
-    lut_lab: np.ndarray,
     lut_tree: KDTree,
 ) -> np.ndarray:
     pixels = quantized.reshape(-1, 3)
     unique, inverse = np.unique(pixels, axis=0, return_inverse=True)
-    unique_lab = LuminaImageProcessor._rgb_to_lab(unique.astype(np.uint8))
-    _, matched_idx = lut_tree.query(unique_lab)
+    _, matched_idx = lut_tree.query(srgb_to_cam16_ucs(unique))
     matched_rgb = lut_rgb[matched_idx]
     return matched_rgb[inverse].reshape(quantized.shape)
 
 
 def _compute_delta_e_mean(original_rgb: np.ndarray, output_rgb: np.ndarray) -> float:
-    orig_lab = LuminaImageProcessor._rgb_to_lab(
-        original_rgb.reshape(-1, 3).astype(np.uint8)
-    )
-    out_lab = LuminaImageProcessor._rgb_to_lab(
-        output_rgb.reshape(-1, 3).astype(np.uint8)
-    )
-    return float(np.sqrt(((orig_lab - out_lab) ** 2).sum(axis=1)).mean())
+    diff = srgb_to_cam16_ucs(original_rgb) - srgb_to_cam16_ucs(output_rgb)
+    return float(np.linalg.norm(diff, axis=-1).mean())
 
 
 def main() -> None:
@@ -67,7 +62,7 @@ def main() -> None:
 
     configure_structured_logging()
 
-    image_path = r"G:\Lumina\Lumina-Layers\test_images\LUT_Stress_Test_HD.png"
+    image_path = str(ROOT / "test_images" / "LUT_Stress_Test_HD.png")
 
     print(f"Loading image: {image_path}")
     img_bgr = cv2.imread(image_path)
@@ -79,35 +74,37 @@ def main() -> None:
 
     for mode_label, lut_path in MODE_CONFIGS:
         lut_rgb = _load_lut_rgb(lut_path)
-        lut_lab = LuminaImageProcessor._rgb_to_lab(lut_rgb)
-        lut_tree = KDTree(lut_lab)
+        lut_ucs = srgb_to_cam16_ucs(lut_rgb)
+        lut_tree = KDTree(lut_ucs)
 
         print(f"{'─' * 65}")
         print(f"  {mode_label}  |  LUT: {os.path.basename(lut_path)}  ({len(lut_rgb)} entries)")
         print(f"{'─' * 65}")
         print(
-            f"  {'n_colors':>8} {'Old(s)':>8} {'New(s)':>8} {'Ratio':>7} "
-            f"{'ΔE_old':>7} {'ΔE_new':>7} {'ΔE_Δ':>7} {'LUT-pen.':>9}"
+            f"  {'n_colors':>8} {'Plain(s)':>8} {'LUT(s)':>8} {'Ratio':>7} "
+            f"{'ΔE_plain':>8} {'ΔE_LUT':>7} {'ΔE_Δ':>7} {'LUT-pen.':>9}"
         )
         print(f"  {'─' * 65}")
 
         for n_colors in N_COLORS_LEVELS:
-            # Old path
+            # Ordinary K-Means followed by LUT matching.
+            _kmeans_cache.clear()
             t0 = time.perf_counter()
             out_old = quantize_colors(rgb, n_colors=n_colors, seed=42)
-            final_old = _lut_match_quantized(out_old, lut_rgb, lut_lab, lut_tree)
+            final_old = _lut_match_quantized(out_old, lut_rgb, lut_tree)
             t_old = time.perf_counter() - t0
             de_old = _compute_delta_e_mean(rgb, final_old)
             de_lutmatch = _compute_delta_e_mean(out_old, final_old)
 
-            # New path
+            # LUT-constrained K-Means.
+            _kmeans_cache.clear()
             t0 = time.perf_counter()
             out_new = quantize_colors(
                 rgb, n_colors=n_colors, seed=42,
-                lut_lab=lut_lab, lut_rgb=lut_rgb, lut_tree=lut_tree,
+                lut_ucs=lut_ucs, lut_rgb=lut_rgb, lut_tree=lut_tree,
                 use_lut_constrained=True,
             )
-            final_new = _lut_match_quantized(out_new, lut_rgb, lut_lab, lut_tree)
+            final_new = _lut_match_quantized(out_new, lut_rgb, lut_tree)
             t_new = time.perf_counter() - t0
             de_new = _compute_delta_e_mean(rgb, final_new)
 
@@ -136,10 +133,10 @@ def main() -> None:
 
     # ============ 精度汇总 ============
     print(f"{'=' * 88}")
-    print(f"  ΔE Summary  (↑ worse  ↓ better)")
+    print(f"  CAM16-UCS distance summary  (↑ worse  ↓ better)")
     print(f"{'=' * 88}")
     print(f"{'n_colors':>8}", end="")
-    for _, label in MODE_CONFIGS:
+    for label, _ in MODE_CONFIGS:
         print(f"  {label:>14}", end="")
     print()
     print(f"{'─' * 8}", end="")
@@ -161,10 +158,10 @@ def main() -> None:
 
     # ============ 速度汇总 ============
     print(f"\n{'=' * 88}")
-    print(f"  Speed Summary  (ratio = new / old)")
+    print(f"  Speed Summary  (ratio = LUT / plain)")
     print(f"{'=' * 88}")
     print(f"{'n_colors':>8}", end="")
-    for _, label in MODE_CONFIGS:
+    for label, _ in MODE_CONFIGS:
         print(f"  {label:>18}", end="")
     print()
     print(f"{'─' * 8}", end="")
@@ -184,10 +181,10 @@ def main() -> None:
 
     # ============ LUT-penalty 汇总（仅老路径）============
     print(f"\n{'=' * 88}")
-    print(f"  LUT-match Penalty (old path only): ΔE(quantized → LUT-matched)")
+    print(f"  LUT-match penalty (plain only)  ΔE(quantized → LUT-matched)")
     print(f"{'=' * 88}")
     print(f"{'n_colors':>8}", end="")
-    for _, label in MODE_CONFIGS:
+    for label, _ in MODE_CONFIGS:
         print(f"  {label:>10}", end="")
     print()
     for n_colors in N_COLORS_LEVELS:

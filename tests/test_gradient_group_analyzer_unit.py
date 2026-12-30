@@ -3,7 +3,7 @@
 Validates:
 - Empty / solid-colour inputs produce no groups.
 - A synthetic banded gradient collapses into one group with all bands.
-- The Lab-distance cap (``max_matched_de``) prevents cross-hue chaining.
+- The CAM16-UCS distance cap (``max_matched_de``) prevents cross-hue chaining.
 - Spatial region split surfaces disjoint regions.
 - ``merge_small_regions`` fuses tiny components into the nearest big one.
 - ``build_banding_remap_plan`` emits lowercase hex maps suitable for the
@@ -12,9 +12,13 @@ Validates:
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
+from api.gradient_group_payload import compute_gradient_group_payload
+from core.color_science import cam16_ucs_distance, srgb_to_cam16_ucs
 from core.gradient_group_analyzer import (
     GradientGroupAnalysisParams,
     REGION_ID_ENCODING_MULTIPLIER,
@@ -56,6 +60,91 @@ def _make_banded_gradient(
     quant[..., 2] = base[:, None]
     mask = np.ones((height, width), dtype=bool)
     return matched, quant, mask
+
+
+def _ucs_distance(
+    color_a: tuple[int, int, int], color_b: tuple[int, int, int]
+) -> float:
+    return float(cam16_ucs_distance(
+        srgb_to_cam16_ucs(np.asarray([color_a], dtype=np.uint8)),
+        srgb_to_cam16_ucs(np.asarray([color_b], dtype=np.uint8)),
+    )[0])
+
+
+def test_phase_3a_gradient_group_defaults() -> None:
+    params = GradientGroupAnalysisParams()
+
+    assert params.boundary_delta_e == 5.5
+    assert params.max_matched_de == 19.0
+
+
+def test_source_boundary_median_threshold_is_inclusive_in_ucs() -> None:
+    bands = [_hex_to_rgb("#D2AEB4"), _hex_to_rgb("#D0A3AC")]
+    matched, quantized, mask = _make_banded_gradient(
+        height=4, width=6, bands=bands, stripe_height=2
+    )
+    source_a = tuple(int(v) for v in quantized[1, 0])
+    source_b = tuple(int(v) for v in quantized[2, 0])
+    boundary_distance = _ucs_distance(source_a, source_b)
+    params = GradientGroupAnalysisParams(
+        boundary_delta_e=boundary_distance,
+        min_boundary_pixels=3,
+        min_material_pixels=1,
+        max_matched_de=100.0,
+        min_region_pixels=1,
+    )
+
+    at_threshold = analyze_gradient_groups(
+        matched_rgb=matched, quantized_rgb=quantized, mask_solid=mask, params=params
+    )
+    below_threshold = analyze_gradient_groups(
+        matched_rgb=matched,
+        quantized_rgb=quantized,
+        mask_solid=mask,
+        params=replace(
+            params,
+            boundary_delta_e=np.nextafter(boundary_distance, -np.inf),
+        ),
+    )
+
+    assert len(at_threshold) == 1
+    assert at_threshold[0].material_colour_count == 2
+    assert below_threshold == []
+
+
+def test_matched_cluster_diameter_threshold_is_inclusive_and_blocks_chains() -> None:
+    bands = [
+        _hex_to_rgb("#D0A3AC"),
+        _hex_to_rgb("#B0A3C8"),
+        _hex_to_rgb("#8DA9D2"),
+    ]
+    matched, quantized, mask = _make_banded_gradient(
+        height=30, width=30, bands=bands, stripe_height=10
+    )
+    end_to_end = _ucs_distance(bands[0], bands[2])
+    assert end_to_end > _ucs_distance(bands[0], bands[1])
+    assert end_to_end > _ucs_distance(bands[1], bands[2])
+    params = GradientGroupAnalysisParams(
+        boundary_delta_e=100.0,
+        min_boundary_pixels=1,
+        min_material_pixels=1,
+        max_matched_de=end_to_end,
+        min_region_pixels=1,
+    )
+
+    at_threshold = analyze_gradient_groups(
+        matched_rgb=matched, quantized_rgb=quantized, mask_solid=mask, params=params
+    )
+    below_threshold = analyze_gradient_groups(
+        matched_rgb=matched,
+        quantized_rgb=quantized,
+        mask_solid=mask,
+        params=replace(params, max_matched_de=np.nextafter(end_to_end, -np.inf)),
+    )
+
+    assert len(at_threshold) == 1
+    assert at_threshold[0].material_colour_count == 3
+    assert all(g.material_colour_count <= 2 for g in below_threshold)
 
 
 def test_empty_solid_returns_no_groups() -> None:
@@ -402,6 +491,51 @@ def test_analyze_gradient_groups_is_equivalent_to_with_map_groups() -> None:
     )
 
 
+def test_worker_and_edit_payload_recompute_identical_group_and_region_ids() -> None:
+    bands = [
+        _hex_to_rgb("#D2AEB4"),
+        _hex_to_rgb("#D0A3AC"),
+        _hex_to_rgb("#C78F94"),
+        _hex_to_rgb("#BE868A"),
+    ]
+    matched, quantized, mask = _make_banded_gradient(
+        height=80, width=40, bands=bands, stripe_height=20
+    )
+    # Keep the default 5.5 UCS boundary threshold active at every stripe edge.
+    base = np.linspace(100, 150, 80, dtype=np.float32)
+    quantized[..., 0] = base[:, None]
+    quantized[..., 1] = base[:, None]
+    quantized[..., 2] = base[:, None]
+    # Two equal-sized spatial components also exercise stable region-ID ties.
+    mask[:, 18:22] = False
+    cache = {
+        "matched_rgb": matched,
+        "quantized_image": quantized,
+        "mask_solid": mask,
+    }
+
+    worker_result = compute_gradient_group_payload(cache)
+    edit_result = compute_gradient_group_payload(cache)
+
+    assert worker_result is not None and edit_result is not None
+    worker_payload, worker_ids = worker_result
+    edit_payload, edit_ids = edit_result
+    assert worker_payload == edit_payload
+    np.testing.assert_array_equal(worker_ids, edit_ids)
+    assert len(worker_payload) == 1
+    assert len(worker_payload[0]["regions"]) == 2
+    assert set(np.unique(worker_ids[worker_ids != 0]).tolist()) == {
+        REGION_ID_ENCODING_MULTIPLIER + 1,
+        REGION_ID_ENCODING_MULTIPLIER + 2,
+    }
+
+    direct = analyze_gradient_groups_with_region_id_map(
+        matched_rgb=matched, quantized_rgb=quantized, mask_solid=mask
+    )
+    assert gradient_groups_to_json(direct.groups) == worker_payload
+    np.testing.assert_array_equal(direct.region_id_map, worker_ids)
+
+
 def test_invalid_input_shapes_raise() -> None:
     m = np.zeros((4, 4, 3), dtype=np.uint8)
     q = np.zeros((5, 5, 3), dtype=np.uint8)
@@ -499,15 +633,14 @@ def test_regions_are_ordered_by_spatial_adjacency() -> None:
     )
 
 
-def test_roi_connected_components_preserve_global_coords_and_sparse_lab():
-    """Off-origin ROI CC and sparse boundary Lab must match full-frame stats."""
+def test_roi_connected_components_preserve_global_coords_and_sparse_ucs():
+    """Off-origin ROI CC and sparse boundary CAM16-UCS must match full-frame stats."""
     from core.gradient_group_analyzer import (
         _adjacent_pair_stats,
         _adjacent_pair_stats_sparse,
         _encode_rgb,
         analyze_gradient_groups_with_region_id_map,
     )
-    from core.material_color_solver import rgb_to_lab
 
     h, w = 80, 100
     matched = np.full((h, w, 3), 255, dtype=np.uint8)
@@ -523,8 +656,8 @@ def test_roi_connected_components_preserve_global_coords_and_sparse_lab():
     solid[30:60, 50:70] = True
 
     codes = _encode_rgb(matched)
-    full_lab = rgb_to_lab(quantized.reshape(-1, 3)).reshape(h, w, 3)
-    expected_stats = _adjacent_pair_stats(codes, full_lab, solid)
+    full_ucs = srgb_to_cam16_ucs(quantized.reshape(-1, 3)).reshape(h, w, 3)
+    expected_stats = _adjacent_pair_stats(codes, full_ucs, solid)
     actual_stats = _adjacent_pair_stats_sparse(codes, quantized, solid)
     assert actual_stats == expected_stats
 

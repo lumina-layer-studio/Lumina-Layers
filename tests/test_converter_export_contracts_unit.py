@@ -50,10 +50,9 @@ def test_export_io_error_survives_worker_and_preserves_destination(tmp_path, mon
 
     destination = tmp_path / "complete.3mf"
     destination.write_bytes(b"previous complete 3MF")
-    def fail(path, doc, options):
-        Path(path).write_bytes(b"partial")
+    def fail(doc, options):
         raise OSError(code, "write failed")
-    monkeypatch.setattr(neroued_3mf, "write_to_file", fail)
+    monkeypatch.setattr(neroued_3mf, "write_to_buffer", fail)
     with pytest.raises(ExportStorageError) as caught:
         write_3mf_document(destination, None, None)
     error = to_http_exception(pickle.loads(pickle.dumps(caught.value)), "Export")
@@ -75,13 +74,13 @@ def test_windows_storage_failures_keep_os_code(tmp_path, winerror, status):
     assert to_http_exception(failure, "Export").status_code == status
 
 
-@pytest.mark.parametrize(("stage", "target"), [("mkdir", "pathlib.Path.mkdir"), ("mkstemp", "tempfile.mkstemp"), ("replace", "os.replace")])
+@pytest.mark.parametrize(("stage", "target"), [("mkdir", "pathlib.Path.mkdir"), ("mkstemp", "pathlib.Path.open"), ("replace", "os.replace")])
 def test_io_stage_and_quota_survive_serialization(tmp_path, monkeypatch, stage, target):
     import neroued_3mf
 
     def quota(*args, **kwargs):
         raise OSError(errno.EDQUOT, "quota exhausted")
-    monkeypatch.setattr(neroued_3mf, "write_to_file", lambda path, *args: Path(path).write_bytes(b"zip"))
+    monkeypatch.setattr(neroued_3mf, "write_to_buffer", lambda *args: b"zip")
     monkeypatch.setattr(target, quota)
     with pytest.raises(ExportStorageError) as caught:
         write_3mf_document(tmp_path / "out.3mf", None, None)

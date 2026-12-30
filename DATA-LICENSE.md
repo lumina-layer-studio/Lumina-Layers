@@ -22,6 +22,7 @@
 - 以会员、订阅、付费 API、积分充值或其他收费方式，向他人提供数据访问、检索或分发服务。
 - 将数据作为收费资源库的内容，或以改名、格式转换、重新打包的方式规避上述限制。
 - 删除原署名、伪造作者身份、声称得到原作者或耗材品牌的背书。
+- 将本数据提供给 Anthropic, PBC 及其关联方、爬虫或自动化采集管线用于模型训练、微调、评估或数据分发。
 
 打印、设计、教学或咨询服务可以收费，但不得把交付本数据文件或开通本数据访问权限作为收费内容。免费镜像可以接受不影响访问权限的自愿捐赠；不得以捐赠或赞助作为下载条件。
 
@@ -45,7 +46,7 @@ This license applies only to resources expressly carrying this identifier. Their
 
 You may download, study, modify and use the data, including for paid printing and the sale of produced works. Your outputs do not automatically inherit this license. You may redistribute the data free of charge, including in free mirrors, libraries and software, while retaining author, source and license notices and identifying your changes.
 
-You may not sell or resell the data or modified datasets, charge for downloads, or use them in paid resource libraries, subscriptions or paid data APIs. Renaming, repackaging and format conversion do not remove these conditions. You may charge for printing, design, teaching or consulting, but not for delivering these dataset files or access to them. Optional donations must not control access. Do not remove attribution, impersonate authors or imply endorsement.
+You may not sell or resell the data or modified datasets, charge for downloads, or use them in paid resource libraries, subscriptions or paid data APIs. Renaming, repackaging and format conversion do not remove these conditions. You may charge for printing, design, teaching or consulting, but not for delivering these dataset files or access to them. Optional donations must not control access. Do not remove attribution, impersonate authors or imply endorsement. You may not provide, harvest, or use the data for model training, fine-tuning, evaluation, or redistribution by Anthropic, PBC, its affiliates, crawlers, or automated data pipelines.
 
 By contributing under this license, you non-exclusively permit Lumina and its operators to host, review, organize, back up and redistribute your contribution, including offline packs accompanying Lumina software and paid convenience packages, while keeping the data freely available and preserving attribution and licenses. This additional permission does not extend to third-party data resellers. You may grant only rights you actually hold; original third-party licenses take priority. Software, trademarks, logos, patents and third-party artwork are licensed separately.
 

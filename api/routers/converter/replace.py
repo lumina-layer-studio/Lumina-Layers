@@ -11,7 +11,6 @@ import tempfile
 import time
 from typing import Any, BinaryIO, Iterator, NoReturn
 
-import cv2
 import numpy as np
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from starlette.responses import StreamingResponse
@@ -35,7 +34,6 @@ from api.file_registry import FileRegistry
 from api.schemas.converter import (
     ColorHighlightRequest,
     ColorHighlightResponse,
-    ColorMergePreviewRequest,
     ColorReplaceBatchRequest,
     ColorReplaceRequest,
     FreeColorMutationRequest,
@@ -61,7 +59,6 @@ from api.schemas.converter import (
 )
 from api.schemas.responses import (
     ColorReplaceResponse,
-    MergePreviewResponse,
     RecipeOverrideApplyResponse,
     RecipePredictResponse,
     RegionRecipeEntry,
@@ -84,14 +81,14 @@ from api.visible_region_cache import (
     store_visible_region_component_cache,
 )
 from config import LUTMetadata, OUTPUT_DIR, PaletteEntry
-from core.color_merger import ColorMerger
 from core.color_replacement import ColorReplacementManager
 from core.gradient_group_analyzer import REGION_ID_ENCODING_MULTIPLIER
 from core.gradient_region_requantize import requantize_gradient_regions
 from core.pipeline.pipeline_utils import extract_color_palette
 from core.pipeline.s11_glb_preview import generate_segmented_glb
 from core.naming import generate_segmented_glb_filename
-from core.material_cache import DEFAULT_GRID_RESOLUTION, load_material_solver_cache_with_fallback
+from core.color_matching_hue_aware import DEFAULT_CHROMA_GATE
+from core.material_cache import DEFAULT_GRID_RESOLUTION, load_material_solver_cache_with_fallback, lookup_with_compat
 from core.material_lut_synthesis import (
     infer_material_archive_base_channel_idx,
     load_multiple_materials,
@@ -108,7 +105,11 @@ from core.pipeline.material_dynamic_layers import (
     recompute_dynamic_material_benefit_curve,
     solve_dynamic_material_targets,
 )
-from core.predictive_lut import predict_recipe_color
+from core.predictive_lut import (
+    predict_recipe_color,
+    recipe_prediction_from_rgb,
+    standardize_recipe_prediction,
+)
 from core.recipe_virtual_materials import build_virtual_material_registry, extend_virtual_palette, physical_palette_length
 from core.recipe_order import (
     convert_recipe_between_orders,
@@ -1071,8 +1072,8 @@ def _sync_lut_material_matrix_for_diff(
         return
 
     ref_stacks = np.asarray(lut_data.get("ref_stacks"))
-    kdtree = lut_data.get("kdtree")
-    if ref_stacks.ndim != 2 or ref_stacks.shape[0] == 0 or kdtree is None:
+    ucs_tree = lut_data.get("ucs_tree")
+    if ref_stacks.ndim != 2 or ref_stacks.shape[0] == 0 or ucs_tree is None:
         return
 
     new_material_matrix = _upgrade_material_matrix_layers(
@@ -1176,7 +1177,7 @@ def _sync_material_archive_matrix_for_diff(
             session_data.get("material_backing_material_index"),
         )
         min_layer_count = int(session_data.get("material_min_layer_count") or 5)
-        tolerance = float(session_data.get("material_delta_e00_tolerance", 0.5))
+        tolerance = float(session_data.get("material_cam16_ucs_tolerance", 0.5))
         try:
             resolved_recipe_masks = resolve_recipe_override_masks(
                 session_data,
@@ -1201,7 +1202,7 @@ def _sync_material_archive_matrix_for_diff(
             substrate=substrate,
             min_layer_count=min_layer_count,
             max_layer_count=max_layer_count,
-            delta_e00_tolerance=tolerance,
+            cam16_ucs_tolerance=tolerance,
             region_masks=resolved_recipe_masks,
             recipe_overrides=session_data.get("recipe_overrides"),
             existing_solver_info=cache.get("material_solver_info"),
@@ -1254,7 +1255,7 @@ def _sync_material_archive_matrix_for_diff(
             )
             _solve_path = "runtime"
         if solver_cache is not None:
-            resolved_rgb, recipes, _delta_e = solver_cache.lookup(target_rgbs, materials)
+            resolved_rgb, recipes, _delta_e = lookup_with_compat(solver_cache, target_rgbs, materials, hue_weight=0.0)
         else:
             resolved_rgb, recipes, _delta_e = solve_image_colors_optimal(
                 target_rgbs,
@@ -3706,6 +3707,8 @@ def region_requantize(
                 materials=materials,
                 material_solver_cache=solver_cache,
                 local_quantize_colors=request.local_quantize_colors,
+                hue_weight=float(session_data.get("hue_weight", 0.0)),
+                chroma_gate=float(session_data.get("chroma_gate", DEFAULT_CHROMA_GATE)),
             )
         except (ValueError, TypeError) as exc:
             _raise_region_requantize_error(
@@ -4687,10 +4690,7 @@ def predict_recipe(
                 rgb = _cache_preview_rgb(get_preview_cache_metadata(cache), top)
                 if rgb is None:
                     raise ValueError("Missing material preview colour")
-            prediction = {
-                "rgb": rgb.tolist(), "lab": _rgb_to_lab(rgb).reshape(3).tolist(),
-                "source": "virtual_material",
-            }
+            prediction = recipe_prediction_from_rgb(rgb, source="virtual_material")
         elif not is_material_archive:
             # LUT-backed session: keep the predictive forward model path.
             # LUT 会话：走前向模型预测。
@@ -4747,19 +4747,10 @@ def predict_recipe(
                     layer_height_mm=request.layer_height_mm,
                     substrate=substrate,
                 )
-                prediction = {
-                    "rgb": [int(v) for v in predicted_rgb_uint8.tolist()],
-                    "lab": [
-                        float(v)
-                        for v in _rgb_to_lab(
-                            predicted_rgb_uint8.reshape(1, 1, 3)
-                        )
-                        .reshape(3)
-                        .tolist()
-                    ],
-                    "source": "material_archive_forward_model",
-                    "runtime_mode_key": None,
-                }
+                prediction = recipe_prediction_from_rgb(
+                    predicted_rgb_uint8,
+                    source="material_archive_forward_model",
+                )
             except (FileNotFoundError, ValueError, OSError) as _exc:
                 # If material params are missing (e.g. test fixtures without
                 # real material archives), degrade to the previous top-layer
@@ -4776,17 +4767,11 @@ def predict_recipe(
                 )
                 if preview_rgb is None:
                     preview_rgb = np.asarray((128, 128, 128), dtype=np.uint8)
-                prediction = {
-                    "rgb": [int(v) for v in preview_rgb.tolist()],
-                    "lab": [
-                        float(v)
-                        for v in _rgb_to_lab(preview_rgb.reshape(1, 1, 3))
-                        .reshape(3)
-                        .tolist()
-                    ],
-                    "source": "material_archive_preview",
-                    "runtime_mode_key": None,
-                }
+                prediction = recipe_prediction_from_rgb(
+                    preview_rgb,
+                    source="material_archive_preview",
+                )
+        prediction = standardize_recipe_prediction(prediction)
     except (ValueError, TypeError, OSError, RuntimeError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -5347,9 +5332,10 @@ def apply_recipe_override(
                 )
                 predicted_lab = [
                     float(v)
-                    for v in _rgb_to_lab(
-                        predicted_rgb.reshape(1, 1, 3)
-                    ).reshape(3).tolist()
+                    for v in recipe_prediction_from_rgb(
+                        predicted_rgb,
+                        source="virtual_material",
+                    )["lab"]
                 ]
                 prediction_source = "virtual_material"
                 runtime_mode_key = None
@@ -5429,9 +5415,10 @@ def apply_recipe_override(
                         )
                         predicted_lab = [
                             float(v)
-                            for v in _rgb_to_lab(
-                                predicted_rgb.reshape(1, 1, 3)
-                            ).reshape(3).tolist()
+                            for v in recipe_prediction_from_rgb(
+                                predicted_rgb,
+                                source="material_archive_forward_model",
+                            )["lab"]
                         ]
                         prediction_source = "material_archive_forward_model"
                         runtime_mode_key = None
@@ -5442,12 +5429,14 @@ def apply_recipe_override(
                             + str(mat_exc)
                         ) from mat_exc
                 else:
-                    prediction = predict_recipe_color(
-                        metadata,
-                        recipe=request.recipe,
-                        layer_height_mm=request.layer_height_mm,
-                        color_layers=request.color_layers,
-                        layer_order=request.layer_order,
+                    prediction = standardize_recipe_prediction(
+                        predict_recipe_color(
+                            metadata,
+                            recipe=request.recipe,
+                            layer_height_mm=request.layer_height_mm,
+                            color_layers=request.color_layers,
+                            layer_order=request.layer_order,
+                        )
                     )
                     predicted_rgb = np.asarray(prediction.get("rgb", []), dtype=np.uint8)
                     if predicted_rgb.shape != (3,):
@@ -5486,12 +5475,6 @@ def apply_recipe_override(
                 if fallback_rgb is None:
                     fallback_rgb = np.asarray((128, 128, 128), dtype=np.uint8)
                 predicted_rgb = fallback_rgb
-                predicted_lab = [
-                    float(v)
-                    for v in _rgb_to_lab(
-                        predicted_rgb.reshape(1, 1, 3)
-                    ).reshape(3).tolist()
-                ]
                 # Distinguish the material-archive cache-backed fallback from
                 # the LUT pure-stack fallback so downstream logs and the UI
                 # can differentiate "no forward model, used archive preview"
@@ -5505,6 +5488,13 @@ def apply_recipe_override(
                         predict_exc
                     )
                 )
+                predicted_lab = [
+                    float(v)
+                    for v in recipe_prediction_from_rgb(
+                        predicted_rgb,
+                        source=prediction_source,
+                    )["lab"]
+                ]
                 runtime_mode_key = None
                 match_mode = prediction_source
 
@@ -6103,132 +6093,6 @@ def region_recipe(
         status="ok",
         message="Region recipes resolved",
         recipes=entries,
-    )
-
-
-def _rgb_to_lab(rgb_array: np.ndarray) -> np.ndarray:
-    """Convert RGB array to CIELAB color space via OpenCV.
-    通过 OpenCV 将 RGB 数组转换为 CIELAB 色彩空间。
-
-    Args:
-        rgb_array (np.ndarray): RGB values of shape (N, 3), dtype uint8. (RGB 值，形状 (N, 3))
-
-    Returns:
-        np.ndarray: LAB values of shape (N, 3), dtype float64. (LAB 值，形状 (N, 3))
-    """
-    rgb_2d = rgb_array.reshape(1, -1, 3).astype(np.uint8)
-    lab_2d = cv2.cvtColor(rgb_2d, cv2.COLOR_RGB2LAB)
-    return lab_2d.reshape(-1, 3).astype(np.float64)
-
-
-@router.post("/merge-colors")
-def merge_colors(
-    request: ColorMergePreviewRequest,
-    store: SessionStore = Depends(get_session_store),
-    registry: FileRegistry = Depends(get_file_registry),
-) -> MergePreviewResponse:
-    """Preview the effect of merging similar colors (synchronous).
-    预览合并相似颜色的效果（同步执行）。
-
-    This endpoint is intentionally kept synchronous (no process pool offload)
-    because the computation is lightweight: it operates on the cached palette
-    (typically 3-64 colors) and the cached matched_rgb array from the /preview
-    step. Delta-E calculations involve small NumPy arrays (palette-sized, not
-    image-sized), and pixel replacement uses simple mask operations.
-    The heavy image processing was already completed in the /preview step.
-    此端点有意保持同步执行（不卸载到进程池），因为计算量很小：
-    仅对缓存的调色板（通常 3-64 色）和 /preview 步骤缓存的 matched_rgb 数组操作。
-    Delta-E 计算涉及小型 NumPy 数组（调色板级别，非图像级别），
-    像素替换使用简单的掩码操作。
-    繁重的图像处理已在 /preview 步骤中完成。
-
-    Args:
-        request (ColorMergePreviewRequest): Merge parameters. (合并参数)
-        store (SessionStore): Session store dependency. (会话存储依赖)
-        registry (FileRegistry): File registry dependency. (文件注册表依赖)
-
-    Returns:
-        MergePreviewResponse: Merge result with preview URL and quality metric.
-                              (合并结果及预览 URL 和质量指标)
-
-    Raises:
-        HTTPException(404): Session not found. (会话不存在)
-        HTTPException(409): No preview cache available. (无预览缓存)
-        HTTPException(500): Internal processing error. (内部处理错误)
-    """
-    session_data = _require_session(store, request.session_id)
-    cache = _require_preview_cache_fields(
-        session_data,
-        fields={"matched_rgb", "mask_solid"},
-    )
-
-    try:
-        # Extract palette from preview cache
-        palette = extract_color_palette(cache)
-        colors_before = len(palette)
-        matched_rgb: np.ndarray = cache["matched_rgb"]
-        merged_rgb = matched_rgb
-        merge_map = {}
-        quality = 100.0
-        colors_after = colors_before
-        message = "Color merging disabled"
-
-        if request.merge_enable:
-            # Build merge map using ColorMerger
-            merger = ColorMerger(rgb_to_lab_func=_rgb_to_lab)
-            merge_map = merger.build_merge_map(
-                palette,
-                threshold_percent=request.merge_threshold,
-                max_distance=float(request.merge_max_distance),
-            )
-
-            # Apply merging to matched_rgb
-            merged_rgb = merger.apply_color_merging(matched_rgb, merge_map)
-
-            # Calculate quality metric
-            merged_palette = extract_color_palette(
-                {
-                    "matched_rgb": merged_rgb,
-                    "mask_solid": cache["mask_solid"],
-                }
-            )
-            quality = merger.calculate_quality_metric(palette, merged_palette, merge_map)
-            colors_after = len(merged_palette)
-            message = f"Merged {len(merge_map)} colors"
-
-        # Generate preview PNG
-        preview_bytes = _image_to_png_bytes(merged_rgb)
-        preview_id = registry.register_bytes(request.session_id, preview_bytes, "preview_merged.png")
-
-        # Store merge_map in session
-        store.put(request.session_id, "merge_map", merge_map)
-
-    except HTTPException:
-        raise
-    except REPLACE_HANDLED_ERRORS as e:
-        _handle_core_error(e, "Color merging")
-
-    quality_metric = round(quality, 2)
-    log.info(
-        "merge-colors completed",
-        extra={
-            "event": "converter_merge_colors_done",
-            "session_id": request.session_id,
-            "merge_enabled": request.merge_enable,
-            "colors_before": colors_before,
-            "colors_after": colors_after,
-            "merge_map_count": len(merge_map),
-            "quality_metric": quality_metric,
-        },
-    )
-    return MergePreviewResponse(
-        status="ok",
-        message=message,
-        preview_url=f"/api/files/{preview_id}",
-        merge_map=merge_map,
-        quality_metric=quality_metric,
-        colors_before=colors_before,
-        colors_after=colors_after,
     )
 
 

@@ -10,7 +10,7 @@ from typing import Any
 
 from core.errors import MaterialSyncBusyError
 from . import material_files, material_library
-from .measurement import BackingRef, BackingSnapshot, Measurement
+from .measurement import BackingRef, BackingSnapshot, Measurement, Optics
 
 logger = logging.getLogger(__name__)
 
@@ -87,29 +87,30 @@ def _version(snapshot: Json) -> tuple[str, str]:
     return snapshot["id"], snapshot["revision"]
 
 
+def _snapshots(record: Json) -> list[Json]:
+    # Single-side records predate dual captures. An imported binding can reuse both sides.
+    return [record["snapshot"]] if "snapshot" in record else record.get("snapshots", [])
+
+
 def _backings(root: Path) -> dict[tuple[str, str], Json]:
-    """Index immutable sides and attach completed pairs to their original drafts."""
+    """Keep every explicit binding, including earlier pairs after a single-side remeasure."""
     versions = {}
-    pairs = {}
+    bindings = []
     for item in _records(root, "backings") + _records(root, "imported_backings"):
-        snapshot = item["snapshot"]
-        versions[_version(snapshot)] = snapshot
+        snapshots = _snapshots(item)
         ref = item.get("receipt", item).get("backing_ref")
+        for snapshot in snapshots:
+            versions[_version(snapshot)] = {"snapshot": snapshot, "backing_ref": ref, "bindings": []}
         if ref:
+            bindings.append(ref)
+    for ref in bindings:
+        if all(_version(ref[side]) in versions for side in SIDES):
             for side in SIDES:
-                if side == snapshot["side"] or item.get("payload", {}).get("kind") == "backing_pair_create":
-                    pairs[_version(ref[side])] = ref
-    return {
-        key: {
-            "snapshot": snapshot,
-            "backing_ref": (
-                ref if (ref := pairs.get(key))
-                and all(_version(ref[side]) in versions for side in SIDES)
-                else None
-            ),
-        }
-        for key, snapshot in versions.items()
-    }
+                versions[_version(ref[side])]["bindings"].append(ref)
+    for item in versions.values():
+        if item["backing_ref"] not in item["bindings"]:
+            item["backing_ref"] = next(iter(item["bindings"]), None)
+    return versions
 
 
 def list_backings() -> list[Json]:
@@ -119,40 +120,40 @@ def list_backings() -> list[Json]:
                 for item in _backings(root).values()]
 
 
+def _compatible_optics(left: Json, right: Json) -> bool:
+    # Preserve the existing wavelength-grid requirement. Older descriptors omit optional metadata.
+    return left.get("centres_nm") == right.get("centres_nm") and all(
+        left[key] == right[key] for key in Optics.model_fields
+        if left.get(key) is not None and right.get(key) is not None
+    )
+
+
 def _check_pair_optics(pair: Json) -> None:
     white, black = pair["white"], pair["black"]
-    wo, bo = white["optics"], black["optics"]
-    if (
-        len(white["reflectance_ratio"]) != len(black["reflectance_ratio"])
-        or wo.get("channel_kind") != bo.get("channel_kind")
-        or wo.get("geometry") != bo.get("geometry")
-        or wo.get("centres_nm") != bo.get("centres_nm")
-    ):
-        raise ValueError("White and black backing optical channels and geometry must match")
+    if (len(white["reflectance_ratio"]) != len(black["reflectance_ratio"])
+            or not _compatible_optics(white["optics"], black["optics"])):
+        raise ValueError("White and black backing optical channels and descriptors must match")
 
 
 def _resolve(root: Path, ref: BackingRef) -> Json:
     versions = _backings(root)
+    requested = ref.model_dump()
     pair = {}
-    for side, identity in ref.model_dump().items():
+    for side, identity in requested.items():
         item = versions.get(_version(identity))
-        if not item or not item["backing_ref"] or item["snapshot"]["side"] != side:
-            raise ValueError(f"Unknown or incomplete {side} backing version")
+        if not item or requested not in item["bindings"] or item["snapshot"]["side"] != side:
+            raise ValueError(f"Unknown or unpaired {side} backing version")
         pair[side] = item["snapshot"]
     _check_pair_optics(pair)
     return pair
 
 
 def _check_capture_optics(m: Measurement, pair: Json) -> None:
-    ref_optics = pair["white"]["optics"]
+    optics = m.optics.model_dump(exclude_none=True)
     expected_len = len(pair["white"]["reflectance_ratio"])
-    if (
-        m.optics.channel_kind != ref_optics.get("channel_kind")
-        or m.optics.geometry != ref_optics.get("geometry")
-        or m.optics.centres_nm != ref_optics.get("centres_nm")
-        or any(len(obs.reflectance_ratio) != expected_len for obs in m.observations)
-    ):
-        raise ValueError("Capture optical channels and geometry must match the bound backing pair")
+    if (any(not _compatible_optics(optics, anchor["optics"]) for anchor in pair.values())
+            or any(len(obs.reflectance_ratio or obs.transmittance_ratio) != expected_len for obs in m.observations)):
+        raise ValueError("Capture optical channels and descriptors must match the bound backing pair")
 
 
 def import_backings(root: Path, archive: Json) -> list[Path]:
@@ -185,6 +186,10 @@ def import_backings(root: Path, archive: Json) -> list[Path]:
     ref = {side: _identity(normalized_pair[side]) for side in SIDES}
     if ref["white"] == ref["black"]:
         raise ValueError("The white and black backing versions must be distinct")
+    if not missing and ref not in existing[_version(ref["white"])]["bindings"]:
+        binding = _store(root) / "imported_backings" / f"{_hash(ref)}.json"
+        _write(binding, {"backing_ref": ref})
+        return [binding]
     written: list[Path] = []
     try:
         for snapshot in missing:
@@ -209,23 +214,30 @@ def import_backings(root: Path, archive: Json) -> list[Path]:
 
 def _backing_record(root: Path, m: Measurement, record: Json) -> None:
     receipt = record["receipt"]
-    side = m.side
-    if m.target == "backing_remeasure":
+    remeasure = m.target == "backing_remeasure" or (m.target == "backing_calibration" and m.backing_ref)
+    if remeasure:
         pair = _resolve(root, m.backing_ref)
-        backing_id = pair[side]["id"]
+        _check_capture_optics(m, pair)
     else:
-        # Two independent submissions for the same job form one pair.
-        pair = {item["snapshot"]["side"]: item["snapshot"] for item in _records(root, "backings")
+        # A job can supply both sides together or one draft at a time.
+        pair = {snapshot["side"]: snapshot for item in _records(root, "backings")
                 if item["payload"]["kind"] == m.kind and item["payload"]["job_id"] == m.job_id
-                and item["payload"]["source_scope"] == m.source_scope}
-        if side in pair:
+                and item["payload"]["source_scope"] == m.source_scope
+                for snapshot in _snapshots(item)}
+        if pair.keys() & m.backing_anchors.keys():
             raise ValueError("Side already measured, use backing_remeasure")
-        backing_id = _hash([m.source_scope, m.job_id, side])
-    snapshot = BackingSnapshot(
-        id=backing_id, revision=receipt["revision"], side=side, thickness_mm=3.0,
-        reflectance_ratio=m.observations[0].reflectance_ratio, optics=m.optics,
-    ).public_fields()
-    record["snapshot"] = pair[side] = snapshot
+    snapshots = []
+    for side, readings in m.backing_anchors.items():
+        backing_id = pair[side]["id"] if remeasure else _hash([m.source_scope, m.job_id, side])
+        pair[side] = BackingSnapshot(
+            id=backing_id, revision=receipt["revision"], side=side, thickness_mm=3.0,
+            reflectance_ratio=readings, optics=m.optics,
+        ).public_fields()
+        snapshots.append(pair[side])
+    if len(snapshots) == 1:
+        record["snapshot"] = snapshots[0]
+    else:
+        record["snapshots"] = snapshots
     receipt["draft"] = len(pair) == 1
     if not receipt["draft"]:
         _check_pair_optics(pair)
@@ -236,6 +248,10 @@ def _stage_a(fitted: Json) -> Json | None:
     """Accept device fits directly. Raw spectral bands have no implicit RGB mapping."""
     from core.material_lut_synthesis import validate_stage_a_solver_parameters
 
+    if fitted.get("parameter_model", "stage_a_rgb").lower() != "stage_a_rgb":
+        return None
+    if fitted.get("color_space", "linear_srgb").lower() not in ("linear_srgb", "linear_rgb"):
+        return None
     if "parameters" in fitted:
         params = fitted
     elif all(key in fitted for key in ("E", "k", "C0")):
@@ -268,9 +284,20 @@ def _recover_pending_material_writes(root: Path) -> set[Path]:
             marker_path.unlink(missing_ok=True)
             continue
         directory = root / marker["directory_name"]
-        backup_path = directory / marker["backup_key"]
         stage_path = directory / marker["stage_file"]
         archive_path = directory / "material.json"
+        if marker["backup_key"] is None:
+            # A new publication has no previous state. Remove only its own uncommitted files.
+            if ((archive_path.exists() and _hash(_read(archive_path)) != marker["archive_hash"])
+                    or (stage_path.exists() and _hash(_read(stage_path)) != marker["stage_hash"])):
+                blocked.add(directory.resolve())
+                continue
+            archive_path.unlink(missing_ok=True)
+            stage_path.unlink(missing_ok=True)
+            material_files._invalidate_material_library_cache(root)
+            marker_path.unlink(missing_ok=True)
+            continue
+        backup_path = directory / marker["backup_key"]
         if not backup_path.is_file():
             # Older versions could remove the backup just after restoring both files.
             try:
@@ -361,13 +388,8 @@ def _save_material(root: Path, m: Measurement, record: Json, params: Json, pair:
     if old:
         _write(backup, {"archive": old, "parameters": _read(stage_path)})
         receipt["backup_key"] = backup.relative_to(directory).as_posix()
-        _write(pending_marker, {
-            "record_id": receipt["record_id"],
-            "payload_hash": receipt["payload_hash"],
-            "directory_name": rel_dir,
-            "stage_file": stage_rel,
-            "backup_key": receipt["backup_key"],
-        })
+    elif stage_path.exists():
+        raise OSError("Cannot replace untracked material parameters")
 
     fitted = m.fitted or {}
     archive = {
@@ -389,17 +411,20 @@ def _save_material(root: Path, m: Measurement, record: Json, params: Json, pair:
     else:
         archive.pop("backing_snapshot", None)
         archive.pop("backing_ref", None)
+    marker = {
+        "record_id": receipt["record_id"], "payload_hash": receipt["payload_hash"],
+        "directory_name": rel_dir, "stage_file": stage_rel, "backup_key": receipt.get("backup_key"),
+    }
+    if not old:
+        marker.update(stage_hash=_hash(params), archive_hash=_hash(archive))
+    _write(pending_marker, marker)
     try:
         _write(stage_path, params)
         _write(path, archive)
         _write(receipt_path, record)
     except OSError:
         try:
-            if old:
-                _recover_pending_material_writes(root)
-            else:
-                path.unlink(missing_ok=True)
-                stage_path.unlink(missing_ok=True)
+            _recover_pending_material_writes(root)
         except OSError:
             pass
         raise
@@ -431,7 +456,7 @@ def submit_measurement(payload: Json) -> Json:
             receipt = {**identity, "status": "stored", "record_id": key, "revision": digest, "target": m.target}
             record = {"receipt": receipt, "payload": payload}
             collection = m.target
-            if m.target in ("backing_pair_create", "backing_remeasure"):
+            if m.target in ("backing_calibration", "backing_pair_create", "backing_remeasure"):
                 collection = "backings"
                 _backing_record(root, m, record)
             elif m.target == "material_capture":
@@ -444,7 +469,7 @@ def submit_measurement(payload: Json) -> Json:
                 else:
                     return _save_material(root, m, record, params, pair, blocked)
             elif m.target == "recipe_validation" and m.backing_ref:
-                _resolve(root, m.backing_ref)
+                _check_capture_optics(m, _resolve(root, m.backing_ref))
             _write(_store(root) / collection / f"{key}.json", record)
             return receipt
     except (OSError, MaterialSyncBusyError, json.JSONDecodeError):

@@ -97,6 +97,7 @@ vi.mock("../studio/StudioWorkspacePage", () => ({
 vi.mock("../components/widget/TabNavBar", () => ({
   default: () => null,
   hasSubTabs: () => false,
+  isWorkshopPluginTab: (tab: string) => tab.startsWith("workshop-plugin:"),
 }));
 vi.mock("../components/widget/SubTabBar", () => ({ default: () => null }));
 

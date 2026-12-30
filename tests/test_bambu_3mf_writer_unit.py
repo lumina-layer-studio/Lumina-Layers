@@ -2852,7 +2852,7 @@ class TestAnycubicWriterMetadata:
             "bottom_shell_layers;"
         )
 
-    def test_orca_registry_u1_rejects_eight_slots_for_four_physical_tools(
+    def test_orca_registry_u1_supports_eight_slots_with_four_physical_tools(
         self, tmp_path: Path
     ) -> None:
         output = tmp_path / "snapmaker-u1-orca-registry-8c.3mf"
@@ -2867,14 +2867,31 @@ class TestAnycubicWriterMetadata:
         )
         _add_8c_meshes(writer)
 
-        with pytest.raises(
-            NativeMaterialSelectionError, match="Selected 8 material slots for 4 physical tools",
-        ) as exc:
-            writer.export()
+        assert writer.export() == str(output)
 
-        issue, = exc.value.material_selection["issues"]
-        assert issue["code"] == "tool_capacity_exceeded"
-        assert not output.exists()
+        with zipfile.ZipFile(output) as package:
+            project = json.loads(package.read("Metadata/project_settings.config"))
+            model = ET.fromstring(package.read("Metadata/model_settings.config"))
+            slice_info = ET.fromstring(package.read("Metadata/slice_info.config"))
+
+        for key in ("filament_settings_id", "filament_colour", "filament_type", "filament_vendor"):
+            assert len(project[key]) == 8
+        assert len(project["nozzle_temperature"]) == 16
+        assert len(project["flush_volumes_vector"]) == 16
+        assert len(project["flush_volumes_matrix"]) == len(project["flush_volumes_vector"]) ** 2
+        for key in ("nozzle_diameter", "extruder_colour", "extruder_offset"):
+            assert len(project[key]) == 4
+        assert project["single_extruder_multi_material"] == "0"
+        assert project["enable_prime_tower"] == "1"
+        assert float(project["prime_tower_width"]) > 0
+        assert len(project["wipe_tower_x"]) == 1
+        assert len(project["wipe_tower_y"]) == 1
+        extruders = {
+            int(item.attrib["value"])
+            for item in model.findall(".//metadata[@key='extruder']")
+        }
+        assert extruders == set(range(1, 9))
+        assert slice_info.find("./header") is not None
 
     def test_snapmaker_orca_registry_u1_uses_snapmaker_orca_filament_metadata(
         self, tmp_path

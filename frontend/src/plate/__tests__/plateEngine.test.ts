@@ -11,12 +11,12 @@ import {
 import { computeObjectPreviewSignature } from "../platePreview";
 import { ProjectEditorBridge, type EditorInput } from "../editorBridge";
 import { ProjectAssets } from "../importFiles";
-import { splitConverterSettings } from "../converterSettings";
+import { joinConverterSettings, splitConverterSettings, syncPlatePresetSettings } from "../converterSettings";
 import { exportConverterRecipe } from "../../recipe/exportRecipe";
 import { DEFAULT_STATE } from "../../stores/converter";
 import { DEFAULT_SETTINGS } from "../../stores/settingsStore";
 import { buildGenerateParams, buildPreviewParams } from "../../stores/converter/requests";
-import { buildConversionSourceParams } from "../../stores/converter/sources";
+import { buildConversionSourceParams, buildMaterialSourceParams } from "../../stores/converter/sources";
 import type { ObjectDocument, PlatePlan, SourceAsset } from "../types";
 
 function makePlate(): PlatePlan {
@@ -67,6 +67,32 @@ function makeObject(id: string, sourceId: string, name: string): ObjectDocument 
 }
 
 describe("frontend/src/plate engine", () => {
+  it("preserves the migrated CAM16-UCS tolerance across shared plate recipes and requests", () => {
+    const state = { ...DEFAULT_STATE, source_version: "material" as const };
+    const settings = { ...DEFAULT_SETTINGS, materialCam16UcsTolerance: 0 };
+    const recipe = exportConverterRecipe(state, settings);
+    expect(recipe.source?.material_cam16_ucs_tolerance).toBe(0);
+    const legacySource = { ...recipe.source!, material_delta_e00_tolerance: 0 };
+    delete legacySource.material_cam16_ucs_tolerance;
+    const { plate, object } = splitConverterSettings({ ...recipe, source: legacySource });
+    expect(plate.source).toHaveProperty("material_cam16_ucs_tolerance", 0);
+    expect(plate.source).not.toHaveProperty("material_delta_e00_tolerance");
+    const documentObject = {
+      ...makeObject("one", "s", "one"),
+      converterSettings: { ...object, heightmapAssetId: null, workshopSource: null },
+    };
+    const plan = { ...makePlate(), converterSettings: plate };
+    expect(joinConverterSettings(documentObject, plan).source?.material_cam16_ucs_tolerance).toBe(0);
+    const updated = syncPlatePresetSettings(plate, { ...settings, materialCam16UcsTolerance: 1.5 }, state)!;
+    expect(updated.source?.material_cam16_ucs_tolerance).toBe(1.5);
+    const joined = joinConverterSettings(documentObject, { ...plan, converterSettings: updated });
+    expect(joined.source).not.toHaveProperty("material_delta_e00_tolerance");
+    const params = buildMaterialSourceParams(state, { ...settings, materialCam16UcsTolerance: joined.source!.material_cam16_ucs_tolerance! });
+    expect(params.material_cam16_ucs_tolerance).toBe(1.5);
+    expect(params).not.toHaveProperty("material_delta_e00_tolerance");
+    expect(() => splitConverterSettings({ ...recipe, source: { ...legacySource, material_cam16_ucs_tolerance: 1 } })).toThrow(/conflicting/);
+  });
+
   it("resolves global defaults, object overrides, and restores inheritance", () => {
     const base = createProject("p1", "Test Plate", makePlate());
     const src = makeSource("s1", "photo.png");

@@ -154,6 +154,65 @@ describe("detectSlicers", () => {
     expect(useSlicerStore.getState().selectedSlicerId).toBeNull();
   });
 
+  it("默认 Bambu Studio 未安装但本机装有 OrcaSlicer 等切片软件时自动选中首选已装软件", async () => {
+    mockDetect.mockResolvedValue({
+      slicers: [
+        { id: "anycubic_slicer_next", display_name: "Anycubic Slicer Next", exe_path: null },
+        { id: "orca_slicer", display_name: "OrcaSlicer", exe_path: null },
+      ],
+    });
+
+    await useSlicerStore.getState().detectSlicers();
+
+    expect(useSlicerStore.getState().selectedSlicerId).toBe("orca_slicer");
+    expect(useSettingsStore.getState().slicerSoftware).toBe("BambuStudio");
+  });
+
+  it("无 Bambu Studio 且有 OrcaSlicer 时启动目标可回退且不改写用户已选 Bambu 导出格式", async () => {
+    useSettingsStore.setState({
+      ...DEFAULT_SETTINGS,
+      slicerSoftware: "BambuStudio",
+      lastSlicerId: "bambu_studio",
+      deviceProfileId: "BambuStudio:bbl:bambu-lab-h2d:0.4",
+    });
+    mockDetect.mockResolvedValue({
+      slicers: [
+        { id: "orca_slicer", display_name: "OrcaSlicer", exe_path: null },
+      ],
+    });
+
+    await useSlicerStore.getState().detectSlicers();
+
+    expect(useSlicerStore.getState().selectedSlicerId).toBe("orca_slicer");
+    expect(useSettingsStore.getState().slicerSoftware).toBe("BambuStudio");
+    expect(useSettingsStore.getState().lastSlicerId).toBe("bambu_studio");
+    expect(useSettingsStore.getState().deviceProfileId).toBe(
+      "BambuStudio:bbl:bambu-lab-h2d:0.4",
+    );
+  });
+
+  it("启动时探测早于设置水合不覆盖用户已保存的 PrusaSlicer 偏好", async () => {
+    useSettingsStore.setState({
+      ...DEFAULT_SETTINGS,
+      slicerSoftware: "BambuStudio",
+      lastSlicerId: "",
+    });
+    mockDetect.mockResolvedValue({
+      slicers: [
+        { id: "orca_slicer", display_name: "OrcaSlicer", exe_path: null },
+        { id: "prusa_slicer", display_name: "PrusaSlicer", exe_path: null },
+      ],
+    });
+
+    await useSlicerStore.getState().detectSlicers();
+
+    expect(useSettingsStore.getState().slicerSoftware).toBe("BambuStudio");
+    useSettingsStore.getState().hydrateDeviceSettingsFromBackend({
+      slicer_software: "PrusaSlicer",
+    });
+    expect(useSettingsStore.getState().slicerSoftware).toBe("PrusaSlicer");
+  });
+
   it("合并已保存的手动切片软件路径", async () => {
     useSettingsStore.setState({
       ...DEFAULT_SETTINGS,

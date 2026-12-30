@@ -246,3 +246,38 @@ def test_vector_glb_preview_guards_pixel_and_coverage_union_against_geos_excepti
     assert glb_preview._polygonize_preview_classification(
         mask, component=component, x_offset=0, y_offset=0, coord_scale=1.0,
     ) is None
+
+
+def test_coalesce_unmerged_slabs_parallel_matches_serial_union_bytes(monkeypatch):
+    import numpy as np
+
+    slabs = {
+        "Red": {
+            "mat_id": 1,
+            "slabs": [
+                {"geometry": shapely.box(0, 0, 2, 2), "z_offset": 0.0, "height": 0.08},
+                {"geometry": shapely.box(1, 1, 3, 3), "z_offset": 0.0, "height": 0.08},
+                {"geometry": shapely.box(4, 0, 5, 1), "z_offset": 0.08, "height": 0.08},
+                {"geometry": shapely.box(4, 1, 6, 2), "z_offset": 0.08, "height": 0.08},
+            ],
+        }
+    }
+    monkeypatch.setattr(
+        "core.system_capacity.get_effective_cpu_capacity",
+        lambda: SimpleNamespace(effective_cpu_count=1),
+    )
+    serial = vector_engine._coalesce_unmerged_slabs(slabs)
+    monkeypatch.setattr(
+        "core.system_capacity.get_effective_cpu_capacity",
+        lambda: SimpleNamespace(effective_cpu_count=4),
+    )
+    parallel = vector_engine._coalesce_unmerged_slabs(slabs)
+    assert list(serial) == list(parallel) == ["Red"]
+    assert len(serial["Red"]["slabs"]) == len(parallel["Red"]["slabs"]) == 2
+    for left, right in zip(serial["Red"]["slabs"], parallel["Red"]["slabs"], strict=True):
+        assert left["z_offset"] == right["z_offset"]
+        assert left["height"] == right["height"]
+        np.testing.assert_array_equal(
+            shapely.get_coordinates(left["geometry"]),
+            shapely.get_coordinates(right["geometry"]),
+        )

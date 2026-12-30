@@ -7,7 +7,7 @@ import errno
 import os
 from pathlib import Path
 import shutil
-import tempfile
+import uuid
 from typing import TYPE_CHECKING
 
 from api.structured_logging import get_logger
@@ -58,11 +58,13 @@ def write_3mf_document(
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         stage = "mkstemp"
-        descriptor, temporary_name = tempfile.mkstemp(dir=target.parent, prefix=".lumina-3mf-", suffix=".tmp")
-        temporary = Path(temporary_name)
-        os.close(descriptor)
-        stage = "write"
-        n3mf.write_to_file(str(temporary), document, options)
+        candidate = target.with_name(f".lumina-3mf-{uuid.uuid4().hex}.tmp")
+        with candidate.open("xb") as stream:
+            temporary = candidate
+            stage = "write"
+            data = n3mf.write_to_buffer(document, options)
+            if not data or stream.write(data) != len(data):
+                raise OSError(errno.EIO, "Empty or incomplete 3MF archive")
         stage = "replace"
         os.replace(temporary, target)
     except OSError as exc:

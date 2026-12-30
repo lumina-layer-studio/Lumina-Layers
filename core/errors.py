@@ -151,6 +151,22 @@ class MaterialRegistryPackageError(CoreValidationError, ValueError):
         self.error_type = "material_registry_package_invalid"
 
 
+class MaterialRegistryNotFoundError(CoreError, RuntimeError):
+    def __init__(
+        self,
+        detail: str = "远端没有找到该耗材或目录条目。请刷新耗材目录后重试。 / The remote material or catalog entry was not found. Refresh the material catalog and try again.",
+    ) -> None:
+        super().__init__(detail, "material_registry_package_not_found")
+
+
+class MaterialRegistryUnavailableError(CoreError, RuntimeError):
+    def __init__(
+        self,
+        detail: str = "远端耗材服务暂时不可用。请稍后重试。 / The remote material service is temporarily unavailable. Try again later.",
+    ) -> None:
+        super().__init__(detail, "material_registry_unavailable")
+
+
 class CoatingLayerHeightError(CoreValidationError):
     """The selected nozzle cannot divide the requested film into printable layers."""
 

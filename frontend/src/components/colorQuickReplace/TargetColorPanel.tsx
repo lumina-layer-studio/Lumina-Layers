@@ -9,7 +9,7 @@ import { useI18n } from "../../i18n/context";
 import Button from "../ui/Button";
 import { cx, compactFieldClass, groupHeaderClass, wellPadClass } from "../ui/panelPrimitives";
 import { InImageBadge, RecipeLayerChips } from "./SimilarRecipeList";
-import { deltaEQualityKey, type RecipeChannel } from "./recipeSuggestionUtils";
+import { matchQualityKey, type RecipeChannel } from "./recipeSuggestionUtils";
 
 const MAX_IMAGE_SWATCHES = 32;
 
@@ -170,7 +170,7 @@ export default function TargetColorPanel({
               </span>
               <div className="flex min-w-0 flex-col gap-1 text-[11px]">
                 <span className="flex flex-wrap items-center gap-1.5 font-mono text-slate-700 dark:text-slate-200">
-                  {nearest.hex} · {t("quick_replace_delta_e_value").replace("{value}", nearest.delta_e00.toFixed(1))} · {t(deltaEQualityKey(nearest.delta_e00))}
+                  {nearest.hex} · {t("quick_replace_cam16_ucs_value").replace("{value}", nearest.cam16_ucs_distance.toFixed(1))} · {t(matchQualityKey(nearest.cam16_ucs_distance))}
                   {nearest.in_image && <InImageBadge />}
                 </span>
                 <RecipeLayerChips recipe={nearest.recipe} channels={channels} />

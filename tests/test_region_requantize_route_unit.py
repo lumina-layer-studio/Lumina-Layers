@@ -254,6 +254,15 @@ def test_requantize_writes_glb_max_meshes_above_default(patched_dependencies):
     量化后 cap 必须 ≥ matched_rgb 真实唯一色数，否则 GLB 合并会丢色。
     """
     client, session_id, store = patched_dependencies
+    store.put(session_id, "hue_weight", 0.7)
+    store.put(session_id, "chroma_gate", 0.0)
+    hue_options = []
+
+    class HueSolver(_FakeSolverCache):
+        def lookup(self, target_srgb, materials, *, hue_weight, chroma_gate):
+            hue_options.append((hue_weight, chroma_gate))
+            return super().lookup(target_srgb, materials)
+
     schedule_calls: list[tuple[str, dict]] = []
 
     def _capture_schedule(sid, _store, _registry, cache):
@@ -268,7 +277,7 @@ def test_requantize_writes_glb_max_meshes_above_default(patched_dependencies):
         return_value=[],
     ), patch(
         "api.routers.converter.replace.load_material_solver_cache_with_fallback",
-        return_value=(_FakeSolverCache(), 64),
+        return_value=(HueSolver(), 64),
     ), patch(
         "api.routers.converter.replace._sync_material_matrix_after_rgb_change",
         # Real sync requires solving against materials — bypass it
@@ -292,6 +301,7 @@ def test_requantize_writes_glb_max_meshes_above_default(patched_dependencies):
         )
 
     assert resp.status_code == 200, resp.text
+    assert hue_options == [(0.7, 0.0)]
 
     cache = store.get(session_id)["preview_cache"]
     # The fake solver returns a unique colour per input, so the in-region

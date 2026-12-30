@@ -61,14 +61,17 @@ _RECONSTRUCTABLE_LUT_COUNTS = frozenset({32, 1024, 1296, 2468, 2738})
 _LEGACY_LUT_MIGRATION_PATH = resource_path("assets/legacy-lut-migration.json")
 
 
-def _looks_like_missing_keyed_stacks(stacks: object, color_count: int) -> bool:
+def _missing_standard_stacks(stacks: object, color_count: int) -> bool:
     if color_count not in _RECONSTRUCTABLE_LUT_COUNTS:
         return False
-    if not isinstance(stacks, np.ndarray):
-        return False
-    if stacks.ndim != 2 or stacks.shape[0] != color_count or stacks.shape[1] <= 0:
-        return False
-    return bool(np.all(stacks < 0))
+    if stacks is None or (isinstance(stacks, np.ndarray) and stacks.size == 0):
+        return True
+    return bool(
+        isinstance(stacks, np.ndarray)
+        and stacks.ndim == 2
+        and stacks.shape[0] == color_count
+        and np.all(stacks < 0)
+    )
 
 
 def _resolve_native_base_channel_idx(
@@ -636,6 +639,14 @@ class LUTManager:
                 return "6-Color (RYBWGK 1296)" if "RYBW" in mode else "6-Color (CMYWGK 1296)"
         return mode
 
+    @classmethod
+    def _standard_mode_from_palette(cls, count: int, data: dict[str, Any]) -> str | None:
+        if count == 1024:
+            return cls._detect_variant_from_palette(data, "4-Color")
+        if count == 1296:
+            return cls._detect_variant_from_palette(data, "6-Color")
+        return cls._JSON_SIZE_TO_MODE.get(count)
+
     @staticmethod
     def _infer_color_mode_from_json(file_path: str) -> str:
         """Infer color mode from JSON file content (lightweight read, no numpy).
@@ -686,13 +697,11 @@ class LUTManager:
             count = 0
 
         # 对于有歧义的数量，通过 palette 名称区分变体
-        if count == 1024 and isinstance(data, dict):
-            return LUTManager._detect_variant_from_palette(data, "4-Color")
-        if count == 1296 and isinstance(data, dict):
-            return LUTManager._detect_variant_from_palette(data, "6-Color")
-
-        # 无歧义的数量直接映射
-        mode = LUTManager._JSON_SIZE_TO_MODE.get(count)
+        mode = (
+            LUTManager._standard_mode_from_palette(count, data)
+            if isinstance(data, dict)
+            else LUTManager._JSON_SIZE_TO_MODE.get(count)
+        )
         if mode:
             return mode
 
@@ -1161,30 +1170,14 @@ class LUTManager:
             return np.asarray(rows, dtype=np.int32)
 
         if color_count == 1296:
-            from core.calibration import get_top_1296_colors
+            from core.calibration import smart_6color_stacks
 
-            rows = [
-                convert_recipe_between_orders(row, "Bottom2Top", "Top2Bottom")
-                for row in get_top_1296_colors()
-            ]
-            return np.asarray(rows[:color_count], dtype=np.int32)
+            return smart_6color_stacks()
 
         if color_count == 2468:
-            from core.calibration import select_extended_1444_colors
+            from core.calibration import extended_5color_stacks
 
-            base_5layer = [
-                tuple(
-                    convert_recipe_between_orders(
-                        [index // 4**pos % 4 for pos in range(5)],
-                        "Bottom2Top",
-                        "Top2Bottom",
-                    )
-                )
-                for index in range(1024)
-            ]
-            rows: list[tuple[int, ...]] = [(-1,) + row for row in base_5layer]
-            rows.extend(tuple(row) for row in select_extended_1444_colors(base_5layer))
-            return np.asarray(rows[:color_count], dtype=np.int32)
+            return extended_5color_stacks()
 
         if color_count == 2738:
             from config import get_asset_path
@@ -1911,6 +1904,9 @@ class LUTManager:
         metadata = LUTMetadata.from_dict(data)
         metadata.color_mode = cls._canonicalize_legacy_color_mode(metadata.color_mode, data)
 
+        if not metadata.color_mode:
+            metadata.color_mode = cls._standard_mode_from_palette(len(data.get("entries", [])), data)
+
         # If palette is empty, infer defaults
         if not metadata.palette:
             _log.warning(
@@ -1921,7 +1917,7 @@ class LUTManager:
                     "display_name": display_name,
                 },
             )
-            default_meta = cls.infer_default_metadata(display_name, file_path, 0)
+            default_meta = cls.infer_default_metadata(display_name, file_path, 0, metadata.color_mode)
             metadata.palette = default_meta.palette
 
         # Build name→index mapping for recipe resolution
@@ -2079,7 +2075,7 @@ class LUTManager:
             stacks = np.array(normalized_stacks, dtype=np.int32)
         else:
             stacks = None
-        if _looks_like_missing_keyed_stacks(stacks, rgb.reshape(-1, 3).shape[0]):
+        if _missing_standard_stacks(stacks, rgb.reshape(-1, 3).shape[0]):
             stacks = None
         if stacks is not None and len(stack_recipe_widths) == len(stacks_list):
             metadata.extensions["stack_recipe_widths"] = stack_recipe_widths
@@ -2760,7 +2756,7 @@ class LUTManager:
 
         rgb = np.array(rgb_list, dtype=np.uint8) if rgb_list else np.zeros((0, 3), dtype=np.uint8)
         stacks = np.array(stacks_list, dtype=np.int32) if stacks_list else None
-        if _looks_like_missing_keyed_stacks(stacks, rgb.reshape(-1, 3).shape[0]):
+        if _missing_standard_stacks(stacks, rgb.reshape(-1, 3).shape[0]):
             stacks = None
 
         metadata = LUTMetadata(
@@ -2828,24 +2824,29 @@ class LUTManager:
             metadata = cls.infer_default_metadata(display_name, file_path, 0)
             return rgb, None, metadata
 
-        rgb = npz.get("rgb", np.zeros((0, 3), dtype=np.uint8))
-        stacks = None
-        if "stacks" in npz:
-            try:
-                stacks = npz["stacks"]
-            except ValueError as exc:
-                if "Object arrays cannot be loaded" not in str(exc):
-                    raise
-                stacks = np.full((len(rgb), 5), -1, dtype=int)
+        with npz:
+            rgb = npz.get("rgb", np.zeros((0, 3), dtype=np.uint8))
+            stacks = None
+            if "stacks" in npz.files:
+                try:
+                    stacks = npz["stacks"]
+                except ValueError as exc:
+                    if "Object arrays cannot be loaded" not in str(exc):
+                        raise
+                    stacks = np.full((len(rgb), 5), -1, dtype=int)
 
-        # Parse metadata_json if present
-        metadata_json_str = None
-        if "metadata_json" in npz:
-            try:
-                metadata_json_str = str(npz["metadata_json"])
-            except Exception:
-                pass
+            metadata_json_str = None
+            if "metadata_json" in npz.files:
+                try:
+                    metadata_json_str = str(npz["metadata_json"])
+                except ValueError:
+                    pass
 
+        color_count = rgb.reshape(-1, 3).shape[0]
+        if _missing_standard_stacks(stacks, color_count):
+            stacks = None
+
+        meta_dict = {}
         if metadata_json_str:
             try:
                 meta_dict = json.loads(metadata_json_str)
@@ -2861,9 +2862,19 @@ class LUTManager:
                         "error_message": str(e),
                     },
                 )
-                metadata = cls.infer_default_metadata(display_name, file_path, len(rgb))
+                meta_dict = {}
+                metadata = cls.infer_default_metadata(display_name, file_path, color_count)
         else:
-            metadata = cls.infer_default_metadata(display_name, file_path, len(rgb))
+            metadata = cls.infer_default_metadata(display_name, file_path, color_count)
+
+        if stacks is None and color_count in _RECONSTRUCTABLE_LUT_COUNTS:
+            if not metadata.color_mode or metadata.color_mode == "Merged":
+                metadata.color_mode = cls._standard_mode_from_palette(color_count, meta_dict)
+            if not meta_dict or not metadata.palette:
+                inferred = cls.infer_default_metadata(
+                    display_name, file_path, color_count, metadata.color_mode
+                )
+                metadata.palette = inferred.palette
 
         return rgb, stacks, metadata
 

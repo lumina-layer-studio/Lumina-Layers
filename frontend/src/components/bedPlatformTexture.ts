@@ -12,10 +12,31 @@ const BED_CORNER_BRANDING_BOTTOM_INSET_MM = 24;
 
 export const BED_SURFACE_MARGIN_PX = 4;
 export const BED_OUTER_RADIUS_MM = 8;
-export const LUMINA_BED_MARK_URL = "./favicon.ico";
+export const LUMINA_BED_MARK_URL = "./lumina-mark.png";
 
-const LUMINA_MARK_ASPECT_RATIO = 310 / 424;
+/**
+ * Exact non-transparent glyph bounds of the untouched official 512x512 Lumina mark
+ * (electron/assets/icon.png -> frontend/public/lumina-mark.png).
+ */
+export const LUMINA_MARK_CONTENT_BOX = {
+  sourceWidth: 512,
+  sourceHeight: 512,
+  x: 99,
+  y: 41,
+  width: 310,
+  height: 424,
+} as const;
+
+const LUMINA_MARK_ASPECT_RATIO =
+  LUMINA_MARK_CONTENT_BOX.width / LUMINA_MARK_CONTENT_BOX.height;
 const BED_SURFACE_BORDER_WIDTH_PX = 2;
+
+export interface BedUvBounds {
+  minU: number;
+  minV: number;
+  maxU: number;
+  maxV: number;
+}
 
 export interface BedTextureLayout {
   pixelsPerMm: number;
@@ -43,7 +64,13 @@ export interface BedTextureLayout {
     watermarkYpx: number;
     watermarkWidthPx: number;
     watermarkHeightPx: number;
+    footerMarkXpx: number;
+    footerMarkYpx: number;
+    footerMarkWidthPx: number;
+    footerMarkHeightPx: number;
+    wordmarkXpx: number;
     wordmarkCenterPx: number;
+    centerLogoUvBounds: BedUvBounds;
     dimensionRightPx: number;
     fontSizePx: number;
   };
@@ -75,9 +102,12 @@ export interface BedTextureSvgOptions {
   heightMm: number;
   colors: BedTextureColors;
   gridVisible: boolean;
+  isDark?: boolean;
   luminaMarkDataUrl: string | null;
+  luminaMarkImage?: HTMLImageElement | null;
   slicerLogoDataUrl: string | null;
   slicerLogoAspectRatio: number;
+  omitCanvasBranding?: boolean;
 }
 
 export interface BedTextureLoadRequest {
@@ -85,23 +115,179 @@ export interface BedTextureLoadRequest {
   cancel: () => void;
 }
 
-/** Load one SVG bed texture without exposing it before its image is ready. */
+function getSilkscreenOpacities(isDark: boolean): {
+  markOpacity: number;
+  footerMarkOpacity: number;
+  footerTextOpacity: number;
+  slicerOpacity: number;
+} {
+  return isDark
+    ? {
+        markOpacity: 0.7,
+        footerMarkOpacity: 0.72,
+        footerTextOpacity: 0.72,
+        slicerOpacity: 0.55,
+      }
+    : {
+        markOpacity: 0.62,
+        footerMarkOpacity: 0.65,
+        footerTextOpacity: 0.72,
+        slicerOpacity: 0.55,
+      };
+}
+
+function isDarkHexColor(hex: string): boolean {
+  if (!/^#[0-9a-f]{6}$/i.test(hex)) return false;
+  const r = Number.parseInt(hex.slice(1, 3), 16);
+  const g = Number.parseInt(hex.slice(3, 5), 16);
+  const b = Number.parseInt(hex.slice(5, 7), 16);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b < 128;
+}
+
+function waitForDocumentFonts(): Promise<void> {
+  if (typeof document === "undefined" || !("fonts" in document) || !document.fonts?.ready) {
+    return Promise.resolve();
+  }
+  return Promise.race([
+    document.fonts.ready.then(() => undefined).catch(() => undefined),
+    new Promise<void>((resolve) => setTimeout(resolve, 600)),
+  ]);
+}
+
+function tryCreateRasterCanvas(
+  width: number,
+  height: number,
+): { canvas: HTMLCanvasElement; context: CanvasRenderingContext2D } | null {
+  if (typeof document === "undefined") return null;
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d");
+    if (!context) return null;
+    return { canvas, context };
+  } catch {
+    return null;
+  }
+}
+
+function drawCanvasBranding(
+  context: CanvasRenderingContext2D,
+  options: BedTextureSvgOptions,
+  layout: BedTextureLayout,
+  raster: BedTextureRasterSize,
+): void {
+  const { branding } = layout;
+  const scale = raster.rasterScale;
+  const isDark = options.isDark ?? isDarkHexColor(options.colors.bedInner);
+  const opacities = getSilkscreenOpacities(isDark);
+
+  context.save();
+  context.imageSmoothingEnabled = true;
+  context.imageSmoothingQuality = "high";
+
+  // 1. Centered authentic official L mark only, composited transparently right over the intact grid.
+  if (options.luminaMarkImage) {
+    const img = options.luminaMarkImage;
+    const nw = img.naturalWidth || img.width;
+    const nh = img.naturalHeight || img.height;
+    const useOfficialCrop =
+      nw === LUMINA_MARK_CONTENT_BOX.sourceWidth &&
+      nh === LUMINA_MARK_CONTENT_BOX.sourceHeight;
+    const sx = useOfficialCrop ? LUMINA_MARK_CONTENT_BOX.x : 0;
+    const sy = useOfficialCrop ? LUMINA_MARK_CONTENT_BOX.y : 0;
+    const sw = useOfficialCrop ? LUMINA_MARK_CONTENT_BOX.width : nw;
+    const sh = useOfficialCrop ? LUMINA_MARK_CONTENT_BOX.height : nh;
+
+    if (sw > 0 && sh > 0) {
+      // Center silkscreen L mark
+      context.save();
+      context.globalAlpha = opacities.markOpacity;
+      context.drawImage(
+        img,
+        sx,
+        sy,
+        sw,
+        sh,
+        branding.watermarkXpx * scale,
+        branding.watermarkYpx * scale,
+        branding.watermarkWidthPx * scale,
+        branding.watermarkHeightPx * scale,
+      );
+      context.restore();
+
+      // Bottom-left footer small official L mark (balanced with right-side slicer logo height)
+      context.save();
+      context.globalAlpha = opacities.footerMarkOpacity;
+      context.drawImage(
+        img,
+        sx,
+        sy,
+        sw,
+        sh,
+        branding.footerMarkXpx * scale,
+        branding.footerMarkYpx * scale,
+        branding.footerMarkWidthPx * scale,
+        branding.footerMarkHeightPx * scale,
+      );
+      context.restore();
+    }
+  }
+
+  // 2. Original footer bar: bottom-left "Lumina Studio" (MiSans Semibold) + bottom-right dimensions (MiSans Medium).
+  context.save();
+  const footerFontPx = branding.fontSizePx * scale;
+  context.globalAlpha = opacities.footerTextOpacity;
+  context.fillStyle = options.colors.bedBrand;
+  context.textBaseline = "alphabetic";
+
+  context.font = `600 ${footerFontPx}px "MiSans", sans-serif`;
+  if ("letterSpacing" in context) {
+    (context as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing =
+      `${(-0.01 * footerFontPx).toFixed(2)}px`;
+  }
+  context.textAlign = "left";
+  context.fillText(
+    branding.wordmark,
+    branding.wordmarkXpx * scale,
+    branding.baselinePx * scale,
+  );
+
+  context.font = `500 ${footerFontPx}px "MiSans", sans-serif`;
+  if ("letterSpacing" in context) {
+    (context as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = "0px";
+  }
+  context.textAlign = "right";
+  context.fillText(
+    branding.dimensionLabel,
+    branding.dimensionRightPx * scale,
+    branding.dimensionBaselinePx * scale,
+  );
+  context.restore();
+
+  context.restore();
+}
+
+/** Load one SVG+Canvas bed texture without exposing it before fonts and artwork are ready. */
 export function createBedTextureRequest(
   options: BedTextureSvgOptions,
 ): BedTextureLoadRequest {
-  const image = new Image();
-  const texture = new THREE.Texture(image);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.magFilter = THREE.LinearFilter;
-  texture.minFilter = THREE.LinearMipmapLinearFilter;
-  texture.generateMipmaps = true;
-  texture.anisotropy = 4;
+  const layout = computeBedTextureLayout(options.widthMm, options.heightMm);
+  const raster = computeBedTextureRasterSize(options.widthMm, options.heightMm);
+  const rasterCanvas = tryCreateRasterCanvas(
+    raster.rasterWidthPx,
+    raster.rasterHeightPx,
+  );
 
+  const image = new Image();
+  let texture: THREE.Texture | null = null;
   let settled = false;
+  let cancelled = false;
   let resolveReady!: (value: THREE.Texture | null) => void;
   const ready = new Promise<THREE.Texture | null>((resolve) => {
     resolveReady = resolve;
   });
+
   const cleanup = () => {
     image.removeEventListener("load", handleLoad);
     image.removeEventListener("error", handleError);
@@ -112,25 +298,57 @@ export function createBedTextureRequest(
     cleanup();
     resolveReady(value);
   };
+
+  const configureTexture = (next: THREE.Texture): THREE.Texture => {
+    next.colorSpace = THREE.SRGBColorSpace;
+    next.magFilter = THREE.LinearFilter;
+    next.minFilter = THREE.LinearMipmapLinearFilter;
+    next.generateMipmaps = true;
+    next.anisotropy = 4;
+    next.needsUpdate = true;
+    return next;
+  };
+
   const handleLoad = () => {
-    texture.needsUpdate = true;
+    if (cancelled) return;
+    if (rasterCanvas) {
+      void waitForDocumentFonts().then(() => {
+        if (cancelled || settled) return;
+        const { canvas, context } = rasterCanvas;
+        context.clearRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        drawCanvasBranding(context, options, layout, raster);
+        texture = configureTexture(new THREE.CanvasTexture(canvas));
+        finish(texture);
+      });
+      return;
+    }
+
+    texture = configureTexture(new THREE.Texture(image));
     finish(texture);
   };
+
   const handleError = () => {
-    texture.dispose();
+    texture?.dispose();
+    texture = null;
     finish(null);
   };
 
   image.addEventListener("load", handleLoad, { once: true });
   image.addEventListener("error", handleError, { once: true });
-  const svg = buildBedTextureSvg(options);
+  const svg = buildBedTextureSvg({
+    ...options,
+    omitCanvasBranding: Boolean(rasterCanvas),
+  });
   image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 
   return {
     ready,
     cancel: () => {
+      cancelled = true;
       if (settled) return;
-      texture.dispose();
+      texture?.dispose();
+      texture = null;
       finish(null);
     },
   };
@@ -205,8 +423,8 @@ export function computeBedTextureRasterSize(
 }
 
 /**
- * Resolve the texture-space bounds for a near-edge printable grid.
- * 计算贴近热床边缘的可打印网格纹理范围。
+ * Resolve the texture-space bounds for a near-edge printable grid, centered L mark, and bottom footer bar.
+ * 计算贴近热床边缘的可打印网格、居中官方 L 图形标识及底部信息横条布局。
  */
 export function computeBedTextureLayout(
   widthMm: number,
@@ -225,6 +443,8 @@ export function computeBedTextureLayout(
     BED_CORNER_BRANDING_INSET_MM * BED_TEXTURE_PIXELS_PER_MM;
   const cornerBrandingBottomInsetPx =
     BED_CORNER_BRANDING_BOTTOM_INSET_MM * BED_TEXTURE_PIXELS_PER_MM;
+
+  // Original bottom footer row: bottom-left [small L + "Lumina"] + bottom-right [dimensions + slicer logo]
   const fontSizePx = Math.max(
     10,
     Math.round(shorterTextureEdgePx * 0.019),
@@ -233,13 +453,40 @@ export function computeBedTextureLayout(
     22,
     Math.max(12, Math.round(shorterTextureEdgePx * 0.042)),
   );
-  const watermarkHeightPx = slicerLogoSizePx;
+  const footerMarkHeightPx = slicerLogoSizePx;
+  const footerMarkWidthPx = Math.round(
+    footerMarkHeightPx * LUMINA_MARK_ASPECT_RATIO,
+  );
+  const footerMarkXpx = cornerBrandingInsetPx;
+  const footerMarkYpx =
+    textureHeightPx - cornerBrandingBottomInsetPx - footerMarkHeightPx;
+  const brandingBaselinePx =
+    textureHeightPx -
+    cornerBrandingBottomInsetPx -
+    slicerLogoSizePx / 2 +
+    fontSizePx * 0.35;
+  const wordmarkXpx = footerMarkXpx + footerMarkWidthPx + 7;
+  const wordmarkCenterPx = wordmarkXpx + fontSizePx * 3.4;
+
+  // Solo centered official L mark: poised ~14.5% of shorter edge, completely covered by standard models
+  const watermarkHeightPx = Math.min(
+    112,
+    Math.max(48, Math.round(shorterTextureEdgePx * 0.145)),
+  );
   const watermarkWidthPx = Math.round(
     watermarkHeightPx * LUMINA_MARK_ASPECT_RATIO,
   );
-  const brandingBaselinePx =
-    textureHeightPx - cornerBrandingBottomInsetPx - slicerLogoSizePx / 2 + fontSizePx * 0.35;
-  const wordmarkCenterPx = cornerBrandingInsetPx + watermarkWidthPx + 8 + fontSizePx * 1.65;
+  const watermarkXpx = Math.round(textureWidthPx / 2 - watermarkWidthPx / 2);
+  const watermarkYpx = Math.round(textureHeightPx / 2 - watermarkHeightPx / 2);
+
+  // Exact UV bounds of the centered L mark (Texture.flipY = true: v = 1 - y / height)
+  const centerLogoUvBounds: BedUvBounds = {
+    minU: watermarkXpx / textureWidthPx,
+    maxU: (watermarkXpx + watermarkWidthPx) / textureWidthPx,
+    minV: 1 - (watermarkYpx + watermarkHeightPx) / textureHeightPx,
+    maxV: 1 - watermarkYpx / textureHeightPx,
+  };
+
   const fineGridDashPeriodPx =
     BED_FINE_GRID_DASH_PX + BED_FINE_GRID_GAP_PX;
   const fineGridClearJunctionPhasePx =
@@ -249,7 +496,7 @@ export function computeBedTextureLayout(
     pathStartPx: number,
   ) => {
     const phasePx =
-      ((axisCenterPx - pathStartPx) % fineGridDashPeriodPx +
+      (((axisCenterPx - pathStartPx) % fineGridDashPeriodPx) +
         fineGridDashPeriodPx) %
       fineGridDashPeriodPx;
     return (
@@ -279,23 +526,29 @@ export function computeBedTextureLayout(
       borderWidthPx: BED_SURFACE_BORDER_WIDTH_PX,
     },
     branding: {
-      wordmark: "Lumina",
+      wordmark: "Lumina Studio",
       dimensionLabel: `${widthMm} × ${heightMm} mm`,
       baselinePx: brandingBaselinePx,
-      dimensionBaselinePx:
-        brandingBaselinePx,
+      dimensionBaselinePx: brandingBaselinePx,
       slicerLogoXpx: textureWidthPx - cornerBrandingInsetPx - slicerLogoSizePx,
       slicerLogoYpx:
         textureHeightPx -
         cornerBrandingBottomInsetPx -
         slicerLogoSizePx,
       slicerLogoSizePx,
-      watermarkXpx: cornerBrandingInsetPx,
-      watermarkYpx: textureHeightPx - cornerBrandingBottomInsetPx - watermarkHeightPx,
+      watermarkXpx,
+      watermarkYpx,
       watermarkWidthPx,
       watermarkHeightPx,
+      footerMarkXpx,
+      footerMarkYpx,
+      footerMarkWidthPx,
+      footerMarkHeightPx,
+      wordmarkXpx,
       wordmarkCenterPx,
-      dimensionRightPx: textureWidthPx - cornerBrandingInsetPx - slicerLogoSizePx - 12,
+      centerLogoUvBounds,
+      dimensionRightPx:
+        textureWidthPx - cornerBrandingInsetPx - slicerLogoSizePx - 12,
       fontSizePx,
     },
     gridBoundsPx: {
@@ -412,18 +665,15 @@ function buildSvgGridLines(
 function buildSvgBranding(
   layout: BedTextureLayout,
   brandColor: string,
+  isDark: boolean,
   luminaMarkDataUrl: string | null,
   slicerLogoDataUrl: string | null,
   slicerLogoAspectRatio: number,
+  omitCanvasBranding: boolean,
 ): string {
   const branding = layout.branding;
+  const opacities = getSilkscreenOpacities(isDark);
   const elements: string[] = [];
-
-  if (luminaMarkDataUrl) {
-    elements.push(
-      `<image href="${escapeSvgText(luminaMarkDataUrl)}" x="${branding.watermarkXpx}" y="${branding.watermarkYpx}" width="${branding.watermarkWidthPx}" height="${branding.watermarkHeightPx}" opacity="0.65"/>`,
-    );
-  }
 
   if (slicerLogoDataUrl) {
     const aspect =
@@ -439,15 +689,56 @@ function buildSvgBranding(
         ? branding.slicerLogoSizePx / aspect
         : branding.slicerLogoSizePx;
     elements.push(
-      `<image href="${escapeSvgText(slicerLogoDataUrl)}" x="${branding.slicerLogoXpx}" y="${branding.slicerLogoYpx + (branding.slicerLogoSizePx - logoHeight) / 2}" width="${logoWidth}" height="${logoHeight}" opacity="0.55"/>`,
+      `<image href="${escapeSvgText(slicerLogoDataUrl)}" x="${branding.slicerLogoXpx}" y="${branding.slicerLogoYpx + (branding.slicerLogoSizePx - logoHeight) / 2}" width="${logoWidth}" height="${logoHeight}" opacity="${opacities.slicerOpacity}"/>`,
+    );
+  }
+
+  if (omitCanvasBranding) {
+    return elements.join("");
+  }
+
+  if (luminaMarkDataUrl) {
+    // Map the 512x512 official asset so its tight 310x424 glyph fills both the centered mark and footer mark cleanly.
+    const pushMappedLuminaMark = (
+      x: number,
+      y: number,
+      width: number,
+      height: number,
+      opacity: number,
+    ) => {
+      const scaleX = width / LUMINA_MARK_CONTENT_BOX.width;
+      const scaleY = height / LUMINA_MARK_CONTENT_BOX.height;
+      const imageWidth = LUMINA_MARK_CONTENT_BOX.sourceWidth * scaleX;
+      const imageHeight = LUMINA_MARK_CONTENT_BOX.sourceHeight * scaleY;
+      const imageX = x - LUMINA_MARK_CONTENT_BOX.x * scaleX;
+      const imageY = y - LUMINA_MARK_CONTENT_BOX.y * scaleY;
+      elements.push(
+        `<image href="${escapeSvgText(luminaMarkDataUrl)}" x="${imageX.toFixed(2)}" y="${imageY.toFixed(2)}" width="${imageWidth.toFixed(2)}" height="${imageHeight.toFixed(2)}" opacity="${opacity}"/>`,
+      );
+    };
+
+    pushMappedLuminaMark(
+      branding.watermarkXpx,
+      branding.watermarkYpx,
+      branding.watermarkWidthPx,
+      branding.watermarkHeightPx,
+      opacities.markOpacity,
+    );
+    pushMappedLuminaMark(
+      branding.footerMarkXpx,
+      branding.footerMarkYpx,
+      branding.footerMarkWidthPx,
+      branding.footerMarkHeightPx,
+      opacities.footerMarkOpacity,
     );
   }
 
   const escapedBrandColor = escapeSvgText(brandColor);
-  const textStyle = `fill="${escapedBrandColor}" opacity="0.72" font-family="MiSans,sans-serif" font-size="${branding.fontSizePx}" font-weight="500"`;
+  const wordmarkStyle = `fill="${escapedBrandColor}" opacity="${opacities.footerTextOpacity}" font-family="MiSans,sans-serif" font-size="${branding.fontSizePx}" font-weight="600"`;
+  const dimensionStyle = `fill="${escapedBrandColor}" opacity="${opacities.footerTextOpacity}" font-family="MiSans,sans-serif" font-size="${branding.fontSizePx}" font-weight="500"`;
   elements.push(
-    `<text x="${branding.wordmarkCenterPx}" y="${branding.baselinePx}" text-anchor="middle" ${textStyle}>${escapeSvgText(branding.wordmark)}</text>`,
-    `<text x="${branding.dimensionRightPx}" y="${branding.dimensionBaselinePx}" text-anchor="end" ${textStyle}>${escapeSvgText(branding.dimensionLabel)}</text>`,
+    `<text x="${branding.wordmarkXpx}" y="${branding.baselinePx}" text-anchor="start" ${wordmarkStyle}>${escapeSvgText(branding.wordmark)}</text>`,
+    `<text x="${branding.dimensionRightPx}" y="${branding.dimensionBaselinePx}" text-anchor="end" ${dimensionStyle}>${escapeSvgText(branding.dimensionLabel)}</text>`,
   );
 
   return elements.join("");
@@ -462,9 +753,11 @@ export function buildBedTextureSvg({
   heightMm,
   colors,
   gridVisible,
+  isDark,
   luminaMarkDataUrl,
   slicerLogoDataUrl,
   slicerLogoAspectRatio,
+  omitCanvasBranding = false,
 }: BedTextureSvgOptions): string {
   const layout = computeBedTextureLayout(widthMm, heightMm);
   const raster = computeBedTextureRasterSize(widthMm, heightMm);
@@ -473,23 +766,27 @@ export function buildBedTextureSvg({
   const { insetPx, innerRadiusPx, borderWidthPx } = layout.surface;
   const innerWidthPx = logicalWidthPx - insetPx * 2;
   const innerHeightPx = logicalHeightPx - insetPx * 2;
+  const resolvedDark = isDark ?? isDarkHexColor(colors.bedInner);
   const grid = gridVisible
     ? buildSvgGridLines(widthMm, heightMm, layout, colors)
     : "";
 
+  // Preserve only the original bottom footer strip clearance; zero center cutout or feathering around the L mark.
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${raster.rasterWidthPx}" height="${raster.rasterHeightPx}" viewBox="0 0 ${logicalWidthPx} ${logicalHeightPx}" shape-rendering="geometricPrecision" text-rendering="geometricPrecision">`,
     `<rect width="${logicalWidthPx}" height="${logicalHeightPx}" fill="${escapeSvgText(colors.bedBase)}"/>`,
     `<rect x="${insetPx}" y="${insetPx}" width="${innerWidthPx}" height="${innerHeightPx}" rx="${innerRadiusPx}" fill="${escapeSvgText(colors.bedInner)}"/>`,
-    `<defs><mask id="bed-grid-branding"><rect width="${logicalWidthPx}" height="${logicalHeightPx}" fill="white"/><rect x="${layout.gridBoundsPx.left}" y="${layout.branding.watermarkYpx - 8}" width="${layout.gridBoundsPx.right - layout.gridBoundsPx.left}" height="${layout.branding.watermarkHeightPx + 16}" fill="black"/></mask></defs>`,
+    `<defs><mask id="bed-grid-branding"><rect width="${logicalWidthPx}" height="${logicalHeightPx}" fill="white"/><rect x="${layout.gridBoundsPx.left}" y="${layout.branding.slicerLogoYpx - 8}" width="${layout.gridBoundsPx.right - layout.gridBoundsPx.left}" height="${layout.branding.slicerLogoSizePx + 16}" fill="black"/></mask></defs>`,
     `<g mask="url(#bed-grid-branding)">${grid}</g>`,
     `<rect x="${insetPx}" y="${insetPx}" width="${innerWidthPx}" height="${innerHeightPx}" rx="${innerRadiusPx}" fill="none" stroke="${escapeSvgText(colors.bedBorder)}" stroke-width="${borderWidthPx}"/>`,
     buildSvgBranding(
       layout,
       colors.bedBrand,
+      resolvedDark,
       luminaMarkDataUrl,
       slicerLogoDataUrl,
       slicerLogoAspectRatio,
+      omitCanvasBranding,
     ),
     "</svg>",
   ].join("");

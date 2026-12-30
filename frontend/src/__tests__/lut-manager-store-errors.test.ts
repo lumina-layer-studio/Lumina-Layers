@@ -19,6 +19,8 @@ vi.mock("../api/converter", () => ({
 
 import { useLutManagerStore } from "../stores/lutManagerStore";
 
+const initialDedupThreshold = useLutManagerStore.getState().dedupThreshold;
+
 function makeAxiosLikeError(
   message: string,
   status: number,
@@ -52,11 +54,15 @@ describe("useLutManagerStore visible error language", () => {
       secondaryNames: [],
       secondaryInfos: new Map(),
       filteredSecondaryOptions: [],
-      dedupThreshold: 3.0,
+      dedupThreshold: 3.5,
       merging: false,
       mergeResult: null,
       error: null,
     });
+  });
+
+  it("defaults similar-color deduplication to the CAM16-UCS threshold", () => {
+    expect(initialDedupThreshold).toBe(3.5);
   });
 
   it("normalizes list load status errors", async () => {

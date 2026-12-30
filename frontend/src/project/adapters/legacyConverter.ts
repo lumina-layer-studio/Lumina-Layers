@@ -1,3 +1,4 @@
+import { readMaterialTolerance } from "../../recipe/dynamicMaterialMetadata";
 import { applyRecipeOverride, detectRegion, getEditorSelection, mutateEditorSelection, regionReplace, regionReplaceBatch, regionRequantize, replaceColorsBatch, resetReplacements } from "../../api/converter";
 import type { EditorCommitResult, VirtualMaterial } from "../../api/types";
 import type { ConverterRecipe } from "../../recipe/types";
@@ -52,7 +53,7 @@ export function legacyConverterPayload(document: WorkflowDocument): ConverterPay
     enableBaseLayerHeightModifier: recipe.device.enable_base_layer_height_modifier ?? settings.enableBaseLayerHeightModifier,
     enableWipeTowerAutoPlacement: recipe.device.enable_wipe_tower_auto_placement ?? settings.enableWipeTowerAutoPlacement,
     svgPixelsPerMm: recipe.base.svg_pixels_per_mm ?? settings.svgPixelsPerMm,
-    materialDeltaE00Tolerance: recipe.source?.material_delta_e00_tolerance ?? settings.materialDeltaE00Tolerance,
+    materialCam16UcsTolerance: readMaterialTolerance(recipe.source) ?? settings.materialCam16UcsTolerance,
   });
   return {
     recipe, settings,

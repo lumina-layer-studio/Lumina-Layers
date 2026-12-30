@@ -91,7 +91,7 @@ def _patch_runtime(monkeypatch: pytest.MonkeyPatch, runtime: dict | None) -> lis
     return calls
 
 
-def test_similar_recipes_ranks_lut_entries_by_delta_e(_iso, monkeypatch) -> None:
+def test_similar_recipes_ranks_lut_entries_by_cam16_ucs(_iso, monkeypatch) -> None:
     sid = _seed_lut_session(_iso)
     calls = _patch_runtime(monkeypatch, _fake_lut_runtime())
     resp = client.post(
@@ -107,6 +107,9 @@ def test_similar_recipes_ranks_lut_entries_by_delta_e(_iso, monkeypatch) -> None
     assert body["items"][0]["recipe"] == [1, 1, 0]
     assert all(item["source"] == "lut" for item in body["items"])
     assert len(body["items"]) == 3
+    distances = [item["cam16_ucs_distance"] for item in body["items"]]
+    assert distances == sorted(distances)
+    assert all("delta_e00" not in item for item in body["items"])
     assert calls == [{"color_layers": 3, "layer_height_mm": 0.08}]
 
 
@@ -167,16 +170,16 @@ class _LastRowWinsTree:
 
 
 def test_similar_recipes_shows_the_stack_that_applying_writes(_iso, monkeypatch) -> None:
-    import cv2
+    from core.color_science import srgb_to_cam16_ucs
 
     sid = _seed_lut_session(_iso)
     lut_rgb = np.array([[255, 80, 55], [255, 80, 55], [250, 250, 250]], dtype=np.uint8)
-    lab = cv2.cvtColor(lut_rgb.reshape(1, -1, 3), cv2.COLOR_RGB2LAB).reshape(-1, 3)
+    ucs = srgb_to_cam16_ucs(lut_rgb)
     runtime = {
         "lut_rgb": lut_rgb,
         "ref_stacks": np.array([[1, 1, 1, 1, 0], [1, 1, 0, 1, 0], [0, 0, 0, 0, 0]], dtype=np.int64),
         "layer_order": "Top2Bottom",
-        "kdtree": _LastRowWinsTree(lab),
+        "ucs_tree": _LastRowWinsTree(ucs),
         "predictive_runtime": None,
     }
     _patch_runtime(monkeypatch, runtime)

@@ -24,6 +24,7 @@ Public callables (re-exported by ``coordinator`` for backward compatibility):
 from __future__ import annotations
 
 import inspect
+import logging
 import math
 import os
 import time
@@ -43,6 +44,7 @@ from config import BedManager
 from core.print_layers import resolve_coating_height_mm, resolve_layer_height_mm, resolve_export_plan, resolve_vector_line_width_mm
 from core.pipeline.workshop_form_assembly import assemble_workshop_form_scene
 from core.errors import CachedPreviewAnalysisError, CoreError, KeychainPlacementError
+from core.color_science import srgb_to_cam16_ucs
 from core.color_similarity import parse_hex_color, rgb_to_hex
 from core.geometry_utils import create_keychain_loop
 from core.keychain_attachment import (
@@ -104,7 +106,7 @@ except ImportError as exc:
 # log audits attach handlers to ``lumina.core.pipeline.coordinator``).
 # 日志命名空间故意继续沿用 coordinator，保证抽离后日志可观察性零变更。
 if TYPE_CHECKING:
-    from core.vector_engine import VectorAnalysis
+    from core.vector_engine import VectorAnalysis, VectorProcessor
 
 log = get_logger("core.pipeline.coordinator")
 
@@ -586,10 +588,9 @@ def _inject_vector_keychain_loop(
     if "Keychain_Loop" in scene.geometry:
         del scene.geometry["Keychain_Loop"]
     scene.add_geometry(loop_mesh, node_name="Keychain_Loop", geom_name="Keychain_Loop")
-    if "Outline" in scene.geometry:
-        from core.cloisonne_mesh import fit_keychain_loop
+    from core.cloisonne_mesh import fit_keychain_loop
 
-        scene.geometry["Keychain_Loop"] = fit_keychain_loop(scene)
+    scene.geometry["Keychain_Loop"] = fit_keychain_loop(scene)
     preview_colors["Keychain_Loop"] = rgba
     ctx["loop_added"] = True
     return True
@@ -721,21 +722,22 @@ def _update_bambu_base_layer_ctx_for_vector(
 # ===================================================================
 
 
-def _log_vector_color_drift_diagnostics(analysis, raster_cache) -> None:
+def _log_vector_color_drift_diagnostics(analysis: VectorAnalysis, raster_cache: dict[str, Any]) -> None:
     """Emit DEBUG + INFO diagnostics summarising per-unique-fill color drift.
 
     For material-archive + SVG + vector mode, users occasionally see
     "grey speckles" inside a shape that should be solidly coloured.
     This helper aggregates ``analysis.matched_shapes`` by unique
-    (source fill RGB, matched RGB) pair and logs:
+    (source fill RGB, query RGB, matched RGB) tuple and logs:
 
-    - DEBUG per pair: shape count, total polygon area, Top2Bottom
-      recipe, approximate Lab ΔE between source and matched.
+    - DEBUG per tuple: shape count, total polygon area, Top2Bottom recipe,
+      and separate CAM16-UCS distances for source→query, query→matched, and
+      source→matched, alongside independent RGB neutrality statistics.
     - One INFO line per preview run: worst offender's drift distance
       so visible color drift can be diagnosed from ordinary logs.
 
-    汇总每个唯一 (源填充色 -> matched RGB) 对，输出 DEBUG 明细和
-    一条 INFO 汇总，帮助定位 "应该是橙色的地方冒出灰色像素" 这
+    汇总每个唯一 (源填充色 -> 查询色 -> matched RGB) 三元组，输出 DEBUG
+    明细和一条 INFO 汇总，帮助定位 "应该是橙色的地方冒出灰色像素" 这
     类偏色问题。
 
     Args:
@@ -746,16 +748,26 @@ def _log_vector_color_drift_diagnostics(analysis, raster_cache) -> None:
     if not shapes:
         return
 
-    # Aggregate by (src, matched)
+    # Aggregate by (source, query, matched); match_color is the actual query
+    # after replacements or automatic range mapping.
     buckets: dict = {}
     for s in shapes:
         src = tuple(int(c) for c in (s.get("color") or (0, 0, 0)))
-        matched = tuple(int(c) for c in (s.get("matched_rgb") or src))
+        query_value = s.get("match_color")
+        query = tuple(int(c) for c in (query_value if query_value is not None else src))
+        matched = tuple(int(c) for c in (s.get("matched_rgb") or query))
         recipe = tuple(int(x) for x in (s.get("recipe") or ()))
-        key = (src, matched, recipe)
+        key = (src, query, matched, recipe)
         b = buckets.setdefault(
             key,
-            {"count": 0, "area": 0.0, "recipe": recipe, "src": src, "matched": matched},
+            {
+                "count": 0,
+                "area": 0.0,
+                "recipe": recipe,
+                "src": src,
+                "query": query,
+                "matched": matched,
+            },
         )
         b["count"] += 1
         geom = s.get("geometry")
@@ -765,47 +777,78 @@ def _log_vector_color_drift_diagnostics(analysis, raster_cache) -> None:
         except Exception:
             pass
 
-    # Compute Lab ΔE for src vs matched so grey-drift is quantifiable.
+    # Keep the original fill distinct from the actual query so a replacement
+    # cannot be mistaken for numerical drift in the material solver.
     src_arr = np.array([b["src"] for b in buckets.values()], dtype=np.uint8)
+    query_arr = np.array([b["query"] for b in buckets.values()], dtype=np.uint8)
     matched_arr = np.array([b["matched"] for b in buckets.values()], dtype=np.uint8)
     try:
-        lab_src = cv2.cvtColor(src_arr.reshape(-1, 1, 3), cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(np.float64)
-        lab_m = cv2.cvtColor(matched_arr.reshape(-1, 1, 3), cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(np.float64)
-        delta_e = np.linalg.norm(lab_src - lab_m, axis=1)
+        ucs = srgb_to_cam16_ucs(np.concatenate([src_arr, query_arr, matched_arr]))
+        count = len(buckets)
+        ucs_src = ucs[:count]
+        ucs_query = ucs[count : 2 * count]
+        ucs_matched = ucs[2 * count :]
+        delta_src_query = np.linalg.norm(ucs_src - ucs_query, axis=1)
+        delta_query_matched = np.linalg.norm(ucs_query - ucs_matched, axis=1)
+        delta_src_matched = np.linalg.norm(ucs_src - ucs_matched, axis=1)
     except Exception:
-        delta_e = np.zeros((len(buckets),), dtype=np.float64)
+        log.warning(
+            "Could not compute vector color drift",
+            extra={"event": "vector_color_drift_unavailable"},
+            exc_info=True,
+        )
+        return
 
-    # Attach delta-e and chroma metrics back onto buckets
     for i, b in enumerate(buckets.values()):
-        b["delta_e_lab"] = float(delta_e[i])
-        # Neutrality = how grey-ish the matched colour is compared to
-        # the source. A grey-ish matched RGB inside a saturated source
-        # is the visible artefact; flag when matched chroma is much
-        # lower than source chroma.
+        b["delta_e_ucs_source_to_query"] = float(delta_src_query[i])
+        b["delta_e_ucs_query_to_matched"] = float(delta_query_matched[i])
+        b["delta_e_ucs_source_to_matched"] = float(delta_src_matched[i])
         src_range = float(max(b["src"]) - min(b["src"]))
-        mat_range = float(max(b["matched"]) - min(b["matched"]))
-        b["src_chroma_range"] = src_range
-        b["matched_chroma_range"] = mat_range
-        b["chroma_drop"] = src_range - mat_range  # >0 = more grey
+        query_range = float(max(b["query"]) - min(b["query"]))
+        matched_range = float(max(b["matched"]) - min(b["matched"]))
+        b["src_rgb_range"] = src_range
+        b["query_rgb_range"] = query_range
+        b["matched_rgb_range"] = matched_range
+        b["source_to_query_rgb_range_change"] = query_range - src_range
+        b["query_to_matched_rgb_range_drop"] = query_range - matched_range
+        b["chroma_drop"] = src_range - matched_range  # source→matched, >0 = more grey
 
     # DEBUG per-bucket
     for b in buckets.values():
-        src = b["src"]; m = b["matched"]
+        src = b["src"]
+        query = b["query"]
+        matched = b["matched"]
         log.debug(
-            "vector material fill: src=#%02X%02X%02X -> matched=#%02X%02X%02X "
-            "shapes=%d area=%.3f dE=%.2f chroma_drop=%.1f recipe=%s",
-            src[0], src[1], src[2], m[0], m[1], m[2],
-            b["count"], b["area"], b["delta_e_lab"], b["chroma_drop"], list(b["recipe"]),
+            "vector material fill: src=#%02X%02X%02X query=#%02X%02X%02X "
+            "matched=#%02X%02X%02X shapes=%d area=%.3f "
+            "dE_src_query=%.2f dE_query_matched=%.2f dE_src_matched=%.2f "
+            "rgb_range_drop=%.1f recipe=%s",
+            *src,
+            *query,
+            *matched,
+            b["count"],
+            b["area"],
+            b["delta_e_ucs_source_to_query"],
+            b["delta_e_ucs_query_to_matched"],
+            b["delta_e_ucs_source_to_matched"],
+            b["chroma_drop"],
+            list(b["recipe"]),
             extra={
                 "event": "vector_material_fill_mapping",
                 "src_rgb": list(src),
-                "matched_rgb": list(m),
+                "query_rgb": list(query),
+                "matched_rgb": list(matched),
                 "shape_count": int(b["count"]),
                 "total_area": float(b["area"]),
-                "delta_e_lab": float(b["delta_e_lab"]),
-                "src_chroma_range": float(b["src_chroma_range"]),
-                "matched_chroma_range": float(b["matched_chroma_range"]),
-                "chroma_drop": float(b["chroma_drop"]),
+                "delta_e_ucs_source_to_query": float(b["delta_e_ucs_source_to_query"]),
+                "delta_e_ucs_query_to_matched": float(b["delta_e_ucs_query_to_matched"]),
+                "delta_e_ucs_source_to_matched": float(b["delta_e_ucs_source_to_matched"]),
+                "src_rgb_range": float(b["src_rgb_range"]),
+                "query_rgb_range": float(b["query_rgb_range"]),
+                "matched_rgb_range": float(b["matched_rgb_range"]),
+                "source_to_query_rgb_range_change": float(b["source_to_query_rgb_range_change"]),
+                "query_to_matched_rgb_range_drop": float(b["query_to_matched_rgb_range_drop"]),
+                "source_to_matched_rgb_range_drop": float(b["chroma_drop"]),
                 "recipe_top2btm": list(b["recipe"]),
             },
         )
@@ -846,13 +889,17 @@ def _log_vector_color_drift_diagnostics(analysis, raster_cache) -> None:
         opaque_preview = int(opaque.sum())
 
     # INFO summary: one line per preview covers most triage needs.
-    worst = max(buckets.values(), key=lambda b: b["delta_e_lab"]) if buckets else None
+    worst = (
+        max(buckets.values(), key=lambda b: b["delta_e_ucs_source_to_matched"])
+        if buckets
+        else None
+    )
     worst_chroma = max(buckets.values(), key=lambda b: b["chroma_drop"]) if buckets else None
     log.info(
         "vector material preview drift: unique_fills=%d worst_dE=%.2f "
         "worst_chroma_drop=%.1f grey_hard=%d/%d grey_preview=%d/%d",
         len(buckets),
-        (worst["delta_e_lab"] if worst else 0.0),
+        (worst["delta_e_ucs_source_to_matched"] if worst else 0.0),
         (worst_chroma["chroma_drop"] if worst_chroma else 0.0),
         grey_hard, opaque_hard, grey_preview, opaque_preview,
         extra={
@@ -860,9 +907,19 @@ def _log_vector_color_drift_diagnostics(analysis, raster_cache) -> None:
             "unique_fill_count": len(buckets),
             "total_shape_count": sum(b["count"] for b in buckets.values()),
             "worst_src_rgb": list(worst["src"]) if worst else None,
+            "worst_query_rgb": list(worst["query"]) if worst else None,
             "worst_matched_rgb": list(worst["matched"]) if worst else None,
-            "worst_delta_e_lab": float(worst["delta_e_lab"]) if worst else 0.0,
+            "worst_delta_e_ucs_source_to_query": (
+                float(worst["delta_e_ucs_source_to_query"]) if worst else 0.0
+            ),
+            "worst_delta_e_ucs_query_to_matched": (
+                float(worst["delta_e_ucs_query_to_matched"]) if worst else 0.0
+            ),
+            "worst_delta_e_ucs_source_to_matched": (
+                float(worst["delta_e_ucs_source_to_matched"]) if worst else 0.0
+            ),
             "worst_chroma_src_rgb": list(worst_chroma["src"]) if worst_chroma else None,
+            "worst_chroma_query_rgb": list(worst_chroma["query"]) if worst_chroma else None,
             "worst_chroma_matched_rgb": list(worst_chroma["matched"]) if worst_chroma else None,
             "worst_chroma_drop": float(worst_chroma["chroma_drop"]) if worst_chroma else 0.0,
             "grey_pixels_hard": grey_hard,
@@ -878,7 +935,7 @@ def _resolve_vector_layer_height_mm(ctx: dict) -> float:
     return resolve_layer_height_mm(ctx)
 
 
-def _build_vector_processor(ctx: dict, *, fallback_color_mode: str):
+def _build_vector_processor(ctx: dict, *, fallback_color_mode: str) -> VectorProcessor:
     """Build a ``VectorProcessor`` for the current ctx.
 
     Routes to the LUT-backed constructor for the historical path and to
@@ -942,13 +999,13 @@ def _build_vector_processor(ctx: dict, *, fallback_color_mode: str):
         except (TypeError, ValueError):
             dynamic_min_layer_count = 5
         try:
-            dynamic_delta_e00_tolerance = float(
-                ctx.get("material_delta_e00_tolerance")
-                if ctx.get("material_delta_e00_tolerance") is not None
+            dynamic_cam16_ucs_tolerance = float(
+                ctx.get("material_cam16_ucs_tolerance")
+                if ctx.get("material_cam16_ucs_tolerance") is not None
                 else 0.5
             )
         except (TypeError, ValueError):
-            dynamic_delta_e00_tolerance = 0.5
+            dynamic_cam16_ucs_tolerance = 0.5
         raw_backing_material_index = ctx.get("material_backing_material_index")
         if raw_backing_material_index is None:
             raw_backing_material_index = ctx.get("material_base_channel_idx", 0)
@@ -979,10 +1036,11 @@ def _build_vector_processor(ctx: dict, *, fallback_color_mode: str):
             color_conf=color_conf,
             grid_resolution=grid_resolution,
             hue_weight=hue_weight,
+            chroma_gate=chroma_gate,
             dynamic_layer_count_enabled=dynamic_layer_count_enabled,
             dynamic_min_layer_count=dynamic_min_layer_count,
             dynamic_max_layer_count=dynamic_max_layer_count,
-            dynamic_delta_e00_tolerance=dynamic_delta_e00_tolerance,
+            dynamic_cam16_ucs_tolerance=dynamic_cam16_ucs_tolerance,
             backing_material_index=backing_material_index,
         )
         _emit_vector_diag(
@@ -1005,22 +1063,20 @@ def _build_vector_processor(ctx: dict, *, fallback_color_mode: str):
             )
         except (TypeError, ValueError):
             processor.gradient_color_bands = 16
-        processor.layer_height_mm = layer_height_mm
-        _configure_svg_hole_compensation(processor, ctx)
-        return processor
-
-    actual_lut_path = ctx.get("actual_lut_path")
-    processor_kwargs = {}
-    if has_hue_settings:
-        processor_kwargs = {
-            "hue_weight": hue_weight,
-            "chroma_gate": chroma_gate,
-        }
-    processor = VectorProcessor(
-        actual_lut_path,
-        fallback_color_mode,
-        **processor_kwargs,
-    )
+    else:
+        actual_lut_path = ctx.get("actual_lut_path")
+        processor_kwargs = {}
+        if has_hue_settings:
+            processor_kwargs = {
+                "hue_weight": hue_weight,
+                "chroma_gate": chroma_gate,
+            }
+        processor = VectorProcessor(
+            actual_lut_path,
+            fallback_color_mode,
+            **processor_kwargs,
+        )
+    processor.auto_dynamic_range = bool(ctx.get("auto_dynamic_range", False))
     processor.layer_height_mm = layer_height_mm
     _configure_svg_hole_compensation(processor, ctx)
     return processor
@@ -1184,37 +1240,37 @@ def _run_vector_preview_branch(ctx: dict) -> dict:
             pixels_per_mm=10.0,
         )
         preview_timing["build_preview_cache_s"] = time.perf_counter() - t0
-        _emit_vector_diag(
-            extra={
-                "event": "vector_diag_preview_material_matrix_layer0",
-                "stage": "preview_material_matrix",
-                "material_matrix": _layer0_channel_histogram(
-                    raster_cache.get("material_matrix"),
-                    raster_cache.get("mask_solid"),
-                ),
-                "shape_recipe0": _shape_recipe0_histogram(
-                    getattr(analysis, "matched_shapes", []) or []
-                ),
-            },
-        )
-        _emit_vector_diag(
-            extra={
-                "event": "vector_diag_stage_a_preview_per_layer_channel",
-                "stage": "preview_material_matrix",
-                "material_matrix": _per_layer_channel_histogram(
-                    raster_cache.get("material_matrix"),
-                    raster_cache.get("mask_solid"),
-                ),
-            },
-        )
+        if log.isEnabledFor(logging.DEBUG):
+            _emit_vector_diag(
+                extra={
+                    "event": "vector_diag_preview_material_matrix_layer0",
+                    "stage": "preview_material_matrix",
+                    "material_matrix": _layer0_channel_histogram(
+                        raster_cache.get("material_matrix"),
+                        raster_cache.get("mask_solid"),
+                    ),
+                    "shape_recipe0": _shape_recipe0_histogram(
+                        getattr(analysis, "matched_shapes", []) or []
+                    ),
+                },
+            )
+            _emit_vector_diag(
+                extra={
+                    "event": "vector_diag_stage_a_preview_per_layer_channel",
+                    "stage": "preview_material_matrix",
+                    "material_matrix": _per_layer_channel_histogram(
+                        raster_cache.get("material_matrix"),
+                        raster_cache.get("mask_solid"),
+                    ),
+                },
+            )
 
         # Diagnostic: material-archive vector + preview-colour-drift
-        # triage helper. Logs, per unique (source fill -> matched RGB)
-        # pair, the shape count / total area / recipe / Lab delta-E so
-        # "why do I see grey pixels inside an orange shape" can be
-        # answered from a single preview run.
-        # 矢量 + 耗材档案模式下按唯一 (源色 -> matched RGB) 聚合
-        # 形状数、总面积、配方和 Lab ΔE，方便一次预览就能定位偏色。
+        # triage helper. Logs, per unique (source fill -> query -> matched RGB)
+        # tuple, the shape count / total area / recipe and the separate
+        # CAM16-UCS distances so edits and solver drift remain distinguishable.
+        # 矢量 + 耗材档案模式下按唯一 (源色 -> 查询色 -> matched RGB) 聚合
+        # 形状数、总面积、配方和分段 UCS 色距，避免把改色查询误记为求解器偏色。
         if str(ctx.get("material_source") or "lut") == "material_archive":
             _log_vector_color_drift_diagnostics(analysis, raster_cache)
 
@@ -1509,7 +1565,6 @@ def _run_vector_branch(ctx: dict) -> dict:
         vec_processor.inner_outline_width_mm = inner_width_mm
         vec_processor.enable_outline = enable_outline
         vec_processor.outline_width_mm = outline_width_mm
-        vec_processor.auto_dynamic_range = bool(ctx.get("auto_dynamic_range", False))
         if hasattr(vec_processor, "backing_color_id"):
             vec_processor.backing_color_id = backing_channel_idx
         parse_clip_cache_path = ctx.get("vector_parse_clip_cache_path")
@@ -1611,7 +1666,7 @@ def _run_vector_branch(ctx: dict) -> dict:
                     )
 
                 # Diagnostic 2/4: material_matrix loaded from disk (post pad).
-                if cached_material_matrix is not None:
+                if cached_material_matrix is not None and log.isEnabledFor(logging.DEBUG):
                     _emit_vector_diag(
                         extra={
                             "event": "vector_diag_generate_loaded_material_matrix_layer0",
@@ -1672,18 +1727,19 @@ def _run_vector_branch(ctx: dict) -> dict:
                         ] = metric_type(metric_value)
                 # Diagnostic 3/4: shape recipe[0] distribution after
                 # apply_matched_rgb_overrides_to_analysis.
-                _emit_vector_diag(
-                    extra={
-                        "event": "vector_diag_after_matched_rgb_overrides_recipe0",
-                        "stage": "after_apply_matched_rgb_overrides",
-                        "shapes_rewritten": int(rewritten),
-                        "analysis_num_layers": int(getattr(analysis, "num_layers", 0) or 0),
-                        "material_base_channel_idx": int(ctx.get("material_base_channel_idx", -1)),
-                        **_shape_recipe0_histogram(
-                            getattr(analysis, "matched_shapes", []) or []
-                        ),
-                    }
-                )
+                if log.isEnabledFor(logging.DEBUG):
+                    _emit_vector_diag(
+                        extra={
+                            "event": "vector_diag_after_matched_rgb_overrides_recipe0",
+                            "stage": "after_apply_matched_rgb_overrides",
+                            "shapes_rewritten": int(rewritten),
+                            "analysis_num_layers": int(getattr(analysis, "num_layers", 0) or 0),
+                            "material_base_channel_idx": int(ctx.get("material_base_channel_idx", -1)),
+                            **_shape_recipe0_histogram(
+                                getattr(analysis, "matched_shapes", []) or []
+                            ),
+                        }
+                    )
 
                 # Reuse the already-generated 2D preview (matched_rgb + mask_solid)
                 # as the 3MF cover thumbnail before releasing the mmap cache arrays.
@@ -1823,19 +1879,20 @@ def _run_vector_branch(ctx: dict) -> dict:
 
                     # Diagnostic 4/4: shape recipe[0] distribution after
                     # apply_recipe_overrides_to_analysis.
-                    _emit_vector_diag(
-                        extra={
-                            "event": "vector_diag_after_recipe_overrides_recipe0",
-                            "stage": "after_apply_recipe_overrides",
-                            "analysis_num_layers": int(getattr(analysis, "num_layers", 0) or 0),
-                            "base_channel_idx": int(base_channel_idx),
-                            "override_region_count": len(vector_region_masks),
-                            "override_count": len(recipe_overrides),
-                            **_shape_recipe0_histogram(
-                                getattr(analysis, "matched_shapes", []) or []
-                            ),
-                        }
-                    )
+                    if log.isEnabledFor(logging.DEBUG):
+                        _emit_vector_diag(
+                            extra={
+                                "event": "vector_diag_after_recipe_overrides_recipe0",
+                                "stage": "after_apply_recipe_overrides",
+                                "analysis_num_layers": int(getattr(analysis, "num_layers", 0) or 0),
+                                "base_channel_idx": int(base_channel_idx),
+                                "override_region_count": len(vector_region_masks),
+                                "override_count": len(recipe_overrides),
+                                **_shape_recipe0_histogram(
+                                    getattr(analysis, "matched_shapes", []) or []
+                                ),
+                            }
+                        )
                 except COORDINATOR_HANDLED_ERRORS as exc:
                     log.warning(
                         "Vector recipe override application failed",
@@ -1906,44 +1963,45 @@ def _run_vector_branch(ctx: dict) -> dict:
                     build_mesh_kwargs[relief_key] = ctx.get(relief_key)
 
         # Diagnostic 8/8: sample recipes about to enter build_mesh.
-        recipe_samples = []
-        for sample_idx, sample_shape in enumerate(
-            getattr(analysis, "matched_shapes", []) or []
-        ):
-            if len(recipe_samples) >= 24:
-                break
-            sample_geom = sample_shape.get("geometry") if isinstance(sample_shape, dict) else None
-            if sample_geom is None or getattr(sample_geom, "is_empty", False):
-                continue
-            try:
-                sample_area = float(sample_geom.area)
-            except (AttributeError, TypeError, ValueError):
-                sample_area = 0.0
-            sample_recipe = sample_shape.get("recipe") if isinstance(sample_shape, dict) else None
-            recipe_samples.append(
-                {
-                    "shape_idx": int(sample_idx),
-                    "area": round(sample_area, 3),
-                    "recipe": [int(v) for v in sample_recipe] if sample_recipe else None,
-                }
+        if log.isEnabledFor(logging.DEBUG):
+            recipe_samples = []
+            for sample_idx, sample_shape in enumerate(
+                getattr(analysis, "matched_shapes", []) or []
+            ):
+                if len(recipe_samples) >= 24:
+                    break
+                sample_geom = sample_shape.get("geometry") if isinstance(sample_shape, dict) else None
+                if sample_geom is None or getattr(sample_geom, "is_empty", False):
+                    continue
+                try:
+                    sample_area = float(sample_geom.area)
+                except (AttributeError, TypeError, ValueError):
+                    sample_area = 0.0
+                sample_recipe = sample_shape.get("recipe") if isinstance(sample_shape, dict) else None
+                recipe_samples.append(
+                    {
+                        "shape_idx": int(sample_idx),
+                        "area": round(sample_area, 3),
+                        "recipe": [int(v) for v in sample_recipe] if sample_recipe else None,
+                    }
+                )
+            _emit_vector_diag(
+                extra={
+                    "event": "vector_diag_build_mesh_input_recipes",
+                    "stage": "before_build_mesh",
+                    "sample_count": len(recipe_samples),
+                    "recipe_sample_first24": recipe_samples,
+                },
             )
-        _emit_vector_diag(
-            extra={
-                "event": "vector_diag_build_mesh_input_recipes",
-                "stage": "before_build_mesh",
-                "sample_count": len(recipe_samples),
-                "recipe_sample_first24": recipe_samples,
-            },
-        )
-        _emit_vector_diag(
-            extra={
-                "event": "vector_diag_stage_b_before_build_mesh_per_layer_channel",
-                "stage": "before_build_mesh",
-                "shape_histogram": _shape_per_layer_channel_histogram(
-                    getattr(analysis, "matched_shapes", []) or []
-                ),
-            },
-        )
+            _emit_vector_diag(
+                extra={
+                    "event": "vector_diag_stage_b_before_build_mesh_per_layer_channel",
+                    "stage": "before_build_mesh",
+                    "shape_histogram": _shape_per_layer_channel_histogram(
+                        getattr(analysis, "matched_shapes", []) or []
+                    ),
+                },
+            )
 
         build_mesh_t0 = time.perf_counter()
         scene = vec_processor.build_mesh(**build_mesh_kwargs)

@@ -174,113 +174,146 @@ export function traceBoundaryPolygons(
   const pixelScale = previewWidthMm / width;
   const boxWidth = maxX - minX + 1;
   const boxHeight = maxY - minY + 1;
+  const stride = boxWidth + 1;
+  const vertexCount = stride * (boxHeight + 1);
 
-  const isFilled = (x: number, y: number): boolean => {
-    if (x < 0 || y < 0 || x >= width || y >= height) return false;
-    return filled[y * width + x] === 1;
-  };
+  // Directed boundary edges only leave in 4 cardinal directions.
+  // Bit order matches top-to-bottom, left-to-right scan insertion order
+  // (1: -x, 2: -y, 4: +y, 8: +x), so LIFO pop takes the highest set bit.
+  const dirMask = new Uint8Array(vertexCount);
+  let order = new Int32Array(Math.min(vertexCount, 8192));
+  let orderLen = 0;
 
-  // Build directed edges around filled pixels (clockwise), keyed by start
-  // point so we can chain them into loops. Points are in local box coords.
-  // 围绕填充像素构建有向边（顺时针），按起点索引以便串成环。点为局部包围盒坐标。
-  const edges = new Map<string, Array<[number, number]>>();
-  const addEdge = (x1: number, y1: number, x2: number, y2: number) => {
-    const key = `${x1},${y1}`;
-    let list = edges.get(key);
-    if (!list) {
-      list = [];
-      edges.set(key, list);
+  const addEdge = (v: number, bit: number) => {
+    const prev = dirMask[v];
+    if (prev === 0) {
+      if (orderLen === order.length) {
+        const grown = new Int32Array(order.length * 2);
+        grown.set(order);
+        order = grown;
+      }
+      order[orderLen++] = v;
     }
-    list.push([x2, y2]);
+    dirMask[v] = prev | bit;
   };
 
   for (let y = minY; y <= maxY; y += 1) {
+    const rowOffset = y * width;
+    const hasUp = y > 0;
+    const hasDown = y + 1 < height;
+    const lyStride = (y - minY) * stride;
     for (let x = minX; x <= maxX; x += 1) {
-      if (!isFilled(x, y)) continue;
-      const lx = x - minX;
-      const ly = y - minY;
-      // top edge
-      if (!isFilled(x, y - 1)) addEdge(lx, ly, lx + 1, ly);
-      // right edge
-      if (!isFilled(x + 1, y)) addEdge(lx + 1, ly, lx + 1, ly + 1);
-      // bottom edge
-      if (!isFilled(x, y + 1)) addEdge(lx + 1, ly + 1, lx, ly + 1);
-      // left edge
-      if (!isFilled(x - 1, y)) addEdge(lx, ly + 1, lx, ly);
+      const idx = rowOffset + x;
+      if (filled[idx] !== 1) continue;
+      const topLeft = lyStride + (x - minX);
+      const topRight = topLeft + 1;
+      const bottomLeft = topLeft + stride;
+      const bottomRight = bottomLeft + 1;
+      if (!hasUp || filled[idx - width] !== 1) addEdge(topLeft, 8);
+      if (x + 1 >= width || filled[idx + 1] !== 1) addEdge(topRight, 4);
+      if (!hasDown || filled[idx + width] !== 1) addEdge(bottomRight, 1);
+      if (x <= 0 || filled[idx - 1] !== 1) addEdge(bottomLeft, 2);
     }
   }
 
-  const loops: Array<Array<[number, number]>> = [];
+  const loops: number[][][] = [];
   const guardLimit = boxWidth * boxHeight * 8 + 16;
-  while (edges.size > 0) {
-    const startKey = edges.keys().next().value as string;
-    const [sx, sy] = startKey.split(',').map(Number);
-    const start: [number, number] = [sx, sy];
-    const loop: Array<[number, number]> = [start];
+  const worldHeightMm = previewWidthMm * (height / width);
+  let loopBuf = new Int32Array(Math.min(Math.max(orderLen, 16), 4096));
+  let cursor = 0;
+
+  for (;;) {
+    while (cursor < orderLen && dirMask[order[cursor]] === 0) cursor += 1;
+    if (cursor >= orderLen) break;
+    const start = order[cursor];
+    let loopLen = 0;
+    loopBuf[loopLen++] = start;
     let current = start;
     let guard = 0;
     for (;;) {
-      const nextList = edges.get(`${current[0]},${current[1]}`);
-      if (!nextList || nextList.length === 0) break;
-      const next = nextList.pop() as [number, number];
-      if (nextList.length === 0) edges.delete(`${current[0]},${current[1]}`);
+      const mask = dirMask[current];
+      if (mask === 0) break;
+      let bit: number;
+      let next: number;
+      if (mask & 8) {
+        bit = 8;
+        next = current + 1;
+      } else if (mask & 4) {
+        bit = 4;
+        next = current + stride;
+      } else if (mask & 2) {
+        bit = 2;
+        next = current - stride;
+      } else {
+        bit = 1;
+        next = current - 1;
+      }
+      dirMask[current] = mask ^ bit;
       current = next;
       guard += 1;
-      if (current[0] === start[0] && current[1] === start[1]) break;
-      loop.push(current);
+      if (current === start) break;
+      if (loopLen === loopBuf.length) {
+        const grown = new Int32Array(loopBuf.length * 2);
+        grown.set(loopBuf);
+        loopBuf = grown;
+      }
+      loopBuf[loopLen++] = current;
       if (guard > guardLimit) break;
     }
-    const simplified = simplifyCollinear(loop);
-    if (simplified.length >= 3) loops.push(simplified);
+    const simplified = simplifyCollinearVertices(loopBuf, loopLen, stride);
+    if (simplified.length >= 3) {
+      const worldLoop = new Array<number[]>(simplified.length);
+      for (let i = 0; i < simplified.length; i += 1) {
+        const v = simplified[i];
+        const lx = v % stride;
+        const ly = (v / stride) | 0;
+        worldLoop[i] = [(minX + lx) * pixelScale, worldHeightMm - (minY + ly) * pixelScale];
+      }
+      loops.push(worldLoop);
+    }
   }
 
-  // Local box coords → world mm, y flipped.
-  // 局部包围盒坐标 → 世界 mm，y 翻转。
-  return loops.map((loop) =>
-    loop.map(([lx, ly]) => [
-      (minX + lx) * pixelScale,
-      previewWidthMm * (height / width) - (minY + ly) * pixelScale,
-    ]),
-  );
+  return loops;
 }
 
-function simplifyCollinear(
-  loop: Array<[number, number]>,
-): Array<[number, number]> {
-  if (loop.length < 3) return loop;
-  const dedup: Array<[number, number]> = [];
-  for (const point of loop) {
-    const last = dedup[dedup.length - 1];
-    if (last && last[0] === point[0] && last[1] === point[1]) continue;
-    dedup.push(point);
+function simplifyCollinearVertices(
+  rawVertices: Int32Array,
+  rawLength: number,
+  stride: number,
+): Int32Array {
+  if (rawLength < 3) return rawVertices.subarray(0, rawLength);
+  let points = new Int32Array(rawLength);
+  let len = 0;
+  for (let i = 0; i < rawLength; i += 1) {
+    const v = rawVertices[i];
+    if (len > 0 && points[len - 1] === v) continue;
+    points[len++] = v;
   }
+  let scratch = new Int32Array(len);
   let changed = true;
-  let points = dedup;
-  while (changed && points.length >= 3) {
+  while (changed && len >= 3) {
     changed = false;
-    const next: Array<[number, number]> = [];
-    const count = points.length;
-    for (let i = 0; i < count; i += 1) {
-      const prev = points[(i - 1 + count) % count];
+    let nextLen = 0;
+    for (let i = 0; i < len; i += 1) {
+      const prev = points[i === 0 ? len - 1 : i - 1];
       const curr = points[i];
-      const following = points[(i + 1) % count];
-      if (areCollinear(prev, curr, following)) {
+      const following = points[i + 1 === len ? 0 : i + 1];
+      const ax = prev % stride;
+      const ay = (prev / stride) | 0;
+      const bx = curr % stride;
+      const by = (curr / stride) | 0;
+      const cx = following % stride;
+      const cy = (following / stride) | 0;
+      if ((bx - ax) * (cy - by) === (by - ay) * (cx - bx)) {
         changed = true;
         continue;
       }
-      next.push(curr);
+      scratch[nextLen++] = curr;
     }
-    points = next;
+    const tmp = points;
+    points = scratch;
+    scratch = tmp;
+    len = nextLen;
   }
-  return points;
-}
-
-function areCollinear(
-  a: [number, number],
-  b: [number, number],
-  c: [number, number],
-): boolean {
-  return (
-    (b[0] - a[0]) * (c[1] - b[1]) === (b[1] - a[1]) * (c[0] - b[0])
-  );
+  return points.subarray(0, len);
 }

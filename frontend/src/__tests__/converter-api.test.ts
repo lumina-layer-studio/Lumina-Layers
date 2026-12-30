@@ -175,14 +175,14 @@ describe("convertPreview", () => {
       material_dynamic_layer_count_enabled: true,
       material_min_layer_count: 6,
       material_max_layer_count: 9,
-      material_delta_e00_tolerance: 0.7,
+      material_cam16_ucs_tolerance: 0.7,
     });
 
     const formData = mockPost.mock.calls[0][1] as FormData;
     expect(formData.get("material_dynamic_layer_count_enabled")).toBe("true");
     expect(formData.get("material_min_layer_count")).toBe("6");
     expect(formData.get("material_max_layer_count")).toBe("9");
-    expect(formData.get("material_delta_e00_tolerance")).toBe("0.7");
+    expect(formData.get("material_cam16_ucs_tolerance")).toBe("0.7");
   });
 
   it("propagates network errors", async () => {
@@ -329,7 +329,7 @@ describe("convertBatch", () => {
       material_dynamic_layer_count_enabled: true,
       material_min_layer_count: 6,
       material_max_layer_count: 9,
-      material_delta_e00_tolerance: 0.7,
+      material_cam16_ucs_tolerance: 0.7,
       separate_backing: true,
       color_layers: 7,
       layer_height_mm: 0.06,
@@ -349,7 +349,7 @@ describe("convertBatch", () => {
     expect(formData.get("material_dynamic_layer_count_enabled")).toBe("true");
     expect(formData.get("material_min_layer_count")).toBe("6");
     expect(formData.get("material_max_layer_count")).toBe("9");
-    expect(formData.get("material_delta_e00_tolerance")).toBe("0.7");
+    expect(formData.get("material_cam16_ucs_tolerance")).toBe("0.7");
     expect(formData.get("separate_backing")).toBe("true");
   });
 

@@ -125,27 +125,13 @@ def _build_fake_img_processor() -> object:
         dtype=np.int16,
     )
 
-    rgb_for_lab = np.expand_dims(lut_rgb, axis=0)  # (1, N, 3)
-    import cv2
-
-    bgr = cv2.cvtColor(rgb_for_lab, cv2.COLOR_RGB2BGR)
-    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2Lab).astype(np.float64).reshape(-1, 3)
-    kdtree = cKDTree(lab)
+    from core.color_science import srgb_to_cam16_ucs
 
     class _StubProcessor:
         def __init__(self) -> None:
             self.lut_rgb = lut_rgb
             self.ref_stacks = ref_stacks
-            self.kdtree = kdtree
-
-        @staticmethod
-        def _rgb_to_lab(rgb_array: np.ndarray) -> np.ndarray:
-            arr = np.asarray(rgb_array, dtype=np.uint8)
-            if arr.ndim == 1:
-                arr = arr.reshape(1, -1)
-            arr_3d = arr.reshape(1, -1, 3)
-            bgr = cv2.cvtColor(arr_3d, cv2.COLOR_RGB2BGR)
-            return cv2.cvtColor(bgr, cv2.COLOR_BGR2Lab).astype(np.float64).reshape(-1, 3)
+            self.ucs_tree = cKDTree(srgb_to_cam16_ucs(lut_rgb))
 
     return _StubProcessor()
 
@@ -849,7 +835,7 @@ def test_dimension_change_projects_only_edited_vector_components() -> None:
     assert analysis.matched_shapes[1]["recipe"] == [3, 3, 3, 3, 3]
 
 
-def test_roi_projection_caches_repeated_rgb_lut_queries() -> None:
+def test_roi_projection_caches_repeated_rgb_lut_queries(monkeypatch) -> None:
     geometry = MultiPolygon(
         [
             box(0.5, 0.5, 2.0, 2.0),
@@ -863,8 +849,8 @@ def test_roi_projection_caches_repeated_rgb_lut_queries() -> None:
     material_matrix = np.ones((80, 120, 5), dtype=np.int16)
     mask_solid = np.ones((80, 120), dtype=bool)
     processor = _build_fake_img_processor()
-    original_rgb_to_lab = processor._rgb_to_lab
-    original_kdtree = processor.kdtree
+    from core.color_science import srgb_to_cam16_ucs as original_rgb_to_lab
+    original_kdtree = processor.ucs_tree
     calls = {"rgb_to_lab": 0, "query": 0}
 
     def _counted_rgb_to_lab(values):
@@ -876,8 +862,8 @@ def test_roi_projection_caches_repeated_rgb_lut_queries() -> None:
             calls["query"] += 1
             return original_kdtree.query(values)
 
-    processor._rgb_to_lab = _counted_rgb_to_lab
-    processor.kdtree = _CountingTree()
+    monkeypatch.setattr("core.vector_engine.srgb_to_cam16_ucs", _counted_rgb_to_lab)
+    processor.ucs_tree = _CountingTree()
 
     apply_matched_rgb_overrides_to_analysis(
         analysis,
@@ -2506,4 +2492,32 @@ def test_supersampled_override_projection_preserves_thin_compound_strokes_next_t
     assert blue_shapes[0]["geometry"].centroid.y > 4.5
     assert len(red_shapes) == 1
     assert red_shapes[0]["geometry"].centroid.y < 4.0
+
+
+def test_zero_edit_mask_skips_roi_scan_and_keeps_identity_fields(monkeypatch):
+    geometry = box(0.5, 0.5, 1.5, 1.5)
+    matched_rgb, mask_solid, material_matrix = _compound_cache_arrays()
+    analysis = _make_compound_analysis(geometry)
+    analysis.matched_shapes[0]["height_identity_rgb"] = (255, 0, 0)
+    analysis.matched_shapes[0]["original_recipe"] = [1, 1, 1, 1, 1]
+
+    def _unexpected_roi(*_args, **_kwargs):
+        raise AssertionError("zero-edit path must skip per-component ROI scan")
+
+    monkeypatch.setattr(_ve, "_rasterize_geometry_roi_mask", _unexpected_roi)
+    changed = apply_matched_rgb_overrides_to_analysis(
+        analysis,
+        matched_rgb=matched_rgb,
+        original_matched_rgb=matched_rgb.copy(),
+        material_matrix=material_matrix,
+        original_material_matrix=material_matrix.copy(),
+        mask_solid=mask_solid,
+        img_processor=_build_fake_img_processor(),
+        pixels_per_mm=10.0,
+        strict=True,
+    )
+    assert changed == 0
+    assert analysis.matched_shapes[0]["height_identity_rgb"] == (255, 0, 0)
+    assert analysis.matched_shapes[0]["original_recipe"] == [1, 1, 1, 1, 1]
+    assert analysis.matched_rgb_override_metrics["rewritten_component_count"] == 0
 

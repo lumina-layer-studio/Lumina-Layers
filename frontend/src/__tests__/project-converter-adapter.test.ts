@@ -214,6 +214,19 @@ describe("Layers converter project adapter", () => {
       externalSpoolSelections: { [palette]: "Home PLA" } });
   });
 
+  it("restores zero tolerance from a legacy project without changing global settings", async () => {
+    const project = await snapshot();
+    const settings = project.documents["converter.main"].payload.settings as Record<string, unknown>;
+    delete settings.materialCam16UcsTolerance;
+    settings.materialDeltaE00Tolerance = 0;
+    await registry.restore(project, { projectId: "p", revisionId: "r", runtimeEpoch: 1 });
+    expect(useConverterStore.getState().projectSettings?.materialCam16UcsTolerance).toBe(0);
+    expect(useSettingsStore.getState().materialCam16UcsTolerance).toBe(DEFAULT_SETTINGS.materialCam16UcsTolerance);
+    const saved = (await snapshot()).documents["converter.main"].payload.settings;
+    expect(saved).toMatchObject({ materialCam16UcsTolerance: 0 });
+    expect(saved).not.toHaveProperty("materialDeltaE00Tolerance");
+  });
+
   it("migrates an old ordered edit once and resaves the authoritative current checkpoint", async () => {
     const project = await snapshot();
     const doc = project.documents["converter.main"];
@@ -284,6 +297,7 @@ describe("Layers converter project adapter", () => {
     await registry.restore(project, { projectId: "p", revisionId: "r", runtimeEpoch: 1 });
     expect(selectModelSurface).toHaveBeenCalledWith("fresh-model", {
       face_index: 7,
+      include_same_plane_disconnected: false,
       angle_tolerance_deg: DEFAULT_STATE.modelSurfaceAngleToleranceDeg,
       plane_tolerance_mm: DEFAULT_STATE.modelSurfacePlaneToleranceMm,
       model_transform: { rotation_deg: { x: 10, y: 20, z: 30 } },

@@ -28,7 +28,8 @@ from core.color_similarity import (
     rgb_to_hex,
     unique_color_hexes,
 )
-from core.native_reference import opencv_lab_to_rgb_uint8
+from core.color_science import lab_to_cam16_ucs
+from core.native_reference import detect_opencv_lab_encoding, opencv_lab_to_rgb_uint8
 from core.recipe_order import convert_recipe_between_orders
 
 from .common import (
@@ -98,9 +99,11 @@ def _image_color_hexes(session_data: dict) -> set[str]:
     return unique_color_hexes(matched_rgb, mask_solid)
 
 
-def _predictive_candidates(lut_data: dict) -> tuple[np.ndarray, np.ndarray, str] | None:
-    """Return ``(rgb, recipes, layer_order)`` from the predictive runtime, if any.
-    返回预测运行时的候选颜色、配方及其层序；无预测模型时返回 None。
+def _predictive_candidates(
+    lut_data: dict,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, str] | None:
+    """Return ``(rgb, pred_ucs, recipes, layer_order)`` from the predictive runtime.
+    返回预测运行时的显示 RGB、浮点 CAM16-UCS 坐标、配方及其层序；无预测模型时返回 None。
     """
     runtime = lut_data.get("predictive_runtime")
     if runtime is None:
@@ -109,7 +112,15 @@ def _predictive_candidates(lut_data: dict) -> tuple[np.ndarray, np.ndarray, str]
     pred_lab = np.asarray(runtime.pred_lab)
     if recipes.ndim != 2 or recipes.shape[0] == 0 or pred_lab.shape[0] != recipes.shape[0]:
         return None
-    return opencv_lab_to_rgb_uint8(pred_lab), recipes, str(runtime.layer_order)
+    encoding = getattr(runtime, "encoding", "") or detect_opencv_lab_encoding(pred_lab)
+    pred_ucs = getattr(runtime, "pred_ucs", None)
+    if pred_ucs is None:
+        lab = pred_lab.astype(np.float64, copy=False)
+        if encoding == "uint8":
+            lab = lab * [100 / 255, 1, 1] - [0, 128, 128]
+        pred_ucs = lab_to_cam16_ucs(lab)
+    display_rgb = opencv_lab_to_rgb_uint8(pred_lab, encoding=encoding)
+    return display_rgb, np.asarray(pred_ucs, dtype=np.float64), recipes, str(runtime.layer_order)
 
 
 def _with_applied_lut_recipes(
@@ -187,12 +198,14 @@ def _lut_suggestions(
         ref_stacks,
         limit=request.limit,
         predictive_rgb=predictive[0] if predictive is not None else None,
-        predictive_recipes=predictive[1] if predictive is not None else None,
+        lut_ucs=lut_data.get("lut_ucs"),
+        predictive_ucs=predictive[1] if predictive is not None else None,
+        predictive_recipes=predictive[2] if predictive is not None else None,
     )
     candidates = _with_applied_lut_recipes(candidates, lut_data, ref_stacks)
     source_orders = {"lut": str(lut_data.get("layer_order") or _RESPONSE_LAYER_ORDER)}
     if predictive is not None:
-        source_orders["predictive"] = predictive[2]
+        source_orders["predictive"] = predictive[3]
     return candidates, source_orders, predictive is not None
 
 
@@ -239,7 +252,7 @@ def similar_recipes(
         store (SessionStore): Session store dependency. (会话存储依赖)
 
     Returns:
-        SimilarRecipesResponse: Suggestions sorted by ascending ΔE00. (按 ΔE00 升序的推荐)
+        SimilarRecipesResponse: Suggestions sorted by ascending CAM16-UCS. (按 CAM16-UCS 升序的推荐)
 
     Raises:
         HTTPException(404): Session not found. (会话不存在)
@@ -275,7 +288,7 @@ def similar_recipes(
             SimilarRecipeItem(
                 hex=candidate.hex,
                 rgb=list(candidate.rgb),
-                delta_e00=round(candidate.delta_e00, 3),
+                cam16_ucs_distance=round(candidate.cam16_ucs_distance, 3),
                 # Image stacks come from the Top2Bottom material matrix; LUT and
                 # predictive recipes carry their own source order.
                 recipe=convert_recipe_between_orders(

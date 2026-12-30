@@ -6,6 +6,48 @@ import logging
 
 import numpy as np
 import pytest
+from pathlib import Path
+from PIL import Image
+
+
+def test_high_fidelity_cleanup_preserves_disconnected_black_and_white(tmp_path: Path) -> None:
+    from config import ModelingMode
+    from core.image_processing import LuminaImageProcessor
+
+    rgba = np.zeros((5, 7, 4), dtype=np.uint8)
+    rgba[1, 1] = [0, 0, 0, 255]
+    rgba[3, 5] = [255, 255, 255, 255]
+    path = tmp_path / "islands.png"
+    Image.fromarray(rgba).save(path)
+    lut = tmp_path / "gray.npy"
+    np.save(lut, np.linspace(0, 255, 32, dtype=np.uint8)[:, None].repeat(3, axis=1))
+    processor = LuminaImageProcessor(str(lut), "BW")
+    processor.enable_cleanup = True
+    result = processor.process_image(str(path), 0.7, ModelingMode.HIGH_FIDELITY, 2, smooth_sigma=0)
+    visible = rgba[..., 3] != 0
+    np.testing.assert_array_equal(result["matched_rgb"][visible], rgba[visible, :3])
+    assert len(np.unique(result["material_matrix"][visible], axis=0)) == 2
+    assert np.all(result["material_matrix"][~visible] == -1)
+
+
+def test_only_visible_neighbors_detect_and_vote_for_target_ownership() -> None:
+    from core.isolated_pixel_cleanup import cleanup_isolated_pixels_with_target_map
+
+    # The center shares a stack with transparent pixels. Its only visible
+    # neighbors agree on a different one, so it must adopt their whole record.
+    stacks = np.zeros((3, 3, 2), dtype=np.int32)
+    stacks[0, :2] = [1, 2]
+    visible = np.zeros((3, 3), dtype=bool)
+    visible[0, :2] = visible[1, 1] = True
+    rgb = np.zeros((3, 3, 3), dtype=np.uint8)
+    rgb[0, :2] = [21, 30, 49]
+    target = rgb + 10
+    out, recipes, targets = cleanup_isolated_pixels_with_target_map(
+        stacks, rgb, target, mask=visible
+    )
+    for actual, source in ((out, rgb), (recipes, stacks), (targets, target)):
+        np.testing.assert_array_equal(actual[1, 1], source[0, 0])
+        np.testing.assert_array_equal(actual[~visible], source[~visible])
 
 
 def _reference_cleanup(materials, rgb, target):

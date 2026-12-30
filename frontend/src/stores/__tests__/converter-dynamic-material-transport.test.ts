@@ -50,10 +50,10 @@ const DYNAMIC_RECIPES = [
     padding_layer_count: 4,
     actual_recipe_top_to_bottom: [1, 2, 1, 2, 1],
     print_recipe_top_to_bottom: [1, 2, 1, 2, 1, 0, 0, 0, 0],
-    selected_delta_e00: 1.2,
-    best_range_delta_e00: 0.9,
-    fixed_max_delta_e00: 1.0,
-    delta_e00_sacrifice: 0.3,
+    selected_cam16_ucs_distance: 1.2,
+    best_range_cam16_ucs_distance: 0.9,
+    fixed_max_cam16_ucs_distance: 1.0,
+    cam16_ucs_distance_sacrifice: 0.3,
     layer_cap_options: [],
   },
 ];
@@ -61,8 +61,8 @@ const DYNAMIC_RECIPES = [
 const BENEFIT_CURVE = [
   {
     max_effective_layer_count: 5,
-    weighted_mean_delta_e00: 2.5,
-    marginal_delta_e00_reduction: 0,
+    weighted_mean_cam16_ucs_distance: 2.5,
+    marginal_cam16_ucs_distance_reduction: 0,
   },
 ];
 
@@ -70,15 +70,15 @@ const UPDATED_DYNAMIC_RECIPES = [
   {
     ...DYNAMIC_RECIPES[0],
     matched_srgb: [41, 51, 61] as [number, number, number],
-    selected_delta_e00: 0.8,
+    selected_cam16_ucs_distance: 0.8,
   },
 ];
 
 const UPDATED_BENEFIT_CURVE = [
   {
     ...BENEFIT_CURVE[0],
-    weighted_mean_delta_e00: 1.8,
-    marginal_delta_e00_reduction: 0.7,
+    weighted_mean_cam16_ucs_distance: 1.8,
+    marginal_cam16_ucs_distance_reduction: 0.7,
   },
 ];
 
@@ -128,7 +128,7 @@ function seedMaterialState(dynamicEnabled = true): void {
   } as never);
   useSettingsStore.setState({
     ...DEFAULT_SETTINGS,
-    materialDeltaE00Tolerance: 0.7,
+    materialCam16UcsTolerance: 0.7,
   });
 }
 
@@ -197,7 +197,7 @@ describe("dynamic material request transport", () => {
       material_dynamic_layer_count_enabled: true,
       material_min_layer_count: 6,
       material_max_layer_count: 9,
-      material_delta_e00_tolerance: 0.7,
+      material_cam16_ucs_tolerance: 0.7,
       material_layer_count: 9,
       color_layers: 9,
       hue_weight: 0,
@@ -217,7 +217,7 @@ describe("dynamic material request transport", () => {
       material_dynamic_layer_count_enabled: true,
       material_min_layer_count: 6,
       material_max_layer_count: 9,
-      material_delta_e00_tolerance: 0.7,
+      material_cam16_ucs_tolerance: 0.7,
       material_layer_count: 9,
       color_layers: 9,
       hue_weight: 0,
@@ -261,7 +261,7 @@ describe("dynamic material request transport", () => {
       material_dynamic_layer_count_enabled: true,
       material_min_layer_count: 6,
       material_max_layer_count: 9,
-      material_delta_e00_tolerance: 0.7,
+      material_cam16_ucs_tolerance: 0.7,
       material_layer_count: 9,
       color_layers: 9,
       hue_weight: 0,
@@ -279,7 +279,7 @@ describe("dynamic material request transport", () => {
       material_dynamic_layer_count_enabled: false,
       material_min_layer_count: 6,
       material_max_layer_count: 9,
-      material_delta_e00_tolerance: 0.7,
+      material_cam16_ucs_tolerance: 0.7,
       material_layer_count: 7,
       color_layers: 7,
       hue_weight: 0.5,
@@ -461,7 +461,7 @@ describe("dynamic material response lifecycle", () => {
     useConverterStore.getState().setMaterialDynamicLayerCountEnabled(false);
     useConverterStore.getState().setMaterialMinLayerCount(5);
     useConverterStore.getState().setMaterialMaxLayerCount(8);
-    useSettingsStore.getState().setMaterialDeltaE00Tolerance(0.9);
+    useSettingsStore.getState().setMaterialCam16UcsTolerance(0.9);
     expect(mocks.convertPreview.mock.calls[0][2]?.aborted).toBe(true);
 
     resolveOldPreview(

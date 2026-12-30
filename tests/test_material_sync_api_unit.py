@@ -1775,8 +1775,10 @@ def test_material_sync_install_from_registry_rejects_package_not_in_catalog(
         headers=_AUTH_HEADERS,
     )
 
-    assert response.status_code == 422
-    assert "current material registry catalog" in response.json()["detail"]
+    assert response.status_code == 404
+    detail = response.json()["detail"]
+    assert detail["code"] == "material_registry_entry_not_found" and detail["recoverable"] is True
+    assert "current material registry catalog" not in response.text
     assert install_called is False
 
 
@@ -1991,7 +1993,9 @@ def test_material_sync_install_from_registry_rejects_missing_catalog_entry_witho
         },
     )
 
-    assert response.status_code == 422
+    assert response.status_code == 404
+    detail = response.json()["detail"]
+    assert detail["code"] == "material_registry_entry_not_found" and detail["recoverable"] is True
 
 
 def test_install_material_registry_package_imports_only_selected_material(

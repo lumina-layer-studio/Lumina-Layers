@@ -159,14 +159,81 @@ function serializeSvgAttributes(root: Element): string {
   return attrs.join(" ");
 }
 
+const FAST_SVG_SLICE_MIN_CHARS = 8_192;
+
+function trySliceLargeSvgRoot(source: string): { openTag: string; innerMarkup: string } | null {
+  const len = source.length;
+  let index = source.charCodeAt(0) === 0xfeff ? 1 : 0;
+  while (index < len) {
+    while (index < len && /\s/.test(source[index])) index += 1;
+    if (source.startsWith("<?", index)) {
+      const end = source.indexOf("?>", index + 2);
+      if (end < 0) return null;
+      index = end + 2;
+      continue;
+    }
+    if (source.startsWith("<!--", index)) {
+      const end = source.indexOf("-->", index + 4);
+      if (end < 0) return null;
+      index = end + 3;
+      continue;
+    }
+    break;
+  }
+  if (!source.startsWith("<svg", index)) return null;
+  const afterName = source[index + 4];
+  if (afterName !== ">" && !/\s/.test(afterName ?? "")) return null;
+
+  let openTagEnd = -1;
+  let quote: string | null = null;
+  for (let pos = index + 4; pos < len; pos += 1) {
+    const ch = source[pos];
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "<") {
+      return null;
+    } else if (ch === ">") {
+      if (source[pos - 1] === "/") return null;
+      openTagEnd = pos;
+      break;
+    }
+  }
+  if (openTagEnd < 0) return null;
+
+  let end = len;
+  while (end > openTagEnd + 1 && /\s/.test(source[end - 1])) end -= 1;
+  const closeTagStart = end - 6;
+  if (closeTagStart < openTagEnd + 1 || source.slice(closeTagStart, end) !== "</svg>") {
+    return null;
+  }
+  const innerMarkup = source.slice(openTagEnd + 1, closeTagStart);
+  if (
+    innerMarkup.includes("</svg")
+    || innerMarkup.includes("<!DOCTYPE")
+    || innerMarkup.includes("<!ENTITY")
+  ) {
+    return null;
+  }
+  return { openTag: source.slice(index, openTagEnd + 1), innerMarkup };
+}
+
 async function renderSvgRotation(file: File, degrees: ImageRotationDegrees): Promise<{ file: File; rotation: SvgImageRotation }> {
   const source = await file.text();
-  const document = new DOMParser().parseFromString(source, SVG_MIME_TYPE);
+  const sliced = source.length >= FAST_SVG_SLICE_MIN_CHARS ? trySliceLargeSvgRoot(source) : null;
+  const document = new DOMParser().parseFromString(
+    sliced ? `${sliced.openTag}</svg>` : source,
+    SVG_MIME_TYPE,
+  );
   const parseError = document.querySelector("parsererror");
   const root = document.documentElement;
   if (parseError || root.localName !== "svg" || (root.namespaceURI !== null && root.namespaceURI !== "http://www.w3.org/2000/svg")) {
     throw new Error("Invalid SVG for rotation");
   }
+  const bodyMarkup = sliced ? sliced.innerMarkup : root.innerHTML;
 
   const sourceViewBox = getSvgAttribute(root, "viewBox");
   const pixelWidth = absoluteSvgLengthInPixels(getSvgAttribute(root, "width"));
@@ -193,7 +260,7 @@ async function renderSvgRotation(file: File, degrees: ImageRotationDegrees): Pro
   const rotatedSource = `<svg xmlns="http://www.w3.org/2000/svg" width="${rotatedPixels.width}" height="${rotatedPixels.height}" viewBox="0 0 ${rotatedPixels.width} ${rotatedPixels.height}">
   <g transform="${escapeXmlAttribute(svgRotationTransform(degrees, pixels.width, pixels.height))}">
     <svg ${originalAttributes} x="0" y="0" width="${pixels.width}" height="${pixels.height}" viewBox="${escapeXmlAttribute(originalViewBox)}" preserveAspectRatio="${escapeXmlAttribute(aspectRatio)}">
-      ${root.innerHTML}
+      ${bodyMarkup}
     </svg>
   </g>
 </svg>

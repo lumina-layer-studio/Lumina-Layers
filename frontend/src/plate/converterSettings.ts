@@ -1,3 +1,4 @@
+import { normalizeLegacyMaterialToleranceField } from "../recipe/dynamicMaterialMetadata";
 import type { ConverterRecipe, ConverterRecipeSource } from "../recipe/types";
 import type { ConverterState } from "../stores/converter/types";
 import { scopedNativeFilamentProfiles } from "../stores/converter/nativeMaterialSelection";
@@ -42,7 +43,8 @@ export function splitConverterSettings(recipe: ConverterRecipe): {
   let sharedSource: PlateConverterSettings["source"];
   let localSource: ObjectConverterSettings["source"];
   if (source) {
-    const { model_enable, model_only, model_threshold, model_margin, ...shared } = source;
+    const { model_enable, model_only, model_threshold, model_margin, ...shared } =
+      normalizeLegacyMaterialToleranceField({ ...source }) as unknown as ConverterRecipeSource;
     sharedSource = shared;
     localSource = { model_enable, model_only, model_threshold, model_margin };
   }
@@ -64,7 +66,9 @@ export function joinConverterSettings(object: ObjectDocument, plate: PlatePlan):
   if (!local || !shared) throw new Error("Object converter settings are not initialized");
   if (Boolean(local.source) !== Boolean(shared.source)) throw new Error("Incomplete converter source settings");
   const mergedSource =
-    shared.source && local.source ? { ...shared.source, ...local.source } : undefined;
+    shared.source && local.source
+      ? normalizeLegacyMaterialToleranceField({ ...shared.source, ...local.source }) as unknown as ConverterRecipeSource
+      : undefined;
   const { coating: legacyLocalCoating, ...localFeatures } = local.features;
   const resolvedCoating: ConverterRecipe["coating"] = shared.coating
     ?? legacyLocalCoating
@@ -115,7 +119,7 @@ export function syncPlatePresetSettings(
     | "deviceProfileId"
     | "buildPlateId"
     | "custom3mfTemplateId"
-    | "materialDeltaE00Tolerance"
+    | "materialCam16UcsTolerance"
     | "enableBaseLayerHeightModifier"
     | "enableWipeTowerAutoPlacement"
   >,
@@ -151,8 +155,8 @@ export function syncPlatePresetSettings(
   let nextSource = currentPlate.source;
   if (nextSource && nextSource.source_version === "material") {
     nextSource = {
-      ...nextSource,
-      material_delta_e00_tolerance: settings.materialDeltaE00Tolerance,
+      ...normalizeLegacyMaterialToleranceField({ ...nextSource }) as unknown as typeof nextSource,
+      material_cam16_ucs_tolerance: settings.materialCam16UcsTolerance,
     };
   }
   const nextCoating: ConverterRecipe["coating"] | undefined =

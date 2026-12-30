@@ -11,14 +11,20 @@ interface MaterialLayerBenefitCurveProps {
   pixelCount: number;
 }
 
-/** Compact, accessible summary of exact Delta-E00 gains by layer cap. */
+/** Compact, accessible summary of exact CAM16-UCS gains by layer cap. */
 export default function MaterialLayerBenefitCurve({
   points,
   scope,
   pixelCount,
 }: MaterialLayerBenefitCurveProps) {
   const { t } = useI18n();
-  if (points.length === 0) {
+  if (
+    points.length === 0 ||
+    points.some((point) =>
+      !Number.isFinite(point.weighted_mean_cam16_ucs_distance) ||
+      !Number.isFinite(point.marginal_cam16_ucs_distance_reduction)
+    )
+  ) {
     return null;
   }
 
@@ -48,15 +54,15 @@ export default function MaterialLayerBenefitCurve({
           );
           const meanText = t("palette_dynamic_benefit_mean").replace(
             "{value}",
-            point.weighted_mean_delta_e00.toFixed(2),
+            point.weighted_mean_cam16_ucs_distance.toFixed(2),
           );
           const marginalText =
             index === 0
               ? t("palette_dynamic_benefit_baseline")
-              : point.marginal_delta_e00_reduction > 0
+              : point.marginal_cam16_ucs_distance_reduction > 0
                 ? t("palette_dynamic_benefit_marginal").replace(
                     "{value}",
-                    point.marginal_delta_e00_reduction.toFixed(2),
+                    point.marginal_cam16_ucs_distance_reduction.toFixed(2),
                   )
                 : t("palette_dynamic_benefit_no_improvement");
           return (

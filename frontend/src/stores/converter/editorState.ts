@@ -1,4 +1,5 @@
 import type { ColorReplacementItem, EditorCommitResult, RecipeOverrideItem } from "../../api/types";
+import { normalizeLegacyDynamicMaterialAliases } from "../../recipe/dynamicMaterialMetadata";
 import { colorRemapToReplacementRegions } from "../../utils/colorUtils";
 import { normalizeResourceUrl } from "../../utils/resourceUrl";
 import type {
@@ -271,8 +272,16 @@ export function editorCommitResultStateFromResponse(
   if (result.can_redo !== undefined && result.can_redo !== null) {
     updates.historyCanRedo = result.can_redo;
   }
-  const dynamicRecipes = result.material_dynamic_recipes;
-  const benefitCurve = result.material_layer_benefit_curve;
+  const snapshot = normalizeLegacyDynamicMaterialAliases(
+    {
+      recipes: result.material_dynamic_recipes,
+      curve: result.material_layer_benefit_curve,
+    },
+    "receipt",
+  );
+  // An invalidated snapshot must clear measurements from the previous edit.
+  const dynamicRecipes = snapshot ? snapshot.recipes : [];
+  const benefitCurve = snapshot ? snapshot.curve : [];
   const hasDynamicRecipes = dynamicRecipes !== undefined && dynamicRecipes !== null;
   const hasBenefitCurve = benefitCurve !== undefined && benefitCurve !== null;
   if (hasDynamicRecipes) {
@@ -282,6 +291,7 @@ export function editorCommitResultStateFromResponse(
     updates.materialLayerBenefitCurve = benefitCurve;
   }
   if (
+    snapshot &&
     result.material_layer_benefit_scope !== undefined &&
     result.material_layer_benefit_scope !== null &&
     result.material_layer_benefit_pixel_count !== undefined &&

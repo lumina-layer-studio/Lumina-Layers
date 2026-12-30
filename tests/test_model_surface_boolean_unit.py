@@ -52,7 +52,7 @@ def test_cut_surface_pocket_preserves_tiny_holes():
 
     assert cut.is_volume
     np.testing.assert_allclose(cut.bounds, base.bounds)
-    assert base.volume - cut.volume == pytest.approx(polygon.area * 0.66, abs=1e-5)
+    assert base.volume - cut.volume == pytest.approx(polygon.area * 0.64, abs=1e-5)
     assert cut.metadata["material_slot"] == 3
     top_triangles = cut.triangles[np.all(np.isclose(cut.triangles[:, :, 2], 1.5), axis=1)]
     top = unary_union([sg.Polygon(triangle[:, :2]) for triangle in top_triangles])
@@ -156,4 +156,4 @@ def test_cut_surface_pocket_handles_nearly_duplicate_boundary_vertices():
     cut = cut_surface_pocket(base, footprint, pocket_depth_mm=0.4)
 
     assert cut.is_volume
-    assert base.volume - cut.volume == pytest.approx(polygon.area * 0.42, rel=1e-6)
+    assert base.volume - cut.volume == pytest.approx(polygon.area * 0.40, rel=1e-6)

@@ -1044,12 +1044,217 @@ def template_projection_error(
 
 def _machine_difference_index(project: Mapping[str, Any], slicer_id: str | None) -> int | None:
     scopes = project.get("different_settings_to_system")
-    if slicer_id == "AnycubicSlicerNext":
-        # PresetBundle reads process at 0, one scope per filament colour,
+    if slicer_id in {"AnycubicSlicerNext", "FlashStudio"} or (
+        isinstance(scopes, list) and len(scopes) == 1
+    ):
+        # PresetBundle reads process at 0, one scope per filament slot,
         # then the printer. Native templates may omit trailing empty scopes.
-        colors = project.get("filament_colour")
-        return len(colors) + 1 if isinstance(colors, list) and colors else None
+        slots = project.get("filament_colour") or project.get("filament_settings_id")
+        if isinstance(slots, list) and slots:
+            return len(slots) + 1
     return len(scopes) - 1 if isinstance(scopes, list) and len(scopes) >= 2 else None
+
+
+_G92_E0_RE = re.compile(r"(?:^|\n)\s*G92\s+E0(?:\.0+)?(?:\s|;|$)", re.IGNORECASE)
+_SNAPMAKER_CHAMBER_COOLING_RE = re.compile(
+    r"\{if\s+chamber_cooling_mode\s*==\s*0\}.*?\{endif\}",
+    re.DOTALL,
+)
+_SNAPMAKER_PORTABLE_CHAMBER_GCODE = (
+    "{if chamber_temperature[initial_extruder]>=45}\n"
+    "; 保温\n"
+    "SET_PURIFIER_MODE MODE=3 DESIRE_TEMP=45 FAN_SPEED=0.6 DELAY_OFF=600\n"
+    "{elsif chamber_temperature[initial_extruder]==0}\n"
+    "; 强冷\n"
+    "SET_PURIFIER_MODE MODE=1 DESIRE_TEMP=42 ALARM_TEMP=48 FAN_SPEED=0.6 DELAY_OFF=0\n"
+    "{else}\n"
+    "; 弱冷\n"
+    "SET_PURIFIER_MODE MODE=1 DESIRE_TEMP=45 ALARM_TEMP=51 FAN_SPEED=0.6 DELAY_OFF=0\n"
+    "{endif}"
+)
+
+
+def _append_g92_e0_line(gcode: str) -> str:
+    stripped = gcode.rstrip("\n")
+    return f"{stripped}\nG92 E0\n" if stripped else "G92 E0\n"
+
+
+def _normalize_cut_retraction_value(raw: object) -> tuple[str, bool]:
+    text = str(raw).strip()
+    try:
+        numeric = float(text)
+    except (TypeError, ValueError):
+        return text, False
+    if 10.0 <= numeric <= 18.0:
+        return text, False
+    return ("18" if numeric <= 0.0 or numeric > 18.0 else "10"), True
+
+
+def preserve_flashstudio_machine_overrides(project: dict[str, Any], *, slicer_id: str | None = None) -> None:
+    """Keep multi-extruder FlashForge flags intact when opened in OrcaSlicer."""
+    if (
+        slicer_id == "FlashStudio"
+        and str(project.get("ooze_prevention")) == "1"
+        and str(project.get("single_extruder_multi_material")) == "0"
+    ):
+        index = _machine_difference_index(project, slicer_id)
+        if index is not None:
+            _register_difference(project, index, "single_extruder_multi_material")
+
+
+def preserve_cross_slicer_project_compatibility(
+    project: dict[str, Any], *, slicer_id: str | None = None,
+) -> None:
+    """Normalize vendor-specific project fields for cross-slicer 3MF compatibility."""
+    containers = project.get("config_containers")
+    if isinstance(containers, list) and containers and isinstance(containers[0], dict):
+        printer_cfg = containers[0].get("configuration", {}).get("printer_settings")
+        if isinstance(printer_cfg, dict) and printer_cfg.get("use_relative_e_distances"):
+            layer_gcode = str(printer_cfg.get("layer_gcode") or "")
+            if not _G92_E0_RE.search(layer_gcode):
+                printer_cfg["layer_gcode"] = _append_g92_e0_line(layer_gcode)
+        return
+
+    machine_index = _machine_difference_index(project, slicer_id)
+    raw_cut = project.get("retraction_distances_when_cut")
+    if isinstance(raw_cut, list) and raw_cut:
+        normalized_cut = []
+        changed_cut = False
+        for item in raw_cut:
+            fixed, changed = _normalize_cut_retraction_value(item)
+            normalized_cut.append(fixed)
+            changed_cut = changed_cut or changed
+        if changed_cut:
+            project["retraction_distances_when_cut"] = normalized_cut
+            if machine_index is not None:
+                _register_difference(project, machine_index, "retraction_distances_when_cut")
+    elif isinstance(raw_cut, (str, int, float)):
+        fixed, changed = _normalize_cut_retraction_value(raw_cut)
+        if changed:
+            project["retraction_distances_when_cut"] = fixed
+            if machine_index is not None:
+                _register_difference(project, machine_index, "retraction_distances_when_cut")
+
+    if (
+        str(project.get("use_relative_e_distances", "")).lower() in {"1", "true"}
+        and str(project.get("gcode_flavor", "")).lower().startswith("marlin")
+    ):
+        layer_change = str(project.get("layer_change_gcode") or "")
+        if not _G92_E0_RE.search(layer_change):
+            project["layer_change_gcode"] = _append_g92_e0_line(layer_change).rstrip("\n")
+            if machine_index is not None:
+                _register_difference(project, machine_index, "layer_change_gcode")
+
+    if slicer_id == "QIDIStudio":
+        if str(project.get("single_extruder_multi_material")) == "1":
+            for key in ("purge_in_prime_tower", "enable_filament_ramming"):
+                if key not in project:
+                    project[key] = "0"
+                    if machine_index is not None:
+                        _register_difference(project, machine_index, key)
+        start_gcode = project.get("machine_start_gcode")
+        if isinstance(start_gcode, str) and "[chamber_temperatures]" in start_gcode:
+            project["machine_start_gcode"] = start_gcode.replace(
+                "[chamber_temperatures]", "[chamber_temperature]",
+            )
+            chamber_temps = project.get("chamber_temperatures")
+            if isinstance(chamber_temps, list):
+                project.setdefault("chamber_temperature", list(chamber_temps))
+            if machine_index is not None:
+                _register_difference(project, machine_index, "machine_start_gcode")
+    elif slicer_id == "SnapmakerOrca":
+        start_gcode = project.get("machine_start_gcode")
+        if isinstance(start_gcode, str) and "chamber_cooling_mode" in start_gcode:
+            replaced, count = _SNAPMAKER_CHAMBER_COOLING_RE.subn(
+                _SNAPMAKER_PORTABLE_CHAMBER_GCODE, start_gcode,
+            )
+            if count > 0:
+                project["machine_start_gcode"] = replaced
+                if machine_index is not None:
+                    _register_difference(project, machine_index, "machine_start_gcode")
+
+
+def _prusa_scalar_text(value: object, default: str = "") -> str:
+    if isinstance(value, Mapping) and "value" in value:
+        inner = value["value"]
+        suffix = "%" if value.get("is_percent") else ""
+        return f"{inner:g}{suffix}" if isinstance(inner, float) else f"{inner}{suffix}"
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, float):
+        return f"{value:g}"
+    return default if value is None else str(value)
+
+
+def attach_prusa_orca_compat_project_part(
+    model_metadata: dict[str, Any], project: Mapping[str, Any],
+) -> None:
+    """Attach an Orca-readable project_settings.config sidecar to PrusaSlicer 3MF exports."""
+    parts = model_metadata.setdefault("parts", [])
+    if any(str(part.get("path", "")).lstrip("/") == "Metadata/project_settings.config" for part in parts):
+        return
+    containers = project.get("config_containers")
+    if not (isinstance(containers, list) and containers and isinstance(containers[0], Mapping)):
+        return
+    container = containers[0]
+    config = container.get("configuration")
+    if not isinstance(config, Mapping):
+        return
+    print_cfg = config.get("print_settings") if isinstance(config.get("print_settings"), Mapping) else {}
+    fil_cfg = config.get("filament_settings") if isinstance(config.get("filament_settings"), Mapping) else {}
+    prn_cfg = config.get("printer_settings") if isinstance(config.get("printer_settings"), Mapping) else {}
+    bed_shape = prn_cfg.get("bed_shape")
+    printable_area = (
+        [f"{float(pt[0]):g}x{float(pt[1]):g}" for pt in bed_shape if isinstance(pt, Sequence) and len(pt) >= 2]
+        if isinstance(bed_shape, Sequence) else ["0x0", "250x0", "250x220", "0x220"]
+    )
+    colours = [str(c) for c in (fil_cfg.get("filament_colour") or prn_cfg.get("extruder_colour") or ["#FFFFFF"])]
+    slot_count = max(1, len(colours))
+    fil_types = [str(t) for t in (fil_cfg.get("filament_type") or ["PLA"] * slot_count)]
+    layer_gcode = str(prn_cfg.get("layer_gcode") or "")
+    if prn_cfg.get("use_relative_e_distances", True) and not _G92_E0_RE.search(layer_gcode):
+        layer_gcode = _append_g92_e0_line(layer_gcode)
+    beds = container.get("beds")
+    wipe_tower = (
+        beds[0].get("wipe_tower")
+        if isinstance(beds, Sequence) and beds and isinstance(beds[0], Mapping)
+        else None
+    )
+    compat: dict[str, Any] = {
+        "printable_area": printable_area,
+        "printable_height": _prusa_scalar_text(prn_cfg.get("max_print_height"), "250"),
+        "gcode_flavor": "marlin2" if str(prn_cfg.get("gcode_flavor", "")).startswith("marlin") else "marlin2",
+        "use_relative_e_distances": _prusa_scalar_text(prn_cfg.get("use_relative_e_distances", True), "1"),
+        "layer_change_gcode": layer_gcode.rstrip("\n"),
+        "before_layer_change_gcode": str(prn_cfg.get("before_layer_gcode") or "").rstrip("\n"),
+        "nozzle_diameter": [str(float(d)) if isinstance(d, (int, float)) else str(d) for d in (prn_cfg.get("nozzle_diameter") or ["0.4"])],
+        "single_extruder_multi_material": _prusa_scalar_text(prn_cfg.get("single_extruder_multi_material", True), "1"),
+        "filament_settings_id": ["Generic PLA"] * slot_count,
+        "filament_colour": colours,
+        "filament_type": (fil_types + ["PLA"] * slot_count)[:slot_count],
+        "layer_height": _prusa_scalar_text(print_cfg.get("layer_height"), "0.08"),
+        "initial_layer_print_height": _prusa_scalar_text(print_cfg.get("first_layer_height"), "0.08"),
+        "wall_loops": _prusa_scalar_text(print_cfg.get("perimeters"), "1"),
+        "top_shell_layers": _prusa_scalar_text(print_cfg.get("top_solid_layers"), "0"),
+        "bottom_shell_layers": _prusa_scalar_text(print_cfg.get("bottom_solid_layers"), "5"),
+        "sparse_infill_density": _prusa_scalar_text(print_cfg.get("fill_density"), "100%"),
+        "enable_support": _prusa_scalar_text(print_cfg.get("support_material", False), "0"),
+        "enable_prime_tower": _prusa_scalar_text(print_cfg.get("wipe_tower", True), "1"),
+        "prime_tower_width": _prusa_scalar_text(print_cfg.get("wipe_tower_width"), "30"),
+        "wipe_tower_wall_type": "rectangle",
+    }
+    if isinstance(wipe_tower, Mapping) and "x" in wipe_tower and "y" in wipe_tower:
+        compat["wipe_tower_x"] = [_prusa_scalar_text(wipe_tower["x"])]
+        compat["wipe_tower_y"] = [_prusa_scalar_text(wipe_tower["y"])]
+        compat["wipe_tower_rotation_angle"] = _prusa_scalar_text(wipe_tower.get("rotation_angle", 0.0), "0")
+    parts.append({
+        "path": "/Metadata/project_settings.config",
+        "media_type": "text/x.gcode",
+        "content": json.dumps(compat, ensure_ascii=False, separators=(",", ":")),
+    })
+    content_types = model_metadata.setdefault("content_types", [])
+    if not any(isinstance(item, Mapping) and item.get("extension") == "config" for item in content_types):
+        content_types.append({"extension": "config", "media_type": "text/x.gcode"})
 
 
 def has_machine_layer_minimum(project: Mapping[str, Any], *, slicer_id: str) -> bool:
@@ -1432,4 +1637,7 @@ def patch_wipe_tower(
         json.dumps(dict(settings), ensure_ascii=False, separators=(",", ":")),
         json.dumps(dict(dialect), ensure_ascii=False, separators=(",", ":")),
     )
-    return _parse_native_json(raw)
+    patched = _parse_native_json(raw)
+    if settings.get("wall_type") == "rectangle" and slicer_id in {"BambuStudio", "QIDIStudio"}:
+        set_process_setting(patched, "wipe_tower_wall_type", "rectangle", slicer_id)
+    return patched

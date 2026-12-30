@@ -338,7 +338,7 @@ def build_template_project_request(
     geometry_fields = {aliases.get(key, key) for key in (
         "layer_height", "initial_layer_print_height", "initial_layer_height",
         "line_width", "initial_layer_line_width", "wall_loops",
-        "top_shell_layers", "bottom_shell_layers", "sparse_infill_density",
+        "top_shell_layers", "top_surface_pattern", "bottom_shell_layers", "sparse_infill_density",
     )}
     indices = source_slot_indices or {}
     source_slots = [indices.get(str(material["name"]), index) for index, material in enumerate(materials)]

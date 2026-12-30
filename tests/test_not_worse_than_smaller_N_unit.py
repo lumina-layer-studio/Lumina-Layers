@@ -16,6 +16,7 @@ Covers:
 from __future__ import annotations
 
 import numpy as np
+from core.color_science import srgb_to_cam16_ucs
 import pytest
 
 from core.material_color_solver import (
@@ -29,7 +30,6 @@ from core.material_color_solver import (
     forward_batch_model,
     forward_model,
     linear_to_srgb_uint8,
-    rgb_to_lab,
     solve_image_colors_optimal,
 )
 
@@ -424,9 +424,9 @@ class TestEnsureNotWorseSemantics:
             baseline_recipes, PALETTE_WITH_WHITE, DEFAULT_LAYER_HEIGHT_MM,
         )
         baseline_srgb = linear_to_srgb_uint8(baseline_linear)
-        baseline_lab = rgb_to_lab(baseline_srgb).astype(np.float64)
-        target_lab = rgb_to_lab(targets).astype(np.float64)
-        baseline_de = np.linalg.norm(baseline_lab - target_lab, axis=1)
+        baseline_ucs = srgb_to_cam16_ucs(baseline_srgb).astype(np.float64)
+        target_ucs = srgb_to_cam16_ucs(targets).astype(np.float64)
+        baseline_de = np.linalg.norm(baseline_ucs - target_ucs, axis=1)
 
         matched, recipes, de, stats = ensure_not_worse_than_smaller_N(
             targets,
@@ -471,9 +471,9 @@ class TestEnsureNotWorseSemantics:
             baseline_recipes, PALETTE_WITH_WHITE, DEFAULT_LAYER_HEIGHT_MM,
         )
         baseline_srgb = linear_to_srgb_uint8(baseline_linear)
-        baseline_lab = rgb_to_lab(baseline_srgb).astype(np.float64)
-        target_lab = rgb_to_lab(targets).astype(np.float64)
-        baseline_de = np.linalg.norm(baseline_lab - target_lab, axis=1)
+        baseline_ucs = srgb_to_cam16_ucs(baseline_srgb).astype(np.float64)
+        target_ucs = srgb_to_cam16_ucs(targets).astype(np.float64)
+        baseline_de = np.linalg.norm(baseline_ucs - target_ucs, axis=1)
 
         _, _, de, stats = ensure_not_worse_than_smaller_N(
             targets,

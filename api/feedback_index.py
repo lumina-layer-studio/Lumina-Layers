@@ -221,6 +221,28 @@ def _format_attachments_table(attachments: Any) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _dynamic_tolerance_labels(context: dict[str, Any]) -> tuple[str, str, str]:
+    """Format dynamic tolerance without mislabeling historical Delta-E00 tickets.
+
+    格式化动态叠层容差，避免把历史工单里的 ΔE00 数值误标为 CAM16-UCS。
+    """
+    cam = context.get("material_cam16_ucs_tolerance")
+    legacy = context.get("material_delta_e00_tolerance")
+    if legacy is not None and cam is None:
+        return (
+            f"历史 ΔE00 容差 {legacy}",
+            f"legacy ΔE00 tolerance {legacy}",
+            f"历史 ΔE00 容差：{legacy}",
+        )
+    if legacy is not None and cam != legacy:
+        return (
+            f"CAM16-UCS 容差 {cam}（历史 ΔE00 容差 {legacy}）",
+            f"CAM16-UCS tolerance {cam} (legacy ΔE00 tolerance {legacy})",
+            f"CAM16-UCS 容差：{cam}；历史 ΔE00 容差：{legacy}",
+        )
+    return f"CAM16-UCS 容差 {cam}", f"CAM16-UCS tolerance {cam}", f"CAM16-UCS 容差：{cam}"
+
+
 def _reproduction_suggestion(
     ticket_id: str, context: dict[str, Any]
 ) -> list[str]:
@@ -255,13 +277,13 @@ def _reproduction_suggestion(
     ):
         minimum = context.get("material_min_layer_count")
         maximum = context.get("material_max_layer_count")
-        tolerance = context.get("material_delta_e00_tolerance")
+        tol_zh, tol_en, _ = _dynamic_tolerance_labels(context)
         lines.append(
             "用户启用了耗材档案动态层数"
-            f"（{minimum}-{maximum} 层，ΔE00 容差 {tolerance}）；"
+            f"（{minimum}-{maximum} 层，{tol_zh}）；"
             "复现时保持相同基板耗材和范围。"
             " / Dynamic material layers were enabled "
-            f"({minimum}-{maximum}, ΔE00 tolerance {tolerance}); preserve the "
+            f"({minimum}-{maximum}, {tol_en}); preserve the "
             "backing material and range when reproducing."
         )
     elif (
@@ -646,7 +668,8 @@ def generate_index_markdown(
         "material_dynamic_layer_count_enabled",
         "material_min_layer_count",
         "material_max_layer_count",
-        "material_delta_e00_tolerance",
+        *(["material_cam16_ucs_tolerance"] if "material_cam16_ucs_tolerance" in context else []),
+        *(["material_delta_e00_tolerance"] if "material_delta_e00_tolerance" in context else []),
         "material_layer_height_mm",
         "material_backing_material_dir_name",
         "preserve_upload_filename_for_3mf",
@@ -656,6 +679,10 @@ def generate_index_markdown(
         "vector_preview_fallback_reason",
     ):
         snapshot_lines.append(f"- {key}: {_safe_str(context.get(key))}")
+
+    omission = context.get("material_dynamic_omission")
+    if isinstance(omission, dict):
+        snapshot_lines.append(f"- material_dynamic_omission: {_safe_str(omission)}")
 
     session_lines = []
     raw_sessions = list(_iter_list(session_history))
@@ -840,17 +867,31 @@ def generate_summary_text(
         if context.get("material_dynamic_layer_count_enabled") is True:
             minimum = context.get("material_min_layer_count")
             maximum = context.get("material_max_layer_count")
-            tolerance = context.get("material_delta_e00_tolerance")
+            _, _, tol_summary = _dynamic_tolerance_labels(context)
             material_block = (
                 f"选中耗材：{selected_materials}；动态层数：开启；"
                 f"最小层数：{minimum}；最大层数：{maximum}；"
-                f"ΔE00 容差：{tolerance}；层高：{layer_height}mm；底板：{backing}。"
+                f"{tol_summary}；层高：{layer_height}mm；底板：{backing}。"
             )
         else:
             material_block = (
                 f"选中耗材：{selected_materials}；"
                 f"层数：{layer_count}；层高：{layer_height}mm；底板：{backing}。"
             )
+
+    omission = context.get("material_dynamic_omission")
+    if isinstance(omission, dict):
+        reason = omission.get("reason")
+        label = {
+            "recipe_limit": "配方超过 256 条",
+            "byte_limit": "原始数据超过 1 MiB",
+            "expanded_byte_limit": "展开后超过 1 MiB",
+        }.get(reason, "超出限制")
+        count = omission.get("recipe_count")
+        material_block += (
+            f" 动态耗材证据已省略（{label}），原始配方数：{count if count is not None else '未知'}，"
+            f"原始大小：{omission.get('original_bytes')} 字节。"
+        )
 
     advanced_line = _render_advanced_params_summary_safe(context)
     if context.get("custom_3mf_template_id"):

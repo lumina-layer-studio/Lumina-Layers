@@ -1,3 +1,4 @@
+import { readMaterialTolerance } from "../recipe/dynamicMaterialMetadata";
 import { useConverterStore } from "../stores/converter";
 import { useSettingsStore, type NozzleSize } from "../stores/settingsStore";
 import { getPrinters } from "../api/system";
@@ -93,7 +94,8 @@ export function applyConverterDevice(recipe: ConverterRecipe, machineProfileId: 
   settings.setDeviceProfileId(recipe.device.device_profile_id ?? "");
   settings.setBuildPlateForMachine(machineProfileId, recipe.device.build_plate_id ?? "");
   if (typeof recipe.base.svg_pixels_per_mm === "number") settings.setSvgPixelsPerMm(recipe.base.svg_pixels_per_mm);
-  if (typeof recipe.source?.material_delta_e00_tolerance === "number") settings.setMaterialDeltaE00Tolerance(recipe.source.material_delta_e00_tolerance);
+  const materialTolerance = readMaterialTolerance(recipe.source);
+  if (materialTolerance !== undefined) settings.setMaterialCam16UcsTolerance(materialTolerance);
   if (typeof recipe.device.enable_base_layer_height_modifier === "boolean") settings.setEnableBaseLayerHeightModifier(recipe.device.enable_base_layer_height_modifier);
   if (typeof recipe.device.enable_wipe_tower_auto_placement === "boolean") settings.setEnableWipeTowerAutoPlacement(recipe.device.enable_wipe_tower_auto_placement);
   settings.setCustom3mfTemplateId(recipe.device.custom_3mf_template_id ?? null);

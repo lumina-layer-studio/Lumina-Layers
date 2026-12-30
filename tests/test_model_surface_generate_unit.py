@@ -1151,34 +1151,103 @@ def test_worker_embeds_vector_coating_flush_with_model_surface(tmp_path):
         output_path.unlink(missing_ok=True)
 
 
-def test_worker_rejects_thin_model_surface_when_coating_exceeds_wall(tmp_path):
+def test_worker_adapts_thin_model_surface_and_rejects_sub_layer_sheet(tmp_path):
     from core.model_surface.validation import MODEL_SURFACE_INSUFFICIENT_THICKNESS
 
     image_path = tmp_path / "surface-art.png"
     Image.new("RGB", (20, 10), (255, 0, 0)).save(image_path)
+    base_params = {
+        "target_width_mm": 20.0,
+        "spacer_thick": 1.2,
+        "structure_mode": "Single-sided",
+        "color_mode": "4-Color (RYBW)",
+        "modeling_mode": CoreModelingMode.HIGH_FIDELITY,
+        "material_source": "lut",
+        "color_layers": 7,
+        "layer_height_mm": 0.08,
+        "backing_color_id": 0,
+        "separate_backing": False,
+        "add_loop": False,
+        "enable_relief": False,
+        "enable_cloisonne": False,
+        "enable_coating": True,
+        "coating_height_mm": 0.08,
+        "enable_outline": False,
+        "center_on_bed": False,
+    }
+    output_path = _generate_coated_surface_3mf(
+        tmp_path,
+        image_path=image_path,
+        lut_name="快造&4色PLA&RYBW.npy",
+        plate_thickness_mm=0.45,
+        converter_params=base_params,
+    )
+    try:
+        _assert_flush_coating_embed(output_path, plate_thickness_mm=0.45)
+    finally:
+        output_path.unlink(missing_ok=True)
+
     with pytest.raises(Exception, match=MODEL_SURFACE_INSUFFICIENT_THICKNESS):
         _generate_coated_surface_3mf(
             tmp_path,
             image_path=image_path,
             lut_name="快造&4色PLA&RYBW.npy",
-            plate_thickness_mm=0.45,
-            converter_params={
-                "target_width_mm": 20.0,
-                "spacer_thick": 1.2,
-                "structure_mode": "Single-sided",
-                "color_mode": "4-Color (RYBW)",
-                "modeling_mode": CoreModelingMode.HIGH_FIDELITY,
-                "material_source": "lut",
-                "color_layers": 7,
-                "layer_height_mm": 0.08,
-                "backing_color_id": 0,
-                "separate_backing": False,
-                "add_loop": False,
-                "enable_relief": False,
-                "enable_cloisonne": False,
-                "enable_coating": True,
-                "coating_height_mm": 0.08,
-                "enable_outline": False,
-                "center_on_bed": False,
-            },
+            plate_thickness_mm=0.03,
+            converter_params=base_params,
         )
+
+
+def test_thickness_adaptation_resolves_archive_and_lut_layer_height_consistently(tmp_path: Path) -> None:
+    import json
+    from core.model_surface.pipeline import _adapt_converter_params_for_thickness
+    from core.model_surface.serialization import surface_footprint_from_payload
+    from core.model_surface.solid_clip import BACK_SKIN_STEPDOWN_SCHEDULE_MM
+
+    assert BACK_SKIN_STEPDOWN_SCHEDULE_MM == (0.16, 0.08, 0.0)
+    plate_path = tmp_path / "thin_plate.stl"
+    _z0_surface_plate(plate_path, extents=(20.0, 20.0, 0.36))
+    plate_mesh = trimesh.load_mesh(plate_path)
+    footprint = surface_footprint_from_payload(
+        _surface_footprint_payload(width_mm=16.0, height_mm=16.0, top_z_mm=0.36),
+    )
+
+    adapted_archive, req_archive, skin_archive, height_archive, _, _ = _adapt_converter_params_for_thickness(
+        base_mesh=plate_mesh,
+        footprint=footprint,
+        lut_path="",
+        converter_params={
+            "lut_name": "__material_archive__",
+            "material_layer_height_mm": 0.04,
+            "material_max_layer_count": 5,
+        },
+        pocket_depth_mm=0.4,
+    )
+    assert adapted_archive["material_source"] == "material_archive"
+    assert height_archive == pytest.approx(0.04)
+    assert req_archive == 5
+    assert skin_archive == pytest.approx(0.16)
+    assert "color_layers" not in adapted_archive
+
+    lut_json = tmp_path / "fine_lut.json"
+    lut_json.write_text(
+        json.dumps({
+            "palette": {"White": {"material": "PLA", "hex_color": "#ffffff", "color_name": "White"}},
+            "max_color_layers": 6,
+            "layer_height_mm": 0.04,
+            "layer_order": "Top2Bottom",
+            "entries": [{"rgb": [255, 255, 255], "recipe": [0] * 6}],
+        }),
+        encoding="utf-8",
+    )
+    adapted_lut, req_lut, skin_lut, height_lut, _, _ = _adapt_converter_params_for_thickness(
+        base_mesh=plate_mesh,
+        footprint=footprint,
+        lut_path=str(lut_json),
+        converter_params={},
+        pocket_depth_mm=0.4,
+    )
+    assert height_lut == pytest.approx(0.04)
+    assert adapted_lut["layer_height_mm"] == pytest.approx(0.04)
+    assert req_lut == 6
+    assert skin_lut == pytest.approx(0.08)
+

@@ -208,13 +208,15 @@ def _measure_base_cut_and_component_gap(
 # ---------------------------------------------------------------------------
 
 
-def test_p1_1_concave_trough_floating_pattern_rejected(tmp_path: Path):
+def test_p1_1_concave_trough_floating_pattern_clipped_without_concavity_block(tmp_path: Path):
+    from core.model_surface.validation import MODEL_SURFACE_INSUFFICIENT_THICKNESS
+
     trough = _build_trough_mesh(trough_depth_mm=1.25)
     stl_path = tmp_path / "trough.stl"
     trough.export(stl_path)
     face_idx = _find_top_wing_face_index(trough)
 
-    # Single centered 6x10 rectangle over the -1.25 mm trough
+    # Single centered 6x10 rectangle over the -1.25 mm trough -> clipped away cleanly.
     svg_single = tmp_path / "single_floating.svg"
     svg_single.write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 70 20" width="70mm" height="20mm">'
@@ -222,7 +224,7 @@ def test_p1_1_concave_trough_floating_pattern_rejected(tmp_path: Path):
         "</svg>",
         encoding="utf-8",
     )
-    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_CONCAVITY_UNSUPPORTED):
+    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_INSUFFICIENT_THICKNESS):
         _run_overlay_export_with_tolerances(
             stl_path=stl_path,
             svg_path=svg_single,
@@ -232,7 +234,7 @@ def test_p1_1_concave_trough_floating_pattern_rejected(tmp_path: Path):
             pocket_depth_mm=0.4,
         )
 
-    # Multi-island: one block embedded on the flat wing + one block floating over the trough
+    # Multi-island: wing block embeds cleanly while floating trough block is clipped away.
     svg_multi = tmp_path / "multi_one_floating.svg"
     svg_multi.write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 70 20" width="70mm" height="20mm">'
@@ -241,15 +243,22 @@ def test_p1_1_concave_trough_floating_pattern_rejected(tmp_path: Path):
         "</svg>",
         encoding="utf-8",
     )
-    with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_CONCAVITY_UNSUPPORTED):
-        _run_overlay_export_with_tolerances(
-            stl_path=stl_path,
-            svg_path=svg_multi,
-            face_index=face_idx,
-            angle_tolerance_deg=10.0,
-            plane_tolerance_mm=2.0,
-            pocket_depth_mm=0.4,
-        )
+    out_multi, art_multi = _run_overlay_export_with_tolerances(
+        stl_path=stl_path,
+        svg_path=svg_multi,
+        face_index=face_idx,
+        angle_tolerance_deg=10.0,
+        plane_tolerance_mm=2.0,
+        pocket_depth_mm=0.4,
+    )
+    out_3mf = Path(out_multi["threemf_path"])
+    try:
+        cut_vol, max_gap = _measure_base_cut_and_component_gap(out_3mf, trough.volume)
+        assert cut_vol > 0.0
+        assert max_gap < 1e-4
+    finally:
+        out_3mf.unlink(missing_ok=True)
+        art_multi.unlink(missing_ok=True)
 
 
 def test_p1_1_flat_and_mild_concave_embed_successfully_with_positive_cut_volume(tmp_path: Path):
@@ -496,7 +505,7 @@ def test_p1_3_equal_height_overlapping_boxes_selectable_and_offset_control(tmp_p
     for f_idx in (top_faces_box1[0], top_faces_box2[0]):
         sel = client.post(
             "/api/convert/model-surface/select",
-            json={"model_file_id": up_body["model_file_id"], "hit": {"face_index": f_idx}},
+            json={"include_same_plane_disconnected": False, "model_file_id": up_body["model_file_id"], "hit": {"face_index": f_idx}},
         )
         assert sel.status_code == 200, sel.text
         assert sel.json()["footprint"]["area_mm2"] == pytest.approx(100.0, abs=0.5)
@@ -616,16 +625,16 @@ def test_p2_1_loader_and_cleanup_workload_limits(tmp_path: Path):
         with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_SELECTION_TOO_COMPLEX):
             ms_loader.load_model_surface_mesh(stl_path)
 
-    # Dense overlapping shell pair cap
+    # Dense overlaps exceed the former 4096-pair limit.
     boxes = []
-    for k in range(4):
+    for k in range(96):
         b = trimesh.creation.box(extents=[10.0, 10.0, 10.0])
-        b.apply_translation([float(k) * 2.0, 0.0, 0.0])
+        b.apply_translation([float(k) * 0.05, 0.0, 0.0])
         boxes.append(b)
     dense = trimesh.util.concatenate(boxes)
-    with patch.object(ms_cleanup, "_MAX_SHELL_INTERSECTION_PAIRS", 1):
-        with pytest.raises(ModelSurfaceError, match=MODEL_SURFACE_SELECTION_TOO_COMPLEX):
-            ms_cleanup.analyze_closed_shells(dense)
+    from core.model_surface.validation import prepare_model_surface_mesh_for_boolean
+
+    assert prepare_model_surface_mesh_for_boolean(dense).volume == pytest.approx(1475)
 
 
 # ---------------------------------------------------------------------------

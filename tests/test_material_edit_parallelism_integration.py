@@ -65,7 +65,7 @@ def test_default_synchronous_edit_uses_single_task_cpu_budget(
                 "material_backing_material_index": "0",
                 "material_dynamic_layer_count_enabled": "true",
                 "material_min_layer_count": "5", "material_max_layer_count": "7",
-                "material_delta_e00_tolerance": "0.5",
+                "material_cam16_ucs_tolerance": "0.5",
             })
             assert response.status_code == 200, response.text
             session_id = response.json()["session_id"]

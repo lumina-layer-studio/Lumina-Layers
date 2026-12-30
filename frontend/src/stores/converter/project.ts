@@ -7,7 +7,7 @@ import type { ConverterState } from "./types";
 export const PROJECT_SETTING_KEYS = [
   "printerModel", "slicerSoftware", "nozzleSize", "deviceProfileId", "buildPlateId",
   "custom3mfTemplateId", "enableBaseLayerHeightModifier", "enableWipeTowerAutoPlacement",
-  "svgPixelsPerMm", "materialDeltaE00Tolerance", "enableSolverCacheGridSelection",
+  "svgPixelsPerMm", "materialCam16UcsTolerance", "enableSolverCacheGridSelection",
   "solverCacheGridResolution", "preserveUploadFilenameFor3mf",
 ] as const satisfies readonly (keyof SettingsState)[];
 

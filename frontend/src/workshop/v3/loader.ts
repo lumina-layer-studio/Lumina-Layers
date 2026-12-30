@@ -1,10 +1,16 @@
 import type { WorkshopInstallSource } from "../runtime/health";
 import type { SerialLeaseHandle } from "../serial/types";
-import { createV3HostApi, type ManagedV3HostApi, type MeasurementJobOffer, type V3PluginHostApi } from "./hostApi";
+import {
+  createV3HostApi,
+  type ManagedV3HostApi,
+  type MeasurementJobOffer,
+  type V3PluginHostApi,
+  type WorkshopHostUiContext,
+} from "./hostApi";
 import type { V3ContributionSlot } from "./registry";
 import type { WorkflowSnapshot } from "./workflowTypes";
 
-export type { MeasurementJobOffer } from "./hostApi";
+export type { MeasurementJobOffer, WorkshopHostUiContext } from "./hostApi";
 
 export interface V3PluginManifest {
   manifestVersion: 3;
@@ -108,6 +114,8 @@ export class WorkshopV3Runtime {
   private readonly localDevFingerprints = new Map<string, string>();
   private workflowSnapshotProvider: (() => WorkflowSnapshot) | null = null;
   private workflowSnapshotSubscriber: ((listener: (snapshot: WorkflowSnapshot) => void) => () => void) | null = null;
+  private uiContextProvider: (() => WorkshopHostUiContext) | null = null;
+  private uiContextSubscriber: ((listener: (context: WorkshopHostUiContext) => void) => () => void) | null = null;
 
   configureWorkflowBridge(
     getSnapshot: () => WorkflowSnapshot,
@@ -115,6 +123,14 @@ export class WorkshopV3Runtime {
   ): void {
     this.workflowSnapshotProvider = getSnapshot;
     this.workflowSnapshotSubscriber = subscribe;
+  }
+
+  configureUiContextBridge(
+    getContext: () => WorkshopHostUiContext,
+    subscribe: (listener: (context: WorkshopHostUiContext) => void) => () => void,
+  ): void {
+    this.uiContextProvider = getContext;
+    this.uiContextSubscriber = subscribe;
   }
 
   registerBuiltinModule(moduleId: string, exports: V3PluginModuleExports): void {
@@ -223,6 +239,8 @@ export class WorkshopV3Runtime {
         fetchImpl: options.fetchImpl,
         getWorkflowSnapshot: this.workflowSnapshotProvider ?? undefined,
         subscribeWorkflowSnapshot: this.workflowSnapshotSubscriber ?? undefined,
+        getUiContext: this.uiContextProvider ?? undefined,
+        subscribeUiContext: this.uiContextSubscriber ?? undefined,
         onNotify: options.onNotify,
       });
 

@@ -18,6 +18,7 @@ from config import (
     normalize_printer_profile_id,
     normalize_slicer_software_id,
 )
+from core.machine_registry import MachineRegistrySelectionError
 from utils.bambu_3mf_writer import load_export_project_settings
 
 # ── Required fields every PrinterProfile must have ──
@@ -280,10 +281,13 @@ class TestTemplatePrinterModelKey:
         # The template's printer_model should identify the P1S
         assert "P1S" in template["printer_model"]
 
-    def test_invalid_id_falls_back_to_valid_template(self) -> None:
-        template = load_export_project_settings("invalid-id")
-        assert isinstance(template, dict)
-        assert len(template) > 0
+    def test_unknown_printer_id_is_rejected(self) -> None:
+        with pytest.raises(MachineRegistrySelectionError, match="selected printer"):
+            load_export_project_settings("invalid-id")
+
+    def test_omitted_printer_id_uses_default_template(self) -> None:
+        template = load_export_project_settings()
+        assert template["printer_model"] == PRINTER_PROFILES[DEFAULT_PRINTER_ID].display_name
 
 
 @pytest.mark.parametrize(

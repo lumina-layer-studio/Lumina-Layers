@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     import neroued_3mf as n3mf
 
 from api.structured_logging import get_logger
+from config import DEFAULT_PRINTER_ID
 from core.errors import CoatingLayerHeightError, ExternalSpoolSelectionError
 from core.export_materials import resolve_preview_color_for_slot as _resolve_preview_color_for_slot_name
 from core.mesh_export_parts import (
@@ -585,7 +586,7 @@ def _split_layer_config_overrides(
 
 
 def load_export_project_settings(
-    printer_id: str,
+    printer_id: str = DEFAULT_PRINTER_ID,
     slicer: str = "BambuStudio",
     nozzle_size: Optional[str | float] = None,
     device_profile_id: Optional[str] = None,

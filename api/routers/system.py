@@ -9,7 +9,6 @@ endpoint (endpoint registered in a later task).
 
 import json
 import os
-import re
 import tempfile
 import uuid
 import warnings
@@ -66,6 +65,7 @@ from api.schemas.system import (
 from api.session_store import SessionStore
 from api.structured_logging import get_logger
 from core.machine_registry import (
+    registry_printer_ids,
     resolve_installed_bed_model,
     resolve_machine_registry_root,
 )
@@ -229,10 +229,6 @@ def _try_load_machine_registry():
         return None
 
 
-def _slug_machine_id(value: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", value.strip().lower()).strip("-")
-
-
 def _unique_preserve_order(values: list[str]) -> list[str]:
     seen: set[str] = set()
     unique: list[str] = []
@@ -244,30 +240,12 @@ def _unique_preserve_order(values: list[str]) -> list[str]:
     return unique
 
 
-def _registry_printer_id(
-    *,
-    display_name: str,
-    brand: str,
-    existing_ids: set[str],
-) -> str:
-    base = _slug_machine_id(display_name) or _slug_machine_id(f"{brand}-{display_name}")
-    candidate = base or "registry-printer"
-    if candidate not in existing_ids:
-        return candidate
-    branded = _slug_machine_id(f"{brand}-{display_name}")
-    if branded and branded not in existing_ids:
-        return branded
-    suffix = 2
-    while f"{candidate}-{suffix}" in existing_ids:
-        suffix += 1
-    return f"{candidate}-{suffix}"
-
-
 def _registry_machines_by_key() -> dict[tuple[str, str], dict[str, object]]:
     registry = _try_load_machine_registry()
     if registry is None:
         return {}
 
+    printer_ids = registry_printer_ids(registry)
     machines_by_key: dict[tuple[str, str], dict[str, object]] = {}
     for device in sorted(
         registry.devices_by_id.values(),
@@ -277,6 +255,7 @@ def _registry_machines_by_key() -> dict[tuple[str, str], dict[str, object]]:
         machine = machines_by_key.setdefault(
             key,
             {
+                "printer_id": printer_ids[key],
                 "display_name": device.display_name,
                 "brand": device.brand,
                 "bed_width": device.bed_width,
@@ -716,7 +695,6 @@ def get_printers() -> PrinterListResponse:
     profiles = config.list_printer_profiles()
     registry_machines = _registry_machines_by_key()
     printers = []
-    existing_ids = {profile.id for profile in profiles}
     attached_registry_keys: set[tuple[str, str]] = set()
     for p in profiles:
         key = (p.display_name.casefold(), p.brand.casefold())
@@ -768,12 +746,7 @@ def get_printers() -> PrinterListResponse:
         ]
         display_name = str(registry_machine["display_name"])
         brand = str(registry_machine["brand"])
-        printer_id = _registry_printer_id(
-            display_name=display_name,
-            brand=brand,
-            existing_ids=existing_ids,
-        )
-        existing_ids.add(printer_id)
+        printer_id = str(registry_machine["printer_id"])
         printers.append(
             PrinterInfo(
                 id=printer_id,

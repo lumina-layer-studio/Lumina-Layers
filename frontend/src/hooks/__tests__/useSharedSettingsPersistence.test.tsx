@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { UserSettings } from "../../api/types";
 
 vi.mock("../../api/system", () => ({
+  getPrinters: vi.fn().mockResolvedValue([]),
   getSettings: vi.fn(),
   saveSettings: vi.fn().mockResolvedValue({
     status: "success",
@@ -87,6 +88,39 @@ describe("useSharedSettingsPersistence", () => {
     vi.clearAllMocks();
     vi.resetModules();
     localStorage.clear();
+  });
+
+  it("repairs stale local hardware and follows slicer changes outside Settings", async () => {
+    localStorage.setItem("lumina-settings", JSON.stringify({
+      version: 1, state: {
+        slicerSoftware: "FlashStudio", printerModel: "bambu-h2d",
+        deviceProfileId: SHARED_SETTINGS.device_profile_id, buildPlateId: "old-plate",
+      },
+    }));
+    const api = await import("../../api/system");
+    vi.mocked(api.getSettings).mockResolvedValue({ status: "success", settings: SHARED_SETTINGS });
+    vi.mocked(api.getPrinters).mockResolvedValueOnce([
+      ["bambu-h2d", "BambuStudio"], ["flashforge-ad5x", "FlashStudio"],
+    ].map(([id, slicer]) => ({
+      id, display_name: id, brand: id, bed_width: 220, bed_depth: 220, bed_height: 220,
+      supported_nozzle_sizes: ["0.4"], supported_slicers: [slicer],
+      device_profiles: [{
+        device_profile_id: slicer + ":0.4", slicer_id: slicer, machine_profile_id: id,
+        nozzle_size: "0.4", source_profile_name: id, revision: "1", supported: true,
+        build_plates: [{ id, display_name: id, image_url: "" }],
+      }],
+    })));
+    const { useSharedSettingsPersistence } = await import("../useSharedSettingsPersistence");
+    const { useSettingsStore } = await import("../../stores/settingsStore");
+    const { unmount } = renderHook(() => useSharedSettingsPersistence());
+    await waitFor(() => expect(useSettingsStore.getState()).toMatchObject({
+      printerModel: "flashforge-ad5x", deviceProfileId: "FlashStudio:0.4", buildPlateId: "flashforge-ad5x",
+    }));
+    act(() => useSettingsStore.getState().setSlicerSoftware("BambuStudio"));
+    expect(useSettingsStore.getState()).toMatchObject({
+      printerModel: "bambu-h2d", deviceProfileId: "BambuStudio:0.4", buildPlateId: "bambu-h2d",
+    });
+    unmount();
   });
 
   it("hydrates once, then persists later changes from a changing port origin", async () => {

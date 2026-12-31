@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import io
+import zipfile
 
 import numpy as np
 from PIL import Image
@@ -305,3 +306,79 @@ def test_swatch_export_routes_map_native_material_selection_error_to_422(
     assert material_resp.status_code == 422, material_resp.text
     assert material_resp.json()["detail"]["error"] == "native_material_selection_required"
     assert "Engineering Plate" in material_resp.json()["detail"]["message"]
+
+
+@pytest.mark.parametrize("profile", [None, "", "  "])
+@pytest.mark.parametrize(("endpoint", "payload"), [
+    ("generate", {}),
+    ("generate-single-stage-kit", {"palette": [{"color": "White"}]}),
+])
+def test_calibration_rejects_incompatible_legacy_printer(endpoint, payload, profile, monkeypatch):
+    monkeypatch.setitem(app.dependency_overrides, get_file_registry, FileRegistry)
+    params = dict(payload, printer_id="bambu-h2d", slicer="FlashStudio")
+    if profile is not None:
+        params["device_profile_id"] = profile
+    response = TestClient(app).post(f"/api/calibration/{endpoint}", json=params)
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail["code"] == "core_validation_error"
+    assert detail["reason"] == "incompatible_printer"
+    assert "Choose a compatible printer" in detail["message"]
+
+
+def test_all_advertised_devices_match_legacy_and_explicit_selection():
+    from api.routers.system import get_printers, get_slicers
+    from core.machine_registry import (
+        load_machine_registry, resolve_implicit_device_profile, resolve_machine_registry_root,
+        validate_device_profile_selection,
+    )
+
+    registry = load_machine_registry(resolve_machine_registry_root() / "registry.json")
+    covered = set()
+    for printer in get_printers().printers:
+        for profile in printer.device_profiles:
+            if not profile.supported:
+                continue
+            resolved = resolve_implicit_device_profile(
+                registry, printer_id=printer.id, slicer=profile.slicer_id, nozzle_size=profile.nozzle_size,
+            )
+            explicit, _ = validate_device_profile_selection(
+                registry, device_profile_id=profile.device_profile_id, printer_id=printer.id,
+                slicer=profile.slicer_id, nozzle_size=profile.nozzle_size,
+            )
+            assert resolved == explicit
+            covered.add(profile.slicer_id)
+    assert covered == {slicer.id for slicer in get_slicers().slicers}
+
+
+@pytest.mark.parametrize("selection", [
+    {},
+    {"printer_id": "flashforge-ad5x", "slicer": "FlashStudio"},
+    {"printer_id": "flashforge-ad5x", "slicer": "FlashStudio",
+     "device_profile_id": "FlashStudio:flashforge:flashforge-ad5x:0.4"},
+])
+@pytest.mark.parametrize(("endpoint", "payload", "url_key"), [
+    ("generate", {"color_mode": "BW (Black & White)"}, "download_url"),
+    ("generate-single-stage-kit", {"palette": [{"color": "White"}]}, "kit_download_url"),
+])
+def test_calibration_downloads_valid_3mf(selection, endpoint, payload, url_key, monkeypatch, tmp_path):
+    monkeypatch.setattr("core.calibration.MODELS_DIR", str(tmp_path))
+    monkeypatch.setattr("core.single_stage.kit.MODELS_DIR", str(tmp_path))
+    monkeypatch.setattr("core.single_stage.kit.TEMP_DIR", str(tmp_path))
+    registry = FileRegistry()
+    monkeypatch.setitem(app.dependency_overrides, get_file_registry, lambda: registry)
+    client = TestClient(app)
+    try:
+        response = client.post(f"/api/calibration/{endpoint}", json={**payload, **selection})
+        assert response.status_code == 200, response.text
+        download = client.get(response.json()[url_key])
+        assert download.status_code == 200
+        data = download.content
+        if url_key == "kit_download_url":
+            with zipfile.ZipFile(io.BytesIO(data)) as kit:
+                data = kit.read(next(name for name in kit.namelist() if name.endswith(".3mf")))
+        with zipfile.ZipFile(io.BytesIO(data)) as model:
+            assert model.testzip() is None
+            assert "3D/3dmodel.model" in model.namelist()
+    finally:
+        registry.clear_all()

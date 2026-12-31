@@ -610,6 +610,22 @@ describe("Feature: calibration-tab-integration, Property 6: API 请求载荷与 
     ).toHaveBeenCalledWith("calibration", "zh");
   });
 
+  it.each(["zh", "en"] as const)("explains incompatible hardware in %s for both exports", async (language) => {
+    useSettingsStore.setState({ language });
+    const error = { response: { status: 422, data: { detail: {
+      code: "core_validation_error", reason: "incompatible_printer", message: "raw device diagnostics",
+    } } } };
+    const expected = language === "zh"
+      ? "当前切片软件不支持所选打印机和喷嘴组合。请在设置中选择兼容的机型和喷嘴。"
+      : "This slicer does not support the selected printer and nozzle. Choose a compatible printer and nozzle in Settings.";
+    mockCalibrationGenerate.mockRejectedValueOnce(error);
+    await useCalibrationStore.getState().submitLegacyGenerate();
+    expect(useCalibrationStore.getState().error).toBe(expected);
+    mockGenerateSingleStageKit.mockRejectedValueOnce(error);
+    await useCalibrationStore.getState().submitSingleStageGenerate();
+    expect(useCalibrationStore.getState().error).toBe(expected);
+  });
+
   it("does not notify when either calibration workflow fails", async () => {
     useSettingsStore.setState({ enableCompletionNotifications: true });
     mockCalibrationGenerate.mockRejectedValueOnce(new Error("legacy failed"));

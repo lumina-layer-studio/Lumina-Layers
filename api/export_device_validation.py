@@ -9,6 +9,7 @@ from core.errors import CoreValidationError
 from core.machine_registry import (
     MachineRegistrySelectionError,
     load_machine_registry,
+    resolve_implicit_device_profile,
     resolve_machine_registry_root,
     validate_device_profile_selection,
 )
@@ -83,7 +84,8 @@ def validate_export_device_selection(
                 status_code=422,
                 detail="build_plate_id requires device_profile_id.",
             )
-        return
+        if not _machine_registry_path().is_file():
+            return
 
     try:
         registry = load_machine_registry(_machine_registry_path())
@@ -92,6 +94,17 @@ def validate_export_device_selection(
             status_code=503,
             detail="Machine registry is unavailable.",
         ) from exc
+
+    if not selected_device_id:
+        try:
+            resolve_implicit_device_profile(
+                registry, printer_id=printer_id, slicer=slicer, nozzle_size=nozzle_size,
+            )
+        except MachineRegistrySelectionError as exc:
+            error = to_http_exception(CoreValidationError(str(exc)), "Export device")
+            error.detail["reason"] = "incompatible_printer"
+            raise error from exc
+        return
 
     try:
         validate_device_profile_selection(

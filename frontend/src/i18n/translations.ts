@@ -756,6 +756,10 @@ export const translations: Record<string, TranslationEntry> = {
     zh: "矢量建模模式仅支持 SVG 文件。请上传 SVG，或切换到“高保真”或“像素艺术”模式。",
     en: "Vector Native mode requires an SVG file. Upload an SVG, or switch to High-Fidelity or Pixel Art mode.",
   },
+  api_error_incompatible_printer: {
+    zh: "当前切片软件不支持所选打印机和喷嘴组合。请在设置中选择兼容的机型和喷嘴。",
+    en: "This slicer does not support the selected printer and nozzle. Choose a compatible printer and nozzle in Settings.",
+  },
   api_error_template_layout: {
     zh: "{slicer} 模板字段 {field} 无法从 {source} 个源槽映射到所需的 {target} 个槽。请在原切片器中检查耗材配置，重新保存并导入模板。",
     en: "The {slicer} template field {field} cannot map {source} source slots to {target} requested slots. Check the filament settings in the original slicer, then save and import the template again.",

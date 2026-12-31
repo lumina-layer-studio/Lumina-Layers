@@ -161,8 +161,11 @@ def decode_standard_image_file(path: str | Path) -> np.ndarray | None:
         raise SourceImageTooLargeError() from exc
     except (UnidentifiedImageError, OSError, ValueError):
         try:
-            image = cv2.imread(str(path), cv2.IMREAD_COLOR)
-        except cv2.error:
+            data = np.fromfile(str(path), dtype=np.uint8)
+            if not data.size:
+                return None
+            image = cv2.imdecode(data, cv2.IMREAD_COLOR)
+        except (OSError, cv2.error):
             return None
         if image is None or image.size == 0:
             return None

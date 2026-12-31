@@ -37,6 +37,7 @@ vi.mock("../api/lut", () => ({
 
 vi.mock("../api/system", () => ({
   clearCache: vi.fn(),
+  getPrinters: vi.fn().mockResolvedValue([]),
   getSettings: vi.fn().mockResolvedValue({}),
   saveSettings: vi.fn(),
   getStats: vi.fn().mockResolvedValue({}),

@@ -423,13 +423,13 @@ def select_metadata_target(
 
     from config import (
         format_native_nozzle_size,
-        get_printer_profile,
         normalize_slicer_software_id,
     )
     from core.machine_registry import (
         MachineRegistrySelectionError,
         load_machine_registry,
         resolve_machine_registry_root,
+        resolve_implicit_device_profile,
         validate_device_profile_selection,
     )
 
@@ -456,21 +456,9 @@ def select_metadata_target(
         except MachineRegistrySelectionError as exc:
             raise ValueError(str(exc)) from exc
     else:
-        configured = get_printer_profile(printer_id)
-        matches = [
-            item for item in registry.devices_by_id.values()
-            if item.supported
-            and item.slicer_id == target_slicer_id
-            and item.nozzle_size == nozzle
-            and item.display_name.casefold() == configured.display_name.casefold()
-            and item.brand.casefold() == configured.brand.casefold()
-        ]
-        if len(matches) != 1:
-            raise ValueError(
-                "Fat Cat built-in export requires one exact Lumina registry device; "
-                f"found {len(matches)} for {target_slicer_id}/{configured.display_name}/{nozzle}"
-            )
-        profile = matches[0]
+        profile = resolve_implicit_device_profile(
+            registry, printer_id=printer_id, slicer=target_slicer_id, nozzle_size=nozzle,
+        )
 
     selected_plate_id = str(build_plate_id or profile.default_build_plate_id or "").strip()
     if selected_plate_id:

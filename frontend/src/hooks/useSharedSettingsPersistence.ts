@@ -1,8 +1,24 @@
 import { useEffect } from "react";
-import { getSettings } from "../api/system";
+import { getPrinters, getSettings } from "../api/system";
 import { useSettingsStore } from "../stores/settingsStore";
+import { captureProjectSettings, resolveProjectDeviceSettings } from "../stores/converter/project";
+import { invalidateGeneratedArtifacts } from "../stores/generatedArtifactInvalidation";
+import { synchronizePrinterBedLabel } from "../stores/printerBedLabelSync";
+import type { PrinterInfo } from "../api/types";
 
 const SETTINGS_SYNC_DEBOUNCE_MS = 150;
+
+function alignDevice(printers: PrinterInfo[]) {
+  const state = useSettingsStore.getState();
+  const next = resolveProjectDeviceSettings(captureProjectSettings(state), {}, printers, state.buildPlateSelections);
+  if (state.printerModel === next.printerModel && state.slicerSoftware === next.slicerSoftware &&
+      state.nozzleSize === next.nozzleSize && state.deviceProfileId === next.deviceProfileId &&
+      (!state.buildPlateId || state.buildPlateId === next.buildPlateId)) return;
+
+  useSettingsStore.setState(next);
+  if (state.printerModel !== next.printerModel) synchronizePrinterBedLabel(next.printerModel);
+  invalidateGeneratedArtifacts({ source: "defaults" });
+}
 
 /**
  * Hydrate settings from the launcher-owned backend file and keep later
@@ -18,9 +34,16 @@ export function useSharedSettingsPersistence(): void {
     let unsubscribe: (() => void) | null = null;
     let timer: number | null = null;
 
+    let printers: PrinterInfo[] = [];
     const subscribeAfterHydration = (): void => {
       if (cancelled || unsubscribe) return;
-      unsubscribe = useSettingsStore.subscribe(() => {
+      if (printers.length) alignDevice(printers);
+      unsubscribe = useSettingsStore.subscribe((state, previous) => {
+        if (printers.length && (state.slicerSoftware !== previous.slicerSoftware ||
+            state.printerModel !== previous.printerModel || state.nozzleSize !== previous.nozzleSize ||
+            state.deviceProfileId !== previous.deviceProfileId)) {
+          alignDevice(printers);
+        }
         if (timer !== null) {
           window.clearTimeout(timer);
         }
@@ -49,6 +72,14 @@ export function useSharedSettingsPersistence(): void {
         /* best effort */
       })
       .finally(subscribeAfterHydration);
+
+    // Settings can change through the launch picker without mounting SettingsPanel.
+    void getPrinters().then((options) => {
+      if (!cancelled && options.length) {
+        printers = options;
+        if (unsubscribe) alignDevice(printers);
+      }
+    }).catch(() => { /* SettingsPanel offers a retry when the catalog is offline. */ });
 
     return () => {
       cancelled = true;

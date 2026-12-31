@@ -249,6 +249,9 @@ function extractReadableDetail(data: unknown): string | null {
         ["corrupt_archive", "missing_material_file", "integrity_mismatch", "material_not_in_project", "filesystem_error"].includes(detailCode)) {
       return tRuntime(`project_material_${detailCode}`);
     }
+    if (detailCode === "core_validation_error" && detail.reason === "incompatible_printer") {
+      return tRuntime("api_error_incompatible_printer");
+    }
     if (detailCode === "internal_processing_error") {
       if (typeof detail.message === "string" && detail.message.trim()) {
         return detail.message.trim();

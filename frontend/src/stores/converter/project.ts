@@ -35,6 +35,7 @@ export function resolveProjectDeviceSettings(
   current: ProjectConverterSettings,
   changes: Partial<ProjectConverterSettings>,
   printers: PrinterInfo[],
+  rememberedPlates?: Readonly<Record<string, string>>,
 ): ProjectConverterSettings {
   const next = { ...current, ...changes };
   next.slicerSoftware = normalizeSlicerOptionId(next.slicerSoftware);
@@ -48,7 +49,8 @@ export function resolveProjectDeviceSettings(
     next.buildPlateId = resolveBuildPlateSelection(
       machineId, profile?.build_plates?.map((plate) => plate.id) ?? [],
       profile?.default_build_plate_id ?? "",
-      machineId ? { [machineId]: next.buildPlateId } : {},
+      rememberedPlates && next.deviceProfileId !== current.deviceProfileId
+        ? rememberedPlates : { [machineId]: next.buildPlateId },
     ).plateId;
   }
   if (next.slicerSoftware !== current.slicerSoftware && changes.custom3mfTemplateId === undefined) next.custom3mfTemplateId = null;

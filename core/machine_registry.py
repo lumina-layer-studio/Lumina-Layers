@@ -278,6 +278,63 @@ def _registry_printer_slug(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", value.strip().lower()).strip("-")
 
 
+def _registry_printer_id(
+    *,
+    display_name: str,
+    brand: str,
+    existing_ids: set[str],
+) -> str:
+    base = _registry_printer_slug(display_name) or _registry_printer_slug(f"{brand}-{display_name}")
+    candidate = base or "registry-printer"
+    if candidate not in existing_ids:
+        return candidate
+    branded = _registry_printer_slug(f"{brand}-{display_name}")
+    if branded and branded not in existing_ids:
+        return branded
+    suffix = 2
+    while f"{candidate}-{suffix}" in existing_ids:
+        suffix += 1
+    return f"{candidate}-{suffix}"
+
+
+def registry_printer_ids(registry: MachineRegistry) -> dict[tuple[str, str], str]:
+    """Use the picker’s stable IDs even when names share a slug, such as XL and XL+."""
+    from config import PRINTER_PROFILES
+
+    ids = {(p.display_name.casefold(), p.brand.casefold()): p.id for p in PRINTER_PROFILES.values()}
+    used = set(PRINTER_PROFILES)
+    for device in sorted(registry.devices_by_id.values(), key=lambda item: (item.display_name, item.brand)):
+        key = (device.display_name.casefold(), device.brand.casefold())
+        if key not in ids:
+            ids[key] = _registry_printer_id(display_name=device.display_name, brand=device.brand, existing_ids=used)
+            used.add(ids[key])
+    return ids
+
+
+def resolve_implicit_device_profile(
+    registry: MachineRegistry, *, printer_id: str, slicer: str, nozzle_size: object,
+) -> DeviceProfile:
+    """Match legacy export requests to one supported device. 为旧版导出请求匹配唯一设备。"""
+    from config import format_native_nozzle_size, normalize_printer_profile_id, normalize_slicer_software_id
+
+    software = normalize_slicer_software_id(slicer)
+    nozzle = format_native_nozzle_size(nozzle_size)
+    printer = normalize_printer_profile_id(printer_id)
+    ids = registry_printer_ids(registry)
+    matches = [
+        profile for profile in registry.devices_by_id.values()
+        if profile.supported and profile.slicer_id == software
+        and profile.nozzle_size == nozzle
+        and ids[profile.display_name.casefold(), profile.brand.casefold()] == printer
+    ]
+    if len(matches) != 1:
+        raise MachineRegistrySelectionError(
+            "This slicer does not support the selected printer and nozzle. "
+            "Choose a compatible printer and nozzle in Settings."
+        )
+    return matches[0]
+
+
 def validate_device_profile_selection(
     registry: MachineRegistry,
     *,

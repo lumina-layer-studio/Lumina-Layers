@@ -30,6 +30,23 @@ def test_png_write_round_trips_unicode_paths_without_changing_pixels(tmp_path, d
     np.testing.assert_array_equal(decoded, pixels)
 
 
+def test_opencv_fallback_reads_unicode_path(tmp_path, monkeypatch) -> None:
+    target = tmp_path / "测试中文路径" / "校色卡.png"
+    target.parent.mkdir()
+    pixels = np.arange(24, dtype=np.uint8).reshape(2, 4, 3)
+    image_io.write_png_file(target, pixels)
+
+    def reject_image(*args, **kwargs):
+        raise Image.UnidentifiedImageError("Unsupported format")
+
+    monkeypatch.setattr(Image, "open", reject_image)
+    monkeypatch.delattr(image_io.cv2, "imread")
+    np.testing.assert_array_equal(image_io.decode_standard_image_file(target), pixels)
+    for payload in (b"", b"invalid"):
+        target.write_bytes(payload)
+        assert image_io.decode_standard_image_file(target) is None
+
+
 def test_png_encoding_failure_does_not_truncate_existing_file(tmp_path, monkeypatch) -> None:
     target = tmp_path / "校准结果.png"
     target.write_bytes(b"original")
@@ -140,3 +157,20 @@ def test_raw_file_preview_decodes_from_path_without_loading_bytes(
     assert decoded[0, 0].tolist() == [24, 16, 8]
     assert captured["use_camera_wb"] is True
     assert captured["no_auto_bright"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["I;16", "RGBA", "L", "CMYK"])
+async def test_card_decoders_preserve_midtones(mode: str) -> None:
+    from fastapi import UploadFile
+    from api.file_bridge import upload_to_ndarray
+
+    values = {"I;16": 32768, "RGBA": (128, 128, 128, 255), "L": 128, "CMYK": (0, 0, 0, 127)}
+    buffer = io.BytesIO()
+    Image.new(mode, (4, 3), values[mode]).save(buffer, format="TIFF")
+    bgr = image_io.decode_standard_image_bytes(buffer.getvalue())
+    buffer.seek(0)
+    rgb = await upload_to_ndarray(UploadFile(buffer, filename="chart.tiff"))
+    expected = np.full((3, 4, 3), 128, dtype=np.uint8)
+    np.testing.assert_array_equal(bgr, expected)
+    np.testing.assert_array_equal(rgb, expected)

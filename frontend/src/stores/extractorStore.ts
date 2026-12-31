@@ -24,6 +24,7 @@ import {
   downloadResourceBlob,
   extractApiErrorMeta,
 } from "../api/client";
+import { CARD_ERROR_KEYS } from "../api/errorDetails";
 import { clampValue } from "./converter";
 import { uploadImagePreview } from "../api/system";
 import { tRuntime } from "../i18n/runtime";
@@ -1328,7 +1329,8 @@ export const useExtractorStore = create<ExtractorState & ExtractorActions>(
           return;
         }
         set({
-          error: visibleExtractorError(err, "颜色提取失败，请重试"),
+          error: CARD_ERROR_KEYS.get(extractApiErrorMeta(err).code ?? "")
+            ?? visibleExtractorError(err, "颜色提取失败，请重试"),
           isLoading: false,
         });
       }

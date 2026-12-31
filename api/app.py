@@ -27,6 +27,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.datastructures import Headers
+from starlette.middleware.base import RequestResponseEndpoint
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.staticfiles import NotModifiedResponse, StaticFiles
@@ -585,7 +586,7 @@ def create_app() -> FastAPI:
     app.add_middleware(AsyncJobMiddleware)
 
     @app.middleware("http")
-    async def request_context_middleware(request: Request, call_next):
+    async def request_context_middleware(request: Request, call_next: RequestResponseEndpoint) -> Response:
         request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
         request.state.request_id = request_id
         request_token = set_request_id(request_id)
@@ -594,12 +595,14 @@ def create_app() -> FastAPI:
         try:
             response = await call_next(request)
         except Exception as exc:
-            mapped = to_http_exception(exc, processing_stage(request.url.path))
+            stage = processing_stage(request.url.path)
+            mapped = to_http_exception(exc, stage)
             duration_ms = round((time.perf_counter() - started) * 1000, 3)
             log.exception(
                 "Unhandled API exception",
                 extra={
                     "event": "api_unhandled_exception",
+                    "stage": stage,
                     "request_id": request_id,
                     "path": request.url.path,
                     "method": request.method,
@@ -728,6 +731,7 @@ def create_app() -> FastAPI:
             "API HTTP error",
             extra=_compact_log_extra({
                 "event": "api_http_error",
+                "stage": stage,
                 "request_id": request_id,
                 "path": request.url.path,
                 "method": request.method,

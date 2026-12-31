@@ -7,6 +7,7 @@ from __future__ import annotations
 import warnings
 from typing import Sequence
 
+import cv2
 import numpy as np
 from fastapi import HTTPException
 from PIL import Image, UnidentifiedImageError
@@ -25,10 +26,11 @@ _COLORCHECKER_PRIVATE_PURPOSES = {
     *_COLORCHECKER_FULL_PURPOSES,
     COLORCHECKER_SOURCE_PURPOSE,
 }
-_COLORCHECKER_FULL_UNREADABLE_DETAIL = (
-    "ColorChecker calibrated image is unavailable or unreadable. "
-    "Recalibrate and try again."
-)
+_COLORCHECKER_FULL_UNREADABLE_DETAIL = {
+    "code": "colorchecker_calibration_failed",
+    "message": "The calibrated image is unreadable. Recalibrate and try again.",
+    "recoverable": True,
+}
 
 
 def resolve_colorchecker_full_path(registry: FileRegistry, file_id: str) -> str:
@@ -173,18 +175,40 @@ def scale_corner_points(
     source_height: float | None,
     target_width: int,
     target_height: int,
+    allow_reorder: bool = False,
 ) -> list[list[int]]:
     """Scale corner coordinates from preview space to full-image space.
     将预览坐标空间中的角点缩放到完整图坐标空间。
     """
-    if not source_width or not source_height or source_width <= 0 or source_height <= 0:
-        return [[int(round(point[0])), int(round(point[1]))] for point in points]
-    scale_x = float(target_width) / float(source_width)
-    scale_y = float(target_height) / float(source_height)
-    return [
-        [
-            int(round(float(point[0]) * scale_x)),
-            int(round(float(point[1]) * scale_y)),
-        ]
-        for point in points
-    ]
+    if source_width is None and source_height is None:
+        source_width, source_height = target_width, target_height
+    try:
+        bounds = np.asarray([source_width, source_height], dtype=float)
+        coords = np.asarray(points, dtype=float)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise invalid_corner_points() from exc
+    if (
+        coords.shape != (4, 2)
+        or not np.isfinite(bounds).all()
+        or (bounds <= 0).any()
+        or not np.isfinite(coords).all()
+        or (coords < 0).any()
+        or (coords > bounds).any()
+    ):
+        raise invalid_corner_points()
+
+    # The canvas allows points on the right and bottom edges.
+    scaled = np.rint(coords * ([target_width, target_height] / bounds)).astype(np.int32)
+    if allow_reorder and not cv2.isContourConvex(scaled):
+        scaled = cv2.convexHull(scaled).reshape(-1, 2)
+    if len(scaled) != 4 or not cv2.isContourConvex(scaled) or cv2.contourArea(scaled) < 4:
+        raise invalid_corner_points()
+    return scaled.tolist()
+
+
+def invalid_corner_points() -> HTTPException:
+    return HTTPException(422, detail={
+        "code": "invalid_corner_points",
+        "message": "Select four distinct corners in order inside the image. Avoid collinear points.",
+        "recoverable": True,
+    })

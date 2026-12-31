@@ -161,8 +161,11 @@ def decode_standard_image_file(path: str | Path) -> np.ndarray | None:
         raise SourceImageTooLargeError() from exc
     except (UnidentifiedImageError, OSError, ValueError):
         try:
-            image = cv2.imread(str(path), cv2.IMREAD_COLOR)
-        except cv2.error:
+            data = np.fromfile(str(path), dtype=np.uint8)
+            if not data.size:
+                return None
+            image = cv2.imdecode(data, cv2.IMREAD_COLOR)
+        except (OSError, cv2.error):
             return None
         if image is None or image.size == 0:
             return None
@@ -176,6 +179,9 @@ def _pil_image_to_rgb_array(image: Image.Image) -> np.ndarray:
     """Copy a PIL image to RGB ndarray while closing intermediate images."""
     transposed = ImageOps.exif_transpose(image)
     try:
+        if transposed.mode.startswith("I;16"):
+            gray = (np.asarray(transposed).astype(np.uint32) + 128) // 257
+            return np.repeat(gray.astype(np.uint8)[..., None], 3, axis=2)
         converted = transposed.convert("RGB")
         try:
             return np.array(converted, dtype=np.uint8, copy=True)

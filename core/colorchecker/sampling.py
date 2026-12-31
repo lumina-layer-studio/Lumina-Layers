@@ -45,7 +45,7 @@ def _roi(image: np.ndarray, point: dict[str, float], radius: int) -> tuple[np.nd
     y0 = max(0, y - safe_radius)
     x1 = min(w, x + safe_radius + 1)
     y1 = min(h, y + safe_radius + 1)
-    if x0 >= x1 or y0 >= y1:
+    if not (0 <= x < w and 0 <= y < h):
         raise ValueError("Patch sampling point is outside the preview.")
     return image[y0:y1, x0:x1], {"x0": x0, "y0": y0, "x1": x1, "y1": y1}
 

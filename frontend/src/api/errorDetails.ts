@@ -103,7 +103,16 @@ function formatValidationDetails(details: unknown[]): string | null {
   return messages.length ? messages.join(" ") : null;
 }
 
+// Keep the key until render so changing the interface language updates an existing error.
+export const CARD_ERROR_KEYS: ReadonlyMap<string, string> = new Map([
+  ["invalid_corner_points", "api_error_invalid_corner_points"],
+  ["invalid_card_sampling", "api_error_invalid_card_sampling"],
+  ["colorchecker_calibration_failed", "api_error_colorchecker_calibration_failed"],
+  ["source_image_unreadable", "api_error_source_image_unreadable"],
+]);
+
 const STRUCTURED_DETAIL_TRANSLATION_KEYS: ReadonlyMap<string, string> = new Map([
+  ...CARD_ERROR_KEYS,
   ["editor_project_export_failed", "api_error_editor_project_export_failed"],
   ["editor_project_invalid", "api_error_editor_project_invalid"],
   ["preview_worker_crashed", "api_error_preview_worker_crashed"],
@@ -143,7 +152,6 @@ const STRUCTURED_DETAIL_TRANSLATION_KEYS: ReadonlyMap<string, string> = new Map(
   ["material_archive_unavailable", "api_error_material_archive_unavailable"],
   ["template_material_mapping", "api_error_template_material_mapping"],
   ["vector_native_requires_svg", "api_error_vector_native_requires_svg"],
-  ["source_image_unreadable", "api_error_source_image_unreadable"],
   ["source_image_too_large", "api_error_source_image_too_large"],
   ["source_svg_invalid", "api_error_source_svg_invalid"],
   [

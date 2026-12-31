@@ -240,7 +240,7 @@ def detect_colorchecker_chart(
             patch_layout=_validate_patch_layout(patch_layout),
             assist_point=_to_point_dict(assist_point, name="assist_point") if assist_point else None,
         )
-    except (ValueError, TypeError, RuntimeError, KeyError) as exc:
+    except (ValueError, np.linalg.LinAlgError) as exc:
         raise ColorCheckerCalibrationError(
             f"ColorChecker auto detection failed: {exc}"
         ) from exc
@@ -308,7 +308,7 @@ def warp_colorchecker_preview(
             patch_layout=layout,
             orientation=orientation,
         )
-    except (ValueError, TypeError, RuntimeError) as exc:
+    except ValueError as exc:
         raise ColorCheckerCalibrationError(
             f"Warp preview failed: {exc}"
         ) from exc
@@ -423,7 +423,7 @@ def apply_colorchecker_calibration(
             reference_source=reference_source,
             encode_calibrated_png=False,
         )
-    except (ValueError, TypeError, RuntimeError, KeyError, np.linalg.LinAlgError) as exc:
+    except (ValueError, np.linalg.LinAlgError) as exc:
         raise ColorCheckerCalibrationError(
             f"ColorChecker calibration failed: {exc}"
         ) from exc
@@ -583,7 +583,7 @@ def _validate_blur_radius(blur_radius: float) -> float:
 def _point_coordinate(value: object, *, name: str) -> float:
     try:
         coordinate = float(value)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ColorCheckerCalibrationError(
             f"{name} items must contain finite numeric x and y values."
         ) from exc

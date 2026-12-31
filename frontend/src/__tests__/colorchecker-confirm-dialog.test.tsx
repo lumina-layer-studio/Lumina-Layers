@@ -464,6 +464,22 @@ describe("ColorcheckerConfirmDialog", () => {
     ).toBeInTheDocument();
   });
 
+  it.each([
+    ["zh", /角点不能重合/],
+    ["en", /Select four corners around/],
+  ] as const)("shows corner guidance in %s during warp preview", async (language, message) => {
+    useSettingsStore.setState({ language });
+    vi.mocked(colorcheckerWarpPreview).mockRejectedValueOnce({
+      response: { status: 422, data: { detail: { code: "invalid_corner_points" } } },
+    });
+    renderDialog();
+    await expectDafanDetectCalled("source-chart.png");
+    const button = await screen.findByRole("button", { name: "生成预览" });
+    await waitFor(() => expect(button).not.toBeDisabled());
+    fireEvent.click(button);
+    expect(await screen.findByText(message)).toBeInTheDocument();
+  });
+
   it("uses stage fallback copy instead of generic HTTP status copy during warp preview generation", async () => {
     vi.mocked(colorcheckerWarpPreview).mockRejectedValueOnce(
       new Error("Request failed with status code 500"),

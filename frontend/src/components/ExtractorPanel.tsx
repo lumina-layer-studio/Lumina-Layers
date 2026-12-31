@@ -804,7 +804,7 @@ export default function ExtractorPanel() {
 
         {error && (
           <StatusBanner data-testid="error-message" tone="error">
-            {error}
+            {t(error)}
           </StatusBanner>
         )}
 

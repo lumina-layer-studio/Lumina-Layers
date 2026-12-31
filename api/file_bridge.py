@@ -276,6 +276,9 @@ async def upload_to_ndarray(file: UploadFile) -> np.ndarray:
             with Image.open(io.BytesIO(contents)) as opened:
                 img = _normalize_pil_orientation(opened)
                 try:
+                    if img.mode.startswith("I;16"):
+                        gray = (np.asarray(img).astype(np.uint32) + 128) // 257
+                        return np.repeat(gray.astype(np.uint8)[..., None], 3, axis=2)
                     if img.mode != "RGB":
                         rgb_img = img.convert("RGB")
                         try:

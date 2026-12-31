@@ -68,10 +68,11 @@ _COLORCHECKER_PREVIEW_UNREADABLE_DETAIL = (
     "ColorChecker preview is unavailable or unreadable. "
     "Re-run ColorChecker calibration and try again."
 )
-_COLORCHECKER_PREVIEW_GENERATION_FAILED_DETAIL = (
-    "ColorChecker preview could not be generated from this image. "
-    "Choose a supported image file and try again."
-)
+SOURCE_IMAGE_UNREADABLE_DETAIL = {
+    "code": "source_image_unreadable",
+    "message": "Upload a complete, readable image or export it again as PNG or JPEG.",
+    "recoverable": True,
+}
 _COLORCHECKER_PREVIEW_SERVICE_UNAVAILABLE_DETAIL = (
     "ColorChecker preview service is unavailable. "
     "Check the server ColorChecker dependencies and try again."
@@ -338,7 +339,7 @@ async def register_preview_resource_upload(
     except ColorCheckerCalibrationError as exc:
         raise HTTPException(
             status_code=422,
-            detail=_COLORCHECKER_PREVIEW_GENERATION_FAILED_DETAIL,
+            detail=SOURCE_IMAGE_UNREADABLE_DETAIL,
         ) from exc
     except (cv2.error, OSError, RuntimeError, TypeError, ValueError) as exc:
         if resource_id:
@@ -404,7 +405,7 @@ def register_preview_for_artifact(
         except ColorCheckerCalibrationError as exc:
             raise HTTPException(
                 status_code=422,
-                detail=_COLORCHECKER_PREVIEW_GENERATION_FAILED_DETAIL,
+                detail=SOURCE_IMAGE_UNREADABLE_DETAIL,
             ) from exc
         return register_preview_jpeg(
             registry,

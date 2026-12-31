@@ -36,7 +36,7 @@ from core.lut_card_layout import (
 )
 from utils import Stats
 from utils.lut_manager import LUTManager
-from core.errors import CoreProcessingError
+from core.errors import CoreProcessingError, CoreValidationError
 
 log = logging.getLogger(__name__)
 EXTRACTOR_HANDLED_ERRORS = (
@@ -518,19 +518,25 @@ def apply_auto_white_balance(img: np.ndarray) -> np.ndarray:
     return balanced
 
 
+def _invalid_card_sampling() -> CoreValidationError:
+    error = CoreValidationError("Reset offset, zoom and distortion, then select the chart again.")
+    error.error_type = "invalid_card_sampling"
+    return error
+
+
 def run_extraction(
-    img,
-    points,
-    offset_x,
-    offset_y,
-    zoom,
-    barrel,
-    bright,
-    color_mode="CMYW",
-    page_choice="Page 1",
-    auto_wb=False,
-    eight_color_full_export=False,
-):
+    img: np.ndarray | None,
+    points: list[list[int]],
+    offset_x: int,
+    offset_y: int,
+    zoom: float,
+    barrel: float,
+    bright: bool,
+    color_mode: str = "CMYW",
+    page_choice: str = "Page 1",
+    auto_wb: bool = False,
+    eight_color_full_export: bool = False,
+) -> tuple[np.ndarray | None, np.ndarray | None, str | None, str]:
     """
     Main extraction pipeline with dynamic grid size support.
 
@@ -555,6 +561,9 @@ def run_extraction(
         return None, None, None, "[ERROR] 请先上传图片"
     if len(points) != 4:
         return None, None, None, "[ERROR] Please select 4 corner points"
+
+    if not (0.8 <= zoom <= 1.2 and -0.2 <= barrel <= 0.2 and abs(offset_x) <= 30 and abs(offset_y) <= 30):
+        raise _invalid_card_sampling()
 
     page_layout = resolve_extraction_page_layout(
         color_mode,
@@ -623,19 +632,14 @@ def run_extraction(
             x1 = int(min(DST_SIZE, cx + hr))
             y1 = int(min(DST_SIZE, cy + hr))
 
-            if x1 > x0 and y1 > y0:
-                reg = warped[y0:y1, x0:x1]
-                if reg.size > 0:
-                    avg = _linear_to_srgb(_srgb_to_linear(reg).mean(axis=(0, 1)))
-                else:
-                    avg = [0, 0, 0]
-                draw_cx = int(np.clip(cx, 0, DST_SIZE - 1))
-                draw_cy = int(np.clip(cy, 0, DST_SIZE - 1))
-                cv2.drawMarker(vis, (draw_cx, draw_cy), (0, 255, 0), cv2.MARKER_CROSS, marker_size, 1)
-                cv2.rectangle(vis, (x0, y0), (x1, y1), (0, 255, 0), 1)
-            else:
-                avg = [0, 0, 0]
-            extracted[r, c] = avg
+            if x1 <= x0 or y1 <= y0:
+                raise _invalid_card_sampling()
+            reg = warped[y0:y1, x0:x1]
+            extracted[r, c] = _linear_to_srgb(_srgb_to_linear(reg).mean(axis=(0, 1)))
+            draw_cx = int(np.clip(cx, 0, DST_SIZE - 1))
+            draw_cy = int(np.clip(cy, 0, DST_SIZE - 1))
+            cv2.drawMarker(vis, (draw_cx, draw_cy), (0, 255, 0), cv2.MARKER_CROSS, marker_size, 1)
+            cv2.rectangle(vis, (x0, y0), (x1, y1), (0, 255, 0), 1)
             extracted_count += 1
 
         if extracted_count >= cells_to_extract:

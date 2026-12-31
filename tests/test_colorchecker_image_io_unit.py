@@ -140,3 +140,20 @@ def test_raw_file_preview_decodes_from_path_without_loading_bytes(
     assert decoded[0, 0].tolist() == [24, 16, 8]
     assert captured["use_camera_wb"] is True
     assert captured["no_auto_bright"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["I;16", "RGBA", "L", "CMYK"])
+async def test_card_decoders_preserve_midtones(mode: str) -> None:
+    from fastapi import UploadFile
+    from api.file_bridge import upload_to_ndarray
+
+    values = {"I;16": 32768, "RGBA": (128, 128, 128, 255), "L": 128, "CMYK": (0, 0, 0, 127)}
+    buffer = io.BytesIO()
+    Image.new(mode, (4, 3), values[mode]).save(buffer, format="TIFF")
+    bgr = image_io.decode_standard_image_bytes(buffer.getvalue())
+    buffer.seek(0)
+    rgb = await upload_to_ndarray(UploadFile(buffer, filename="chart.tiff"))
+    expected = np.full((3, 4, 3), 128, dtype=np.uint8)
+    np.testing.assert_array_equal(bgr, expected)
+    np.testing.assert_array_equal(rgb, expected)

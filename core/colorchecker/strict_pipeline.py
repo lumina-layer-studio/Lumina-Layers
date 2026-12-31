@@ -255,6 +255,8 @@ def calibrate_strict_raw(
         diagnostics["sample_radius"] = int(sample_radius)
         diagnostics["raw_decoder"] = strict.metadata
         raise InsufficientValidPatchesError(diagnostics)
+    if np.linalg.matrix_rank(measured_arr[fit_mask]) < 3:
+        raise ValueError("The sampled patches do not span three color channels.")
 
     wb_multipliers, used_gray_indices, excluded_gray = _estimate_white_balance(
         measured_arr,

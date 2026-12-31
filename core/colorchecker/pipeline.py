@@ -73,6 +73,11 @@ def order_quad(points: np.ndarray) -> np.ndarray:
     ordered[2] = pts[np.argmax(s)]
     ordered[1] = pts[np.argmin(diff)]
     ordered[3] = pts[np.argmax(diff)]
+    if not cv2.isContourConvex(ordered):
+        # A rotated chart can have tied extrema. Keep all four vertices.
+        hull = cv2.convexHull(pts).reshape(-1, 2)
+        if len(hull) == 4:
+            ordered = np.roll(hull, -np.argmin(hull.sum(axis=1)), axis=0)
     return ordered
 
 
@@ -149,6 +154,8 @@ def warp_colorchecker_preview(
         dtype=np.float32,
     )
     homography = cv2.getPerspectiveTransform(ordered, target)
+    if np.linalg.matrix_rank(homography) < 3:
+        raise ValueError("The chart corners do not define a perspective transform.")
     warped = cv2.warpPerspective(image, homography, (width, height))
     return warped, homography, ordered
 
@@ -595,6 +602,8 @@ def calibrate_image_bgr(
         diagnostics["sampling_filter"] = sampling_config
         diagnostics["sample_radius"] = int(sample_radius)
         raise InsufficientValidPatchesError(diagnostics)
+    if np.linalg.matrix_rank(measured_arr[fit_mask]) < 3:
+        raise ValueError("The sampled patches do not span three color channels.")
 
     wb_multipliers = np.ones(3, dtype=np.float64)
     measured_wb = measured_arr * wb_multipliers

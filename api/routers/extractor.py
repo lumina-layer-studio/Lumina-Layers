@@ -13,7 +13,7 @@ import time
 import uuid
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, List, Tuple
+from typing import Any
 
 import cv2
 import numpy as np
@@ -24,6 +24,7 @@ from api.colorchecker_artifacts import (
     COLORCHECKER_FULL_PENDING_PURPOSE,
     cleanup_colorchecker_private_file,
     confirm_colorchecker_full_file,
+    invalid_corner_points,
     load_colorchecker_full_rgb,
     resolve_colorchecker_source_file,
     scale_corner_points,
@@ -42,6 +43,7 @@ from core.errors import SourceImageTooLargeError
 from api.file_registry import FileRegistry
 from api.preview_resources import (
     PREVIEW_CONTEXT_COLORCHECKER,
+    SOURCE_IMAGE_UNREADABLE_DETAIL,
     cleanup_previews_for_owner,
     preview_dimensions,
     register_preview_bytes,
@@ -103,10 +105,11 @@ EXTRACTOR_HANDLED_ERRORS = (
     RuntimeError,
     json.JSONDecodeError,
 )
-COLORCHECKER_PROCESSING_FAILED_DETAIL = (
-    "ColorChecker processing failed. Recheck the source image or chart corners "
-    "and try again."
-)
+COLORCHECKER_PROCESSING_FAILED_DETAIL = {
+    "code": "colorchecker_calibration_failed",
+    "message": "Check the chart exposure and position each sample at the center of a different patch.",
+    "recoverable": True,
+}
 COLORCHECKER_SERVICE_UNAVAILABLE_DETAIL = (
     "ColorChecker processing service is unavailable. "
     "Check the server ColorChecker dependencies and try again."
@@ -131,6 +134,10 @@ def _parse_json_form_value(raw_value: str, *, field_name: str) -> Any:
     try:
         return json.loads(raw_value)
     except (json.JSONDecodeError, TypeError) as exc:
+        if field_name == "corner_points":
+            raise invalid_corner_points() from exc
+        if field_name == "patch_points":
+            raise HTTPException(422, detail=COLORCHECKER_PROCESSING_FAILED_DETAIL) from exc
         raise HTTPException(
             status_code=422,
             detail=_invalid_json_form_detail(field_name),
@@ -404,68 +411,48 @@ def _parse_colorchecker_reference_form(
     }
 
 
+def _parse_corners(raw: str) -> list[list[float]]:
+    points = _parse_json_form_value(raw, field_name="corner_points")
+    if (
+        not isinstance(points, list)
+        or len(points) != 4
+        or any(not isinstance(p, list) or len(p) != 2 for p in points)
+        or any(type(v) not in (int, float) for p in points for v in p)
+    ):
+        raise invalid_corner_points()
+    return points
+
+
 def _parse_colorchecker_patch_points(raw_patch_points: str | None) -> list[object] | None:
     if raw_patch_points is None:
         return None
-    parsed = _parse_json_form_value(
-        raw_patch_points,
-        field_name="patch_points",
-    )
-    if parsed is None:
+    parsed = _parse_json_form_value(raw_patch_points, field_name="patch_points")
+    if parsed is None or parsed == []:
         return None
-    if not isinstance(parsed, list):
-        raise HTTPException(status_code=422, detail="patch_points must be a JSON array.")
-    if len(parsed) == 0:
-        return None
-    if len(parsed) != 24:
-        raise HTTPException(
-            status_code=422,
-            detail=f"patch_points must contain exactly 24 points, got {len(parsed)}.",
-        )
-    for point in parsed:
-        if isinstance(point, dict):
-            x_value = point.get("x")
-            y_value = point.get("y")
-        elif isinstance(point, list) and len(point) >= 2:
-            x_value = point[0]
-            y_value = point[1]
-        else:
-            raise HTTPException(
-                status_code=422,
-                detail="patch_points items must contain x and y coordinates.",
-            )
-        try:
-            x_coordinate = float(x_value)
-            y_coordinate = float(y_value)
-        except (TypeError, ValueError) as exc:
-            raise HTTPException(
-                status_code=422,
-                detail="patch_points items must contain finite numeric x and y values.",
-            ) from exc
-        if not np.isfinite(x_coordinate) or not np.isfinite(y_coordinate):
-            raise HTTPException(
-                status_code=422,
-                detail="patch_points items must contain finite numeric x and y values.",
-            )
+    if not isinstance(parsed, list) or len(parsed) != 24:
+        raise HTTPException(422, detail=COLORCHECKER_PROCESSING_FAILED_DETAIL)
     return parsed
 
 
 def _decode_colorchecker_source(
     registry: FileRegistry,
     source_file_id: str,
-):
+) -> _DecodedColorCheckerSource:
     """Load a private ColorChecker source artifact as decoded BGR image.
     将内部 ColorChecker 源图产物读取为 BGR 图像。
     """
-    from core.colorchecker_adapter import decode_colorchecker_file
+    from core.colorchecker_adapter import ColorCheckerCalibrationError, decode_colorchecker_file
 
     path, filename = resolve_colorchecker_source_file(registry, source_file_id)
     mime_type = "application/octet-stream"
-    decoded = decode_colorchecker_file(
-        path,
-        file_name=filename,
-        mime_type=mime_type,
-    )
+    try:
+        decoded = decode_colorchecker_file(
+            path,
+            file_name=filename,
+            mime_type=mime_type,
+        )
+    except ColorCheckerCalibrationError as exc:
+        raise HTTPException(422, detail=SOURCE_IMAGE_UNREADABLE_DETAIL) from exc
     return _DecodedColorCheckerSource(
         image_bgr=decoded.image_bgr,
         source_type=str(getattr(decoded, "source_type", "") or "standard"),
@@ -924,12 +911,7 @@ async def extractor_colorchecker_warp_preview(
         warp_colorchecker_preview,
     )
 
-    points = _parse_json_form_value(corner_points, field_name="corner_points")
-    if not isinstance(points, list) or len(points) != 4:
-        raise HTTPException(
-            status_code=422,
-            detail=f"corner_points must contain exactly 4 points, got {len(points) if isinstance(points, list) else 'non-list'}",
-        )
+    points = _parse_corners(corner_points)
 
     try:
         decoded = _decode_colorchecker_source(registry, colorchecker_source_file_id)
@@ -940,6 +922,7 @@ async def extractor_colorchecker_warp_preview(
             source_height=corner_points_height,
             target_width=w,
             target_height=h,
+            allow_reorder=True,
         )
         result = warp_colorchecker_preview(
             decoded.image_bgr,
@@ -1010,6 +993,8 @@ async def extractor_colorchecker_detect_chart(
     assist = None
     if assist_point:
         assist = _parse_json_form_value(assist_point, field_name="assist_point")
+        if not isinstance(assist, dict) or any(type(assist.get(k)) not in (int, float) for k in ("x", "y")):
+            raise invalid_corner_points()
     reference_kwargs = _parse_colorchecker_reference_form(
         reference_id,
         reference_patches,
@@ -1022,6 +1007,8 @@ async def extractor_colorchecker_detect_chart(
         preview_w, preview_h = _colorchecker_preview_dimensions(w, h)
         scaled_assist = None
         if assist is not None:
+            if not (0 <= assist["x"] <= preview_w and 0 <= assist["y"] <= preview_h):
+                raise invalid_corner_points()
             scaled_assist_points = _scale_colorchecker_points(
                 [assist],
                 source_width=preview_w,
@@ -1108,12 +1095,7 @@ async def extractor_colorchecker_calibrate(
         apply_colorchecker_calibration,
     )
 
-    corners = _parse_json_form_value(corner_points, field_name="corner_points")
-    if not isinstance(corners, list) or len(corners) != 4:
-        raise HTTPException(
-            status_code=422,
-            detail=f"corner_points must contain exactly 4 points, got {len(corners) if isinstance(corners, list) else 'non-list'}",
-        )
+    corners = _parse_corners(corner_points)
 
     pp = _parse_colorchecker_patch_points(patch_points)
     reference_kwargs = _parse_colorchecker_reference_form(
@@ -1134,6 +1116,7 @@ async def extractor_colorchecker_calibrate(
             source_height=corner_points_height,
             target_width=source_w,
             target_height=source_h,
+            allow_reorder=True,
         )
         calibration_image: object = decoded.image_bgr
         calibration_file_name = ""
@@ -1481,24 +1464,7 @@ async def extractor_extract(
     """Extract colors from a photographed calibration board.
     从拍摄的标定板图像中提取颜色。
     """
-    # Parse corner_points from JSON string
-    points_raw = _parse_json_form_value(corner_points, field_name="corner_points")
-
-    if not isinstance(points_raw, list) or len(points_raw) != 4:
-        raise HTTPException(
-            status_code=422,
-            detail=f"corner_points must contain exactly 4 points, got {len(points_raw) if isinstance(points_raw, list) else 'non-list'}",
-        )
-    try:
-        points: List[List[int]] = [
-            [int(round(float(point[0]))), int(round(float(point[1])))]
-            for point in points_raw
-        ]
-    except (IndexError, KeyError, TypeError, ValueError) as e:
-        raise HTTPException(
-            status_code=422,
-            detail=f"Invalid corner_points coordinates: {e}",
-        ) from e
+    points = _parse_corners(corner_points)
 
     requested_color_mode = LUTManager._canonicalize_legacy_color_mode(color_mode) or color_mode
     effective_color_mode = _normalize_6color_mode(requested_color_mode)
@@ -1510,22 +1476,23 @@ async def extractor_extract(
                 detail="auto_wb cannot be used with a ColorChecker calibrated image",
             )
         img_arr = load_colorchecker_full_rgb(registry, colorchecker_calibrated_file_id)
-        points = scale_corner_points(
-            points,
-            source_width=corner_points_width,
-            source_height=corner_points_height,
-            target_width=int(img_arr.shape[1]),
-            target_height=int(img_arr.shape[0]),
-        )
     else:
         if image is None:
-            raise HTTPException(status_code=422, detail="image is required")
+            raise HTTPException(422, detail=SOURCE_IMAGE_UNREADABLE_DETAIL)
         try:
             img_arr = await upload_to_ndarray(image)
         except UploadedImageTooLargeError as e:
             raise HTTPException(status_code=413, detail=e.http_detail) from e
         except ValueError as e:
-            raise HTTPException(status_code=422, detail=str(e))
+            raise HTTPException(422, detail=SOURCE_IMAGE_UNREADABLE_DETAIL) from e
+
+    points = scale_corner_points(
+        points,
+        source_width=corner_points_width,
+        source_height=corner_points_height,
+        target_width=int(img_arr.shape[1]),
+        target_height=int(img_arr.shape[0]),
+    )
 
     # Call core extraction (field name mapping: distortion->barrel, vignette_correction->bright)
     extract_start = time.perf_counter()

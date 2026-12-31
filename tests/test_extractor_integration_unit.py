@@ -128,7 +128,7 @@ class TestCornerPointsValidation:
             },
         )
         assert response.status_code == 422
-        assert "4 points" in response.json()["detail"]
+        assert response.json()["detail"]["code"] == "invalid_corner_points"
 
 
 # =========================================================================
@@ -1029,3 +1029,25 @@ class TestFieldNameMapping:
         # eight_color_full_export passthrough
         assert call_kwargs["eight_color_full_export"] is True
         assert call_kwargs["page_choice"] == "Page 3"
+
+
+@pytest.mark.parametrize("payload", [b"", b"invalid", _make_test_image_buf().getvalue()[:45]])
+def test_extract_unreadable_upload(payload):
+    response = client.post("/api/extractor/extract", files={"image": ("chart.png", payload)},
+                           data={"corner_points": "[[0,0],[99,0],[99,99],[0,99]]"})
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "source_image_unreadable"
+
+
+@pytest.mark.parametrize(("params", "code"), [
+    ({"corner_points_width": "nan", "corner_points_height": "100"}, "invalid_corner_points"),
+    ({"corner_points_width": "0", "corner_points_height": "100"}, "invalid_corner_points"),
+    ({"zoom": "inf"}, "invalid_card_sampling"),
+    ({"offset_x": "31"}, "invalid_card_sampling"),
+    ({"distortion": "0.2"}, "invalid_card_sampling"),
+])
+def test_extract_invalid_geometry_and_sampling(params, code):
+    response = client.post("/api/extractor/extract", files={"image": ("chart.png", _make_test_image_buf())},
+                           data={"corner_points": "[[0,0],[99,0],[99,99],[0,99]]", **params})
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == code

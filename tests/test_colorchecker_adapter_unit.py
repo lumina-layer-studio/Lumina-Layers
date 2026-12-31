@@ -457,7 +457,7 @@ class TestApplyColorcheckerCalibration:
                 patch_points=patch_points,
             )
 
-    def test_calibrate_exception_wraps_as_calibration_error(
+    def test_calibrate_internal_failure_propagates(
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
@@ -467,7 +467,7 @@ class TestApplyColorcheckerCalibration:
         fake_core = SimpleNamespace(calibrate=fail_calibrate)
         monkeypatch.setattr(adapter, "_import_core", lambda: fake_core)
 
-        with pytest.raises(ColorCheckerCalibrationError, match="internal failure"):
+        with pytest.raises(RuntimeError, match="^internal failure$"):
             apply_colorchecker_calibration(self._make_image(), self._make_corners())
 
 
@@ -634,3 +634,11 @@ def test_standard_pipeline_uses_reference_lab_for_gray_delta(
         axis=0,
     )
     np.testing.assert_allclose(captured["reference_lab"], expected_gray_lab)
+
+
+def test_rotated_chart_keeps_four_distinct_corners() -> None:
+    from core.colorchecker.pipeline import order_quad
+
+    diamond = np.float32([[50, 0], [100, 50], [50, 100], [0, 50]])
+    ordered = order_quad(diamond)
+    assert sorted(ordered.tolist()) == sorted(diamond.tolist())

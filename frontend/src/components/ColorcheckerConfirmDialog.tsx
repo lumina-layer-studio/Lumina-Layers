@@ -18,6 +18,7 @@ import {
   type ColorcheckerReferenceSummary,
 } from "../api/extractor";
 import { apiErrorToVisibleMessage, extractApiErrorMeta } from "../api/client";
+import { CARD_ERROR_KEYS } from "../api/errorDetails";
 import { useI18n } from "../i18n/context";
 import { useTopModalEscape } from "../hooks/useTopModalEscape";
 import { tRuntime } from "../i18n/runtime";
@@ -522,7 +523,7 @@ function resolveStageErrorMessage(
     return timeoutMessage;
   }
   const meta = extractApiErrorMeta(error);
-  if (meta.statusCode === 413 || meta.code === "source_image_too_large") {
+  if (meta.statusCode === 413 || meta.code === "source_image_too_large" || CARD_ERROR_KEYS.has(meta.code ?? "")) {
     return apiErrorToVisibleMessage(error, fallbackMessage);
   }
   return fallbackMessage;

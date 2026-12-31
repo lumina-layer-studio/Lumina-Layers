@@ -176,6 +176,9 @@ def _pil_image_to_rgb_array(image: Image.Image) -> np.ndarray:
     """Copy a PIL image to RGB ndarray while closing intermediate images."""
     transposed = ImageOps.exif_transpose(image)
     try:
+        if transposed.mode.startswith("I;16"):
+            gray = (np.asarray(transposed).astype(np.uint32) + 128) // 257
+            return np.repeat(gray.astype(np.uint8)[..., None], 3, axis=2)
         converted = transposed.convert("RGB")
         try:
             return np.array(converted, dtype=np.uint8, copy=True)

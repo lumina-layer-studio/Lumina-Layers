@@ -1,3 +1,4 @@
+import { readableApiErrorMessage } from "../api/errorDetails";
 import { fireEvent, render, waitFor } from "@testing-library/react";
 import readExcelFile from "read-excel-file/browser";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -246,6 +247,20 @@ beforeEach(() => {
 });
 
 describe("extractor visible API error language", () => {
+  it.each([
+    ["invalid_corner_points", "四个角点", "four corners"],
+    ["invalid_card_sampling", "采样范围", "sampling area"],
+    ["colorchecker_calibration_failed", "无法完成校色", "Calibration failed"],
+  ])("localizes %s without exposing the backend message", (code, zh, en) => {
+    const data = { detail: { code, message: "OpenCV error" } };
+    for (const language of ["zh", "en"] as const) {
+      useSettingsStore.setState({ language });
+      const message = readableApiErrorMessage(data, 422, null);
+      expect(message).toContain(language === "zh" ? zh : en);
+      expect(message).not.toMatch(language === "zh" ? /[a-z]/i : /[一-龥]|OpenCV/);
+    }
+  });
+
   it("normalizes extraction API HTTP status errors", async () => {
     useExtractorStore.setState({
       imageFile: new File(["image"], "calibration.png", { type: "image/png" }),

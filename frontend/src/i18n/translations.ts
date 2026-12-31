@@ -878,6 +878,18 @@ export const translations: Record<string, TranslationEntry> = {
     zh: "模型贴合面状态已失效，请重新选择目标表面后运行预览。",
     en: "The selected model surface expired. Select the target surface again and run preview.",
   },
+  api_error_invalid_corner_points: {
+    zh: "请在图片内沿色卡边缘依次选择四个角点。角点不能重合，也不能有三点在同一直线上。",
+    en: "Select four corners around the chart in order, inside the image. Keep the points distinct and avoid placing three on one line.",
+  },
+  api_error_invalid_card_sampling: {
+    zh: "部分色块超出采样范围。请重置偏移、缩放和畸变，再重新框选色卡。",
+    en: "Some patches fall outside the sampling area. Reset offset, zoom and distortion, then select the chart again.",
+  },
+  api_error_colorchecker_calibration_failed: {
+    zh: "无法完成校色。请框选清晰、曝光均匀的色卡，确保采样点位于不同色块的中心。",
+    en: "Calibration failed. Select a clear, evenly lit chart and place each sample at the center of a different patch.",
+  },
   api_error_colorchecker_unavailable: {
     zh: "色卡校正组件当前不可用，请检查运行环境安装后重试。",
     en: "The ColorChecker component is unavailable. Check the runtime installation and retry.",

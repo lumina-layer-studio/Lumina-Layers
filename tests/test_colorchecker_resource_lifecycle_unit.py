@@ -36,10 +36,6 @@ _COLORCHECKER_PREVIEW_UNREADABLE_DETAIL = (
     "ColorChecker preview is unavailable or unreadable. "
     "Re-run ColorChecker calibration and try again."
 )
-_COLORCHECKER_PREVIEW_GENERATION_FAILED_DETAIL = (
-    "ColorChecker preview could not be generated from this image. "
-    "Choose a supported image file and try again."
-)
 _COLORCHECKER_PREVIEW_SERVICE_UNAVAILABLE_DETAIL = (
     "ColorChecker preview service is unavailable. "
     "Check the server ColorChecker dependencies and try again."
@@ -47,10 +43,6 @@ _COLORCHECKER_PREVIEW_SERVICE_UNAVAILABLE_DETAIL = (
 _PREVIEW_ARTIFACT_UNREADABLE_DETAIL = (
     "Preview artifact is unavailable or unreadable. "
     "Re-run the previous step and try again."
-)
-_COLORCHECKER_UNREADABLE_DETAIL = (
-    "ColorChecker calibrated image is unavailable or unreadable. "
-    "Recalibrate and try again."
 )
 
 
@@ -253,7 +245,7 @@ def test_preview_resource_upload_rejects_decode_error_without_path(monkeypatch) 
     )
 
     assert response.status_code == 422
-    assert response.json()["detail"] == _COLORCHECKER_PREVIEW_GENERATION_FAILED_DETAIL
+    assert response.json()["detail"]["code"] == "source_image_unreadable"
     assert private_path not in response.text
     assert "decoder exploded" not in response.text
 
@@ -527,7 +519,7 @@ def test_preview_artifact_source_decode_error_uses_safe_detail(
     )
 
     assert response.status_code == 422
-    assert response.json()["detail"] == _COLORCHECKER_PREVIEW_GENERATION_FAILED_DETAIL
+    assert response.json()["detail"]["code"] == "source_image_unreadable"
     assert private_path not in response.text
     assert "raw plugin failed" not in response.text
 
@@ -827,12 +819,12 @@ def test_colorchecker_confirm_rejects_unreadable_full_artifact_without_path(
 
     assert response.status_code == 422
     detail = response.json()["detail"]
-    assert detail == _COLORCHECKER_UNREADABLE_DETAIL
+    assert detail["code"] == "colorchecker_calibration_failed"
     assert bad_path not in str(detail)
     assert "cannot identify image file" not in str(detail)
 
 
-_UNSAFE_JSON_DETAIL_FRAGMENTS = ("Expecting", "line", "column", "char")
+_UNSAFE_JSON_DETAIL_FRAGMENTS = ("Expecting", "line 1", "column ", "(char ")
 
 
 @pytest.mark.parametrize(
@@ -844,7 +836,7 @@ _UNSAFE_JSON_DETAIL_FRAGMENTS = ("Expecting", "line", "column", "char")
                 "colorchecker_source_file_id": "missing-source",
                 "corner_points": "[bad",
             },
-            "Invalid corner_points JSON. Check the form value and try again.",
+            "invalid_corner_points",
         ),
         (
             "/api/extractor/colorchecker-detect-chart",
@@ -877,7 +869,7 @@ _UNSAFE_JSON_DETAIL_FRAGMENTS = ("Expecting", "line", "column", "char")
                 "colorchecker_source_file_id": "missing-source",
                 "corner_points": "[bad",
             },
-            "Invalid corner_points JSON. Check the form value and try again.",
+            "invalid_corner_points",
         ),
         (
             "/api/extractor/colorchecker-calibrate",
@@ -886,14 +878,14 @@ _UNSAFE_JSON_DETAIL_FRAGMENTS = ("Expecting", "line", "column", "char")
                 "corner_points": "[[0,0],[4,0],[4,3],[0,3]]",
                 "patch_points": "[bad",
             },
-            "Invalid patch_points JSON. Check the form value and try again.",
+            "colorchecker_calibration_failed",
         ),
         (
             "/api/extractor/extract",
             {
                 "corner_points": "[bad",
             },
-            "Invalid corner_points JSON. Check the form value and try again.",
+            "invalid_corner_points",
         ),
     ],
 )
@@ -907,7 +899,8 @@ def test_colorchecker_json_parse_errors_hide_parser_details(
     response = client.post(url, data=data)
 
     assert response.status_code == 422
-    assert response.json()["detail"] == expected_detail
+    detail = response.json()["detail"]
+    assert (detail["code"] if isinstance(detail, dict) else detail) == expected_detail
     for fragment in _UNSAFE_JSON_DETAIL_FRAGMENTS:
         assert fragment not in response.text
 
@@ -951,7 +944,7 @@ def test_colorchecker_calibrate_rejects_invalid_patch_points_without_500(
     )
 
     assert response.status_code == 422
-    assert "patch_points" in response.text
+    assert response.json()["detail"]["code"] == "colorchecker_calibration_failed"
 
 
 def test_colorchecker_calibrate_rejects_non_array_patch_points_before_source_lookup() -> None:
@@ -967,7 +960,7 @@ def test_colorchecker_calibrate_rejects_non_array_patch_points_before_source_loo
     )
 
     assert response.status_code == 422
-    assert "patch_points" in response.text
+    assert response.json()["detail"]["code"] == "colorchecker_calibration_failed"
 
 
 def test_colorchecker_calibrate_accepts_manual_patch_point_pairs(
@@ -1520,7 +1513,7 @@ def test_extract_rejects_unreadable_colorchecker_full_artifact_without_path(
 
     assert response.status_code == 422
     detail = response.json()["detail"]
-    assert detail == _COLORCHECKER_UNREADABLE_DETAIL
+    assert detail["code"] == "colorchecker_calibration_failed"
     assert bad_path not in str(detail)
     assert "cannot identify image file" not in str(detail)
     assert captured == {}
@@ -1707,3 +1700,71 @@ def test_stage_a_uses_private_colorchecker_images_only_when_restored(
     assert captured["white_points"] == [[0, 0], [40, 0], [40, 20], [0, 20]]
     assert captured["black_points"] == [[0, 0], [80, 0], [80, 40], [0, 40]]
     assert captured["image_source"] == "restored"
+
+
+@pytest.mark.parametrize("endpoint", ["colorchecker-warp-preview", "colorchecker-calibrate", "extract"])
+def test_card_geometry_errors_are_actionable(endpoint, tmp_path):
+    client, _, registry = _client_with_state(raise_server_exceptions=False)
+    source_id = _register_colorchecker_source(registry, tmp_path)
+    for corners in (
+        "[[0,0],[2,0],[4,0],[6,0]]", "[[0,0],[8,0],[8,0],[0,6]]",
+        "[[0,0],[9,0],[8,6],[0,6]]", "[[0,0],[1,0],[1,1],[0,1]]",
+        "[[0,0],[1e400,0],[8,6],[0,6]]", "[[0,0],[null,0],[8,6],[0,6]]",
+    ):
+        response = client.post(
+            f"/api/extractor/{endpoint}",
+            data={"corner_points": corners, "colorchecker_source_file_id": source_id},
+            files={"image": ("card.png", (tmp_path / "source-8x6.png").read_bytes())},
+        )
+        assert response.status_code == 422
+        assert response.json()["detail"]["code"] == "invalid_corner_points"
+
+
+def test_real_colorchecker_fit_and_invalid_samples(tmp_path):
+    from core.colorchecker.reference import load_reference_patches
+
+    client, _, registry = _client_with_state(raise_server_exceptions=False)
+    source_id = _register_colorchecker_source(registry, tmp_path, width=720, height=480)
+    data = {"corner_points": "[[0,0],[719,0],[719,479],[0,479]]", "colorchecker_source_file_id": source_id}
+    endpoint = "/api/extractor/colorchecker-calibrate"
+    flat = client.post(endpoint, data=data)
+    assert flat.status_code == 422
+    assert flat.json()["detail"]["code"] == "colorchecker_calibration_failed"
+
+    rgb = np.array([patch["sRGB"] for patch in load_reference_patches()], dtype=np.uint8)
+    image = rgb.reshape(4, 6, 3).repeat(120, axis=0).repeat(120, axis=1)
+    Image.fromarray(image).save(tmp_path / "source-720x480.png")
+    result = client.post(endpoint, data=data)
+    assert result.status_code == 200, result.text
+    assert len(result.json()["patch_points"]) == 24
+    assert result.json()["display_summary"]["deltaE00"]["mean"] < 1
+    for params in ({"sample_radius": 0}, {"patch_points": json.dumps([[-1, 1]] * 24)}):
+        response = client.post(endpoint, data={**data, **params})
+        assert response.status_code == 422
+        assert response.json()["detail"]["code"] == "colorchecker_calibration_failed"
+
+
+@pytest.mark.parametrize("endpoint", ["colorchecker-calibrate", "extract"])
+def test_card_internal_failure_logs_stage_and_request_id(endpoint, tmp_path, caplog, monkeypatch):
+    client, _, registry = _client_with_state(raise_server_exceptions=False)
+    source_id = _register_colorchecker_source(registry, tmp_path)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("unexpected failure")
+
+    target = "core.colorchecker.calibrate" if endpoint == "colorchecker-calibrate" else "api.routers.extractor.run_extraction"
+    monkeypatch.setattr(target, fail)
+    logger = logging.getLogger("lumina.api.app")
+    logger.addHandler(caplog.handler)
+    try:
+        response = client.post(
+            f"/api/extractor/{endpoint}",
+            data={"corner_points": "[[0,0],[8,0],[8,6],[0,6]]", "colorchecker_source_file_id": source_id},
+            files={"image": ("card.png", (tmp_path / "source-8x6.png").read_bytes())},
+        )
+    finally:
+        logger.removeHandler(caplog.handler)
+    assert response.status_code == 500
+    assert response.json()["detail"]["code"] == "internal_processing_error"
+    assert any(getattr(r, "stage", None) == "extractor" and r.request_id == response.headers["x-request-id"]
+               for r in caplog.records)

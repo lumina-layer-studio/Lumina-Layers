@@ -74,11 +74,26 @@ def order_quad(points: np.ndarray) -> np.ndarray:
     ordered[1] = pts[np.argmin(diff)]
     ordered[3] = pts[np.argmax(diff)]
     if not cv2.isContourConvex(ordered):
-        # A rotated chart can have tied extrema. Keep all four vertices.
-        hull = cv2.convexHull(pts).reshape(-1, 2)
-        if len(hull) == 4:
-            ordered = np.roll(hull, -np.argmin(hull.sum(axis=1)), axis=0)
-    return ordered
+        # Positive winding is clockwise in image coordinates (y increases downward).
+        hull = cv2.convexHull(pts, clockwise=False).reshape(-1, 2)
+        if len(hull) != 4:
+            return ordered
+        ordered = hull
+
+    # Near 45 degrees even four distinct extrema can put the short edge first.
+    lengths = np.linalg.norm(np.roll(ordered, -1, axis=0) - ordered, axis=1)
+    horizontal, vertical = lengths[:2] + lengths[2:]
+
+    def top_left(i: int) -> tuple[float, float]:
+        x, y = ordered[i]
+        return x + y, y
+
+    if np.isclose(horizontal, vertical):
+        start = min(range(4), key=top_left)
+    else:
+        candidates = (0, 2) if horizontal > vertical else (1, 3)
+        start = min(candidates, key=lambda i: (ordered[i, 1] + ordered[(i + 1) % 4, 1], top_left(i)))
+    return np.roll(ordered, -start, axis=0)
 
 
 def generate_patch_points(

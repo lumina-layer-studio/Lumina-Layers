@@ -636,9 +636,9 @@ def test_standard_pipeline_uses_reference_lab_for_gray_delta(
     np.testing.assert_allclose(captured["reference_lab"], expected_gray_lab)
 
 
-def test_rotated_chart_keeps_four_distinct_corners() -> None:
+def test_square_diamond_has_stable_clockwise_order() -> None:
     from core.colorchecker.pipeline import order_quad
 
     diamond = np.float32([[50, 0], [100, 50], [50, 100], [0, 50]])
-    ordered = order_quad(diamond)
-    assert sorted(ordered.tolist()) == sorted(diamond.tolist())
+    for start in range(4):
+        np.testing.assert_array_equal(order_quad(np.roll(diamond, start, axis=0)), diamond)

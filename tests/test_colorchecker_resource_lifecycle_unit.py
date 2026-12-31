@@ -9,6 +9,7 @@ import logging
 import os
 from types import SimpleNamespace
 
+import cv2
 import numpy as np
 import pytest
 from fastapi import UploadFile
@@ -1720,9 +1721,42 @@ def test_card_geometry_errors_are_actionable(endpoint, tmp_path):
         assert response.json()["detail"]["code"] == "invalid_corner_points"
 
 
-def test_real_colorchecker_fit_and_invalid_samples(tmp_path):
+def _reference_chart():
     from core.colorchecker.reference import load_reference_patches
 
+    rgb = np.array([patch["sRGB"] for patch in load_reference_patches()], dtype=np.uint8)
+    return rgb.reshape(4, 6, 3).repeat(120, axis=0).repeat(120, axis=1)
+
+
+@pytest.mark.parametrize(
+    "corners",
+    [
+        [[400, 0], [1000, 600], [600, 1000], [0, 400]],
+        [[401, 0], [1000, 598], [599, 1000], [0, 399]],
+        [[402, 0], [1000, 602], [598, 1000], [0, 398]],
+        [[0, 600], [600, 0], [1000, 400], [400, 1000]],
+    ],
+)
+def test_rotated_colorchecker_preserves_patch_order(tmp_path, corners):
+    from core.colorchecker.pipeline import order_quad
+
+    client, _, registry = _client_with_state()
+    source_id = _register_colorchecker_source(registry, tmp_path, width=1001, height=1001)
+    source = np.float32([[0, 0], [719, 0], [719, 479], [0, 479]])
+    transform = cv2.getPerspectiveTransform(source, np.float32(corners))
+    rotated = cv2.warpPerspective(_reference_chart(), transform, (1001, 1001))
+    Image.fromarray(rotated).save(tmp_path / "source-1001x1001.png")
+
+    for start in range(4):
+        points = corners[start:] + corners[:start]
+        np.testing.assert_array_equal(order_quad(points), corners)
+        data = {"corner_points": json.dumps(points), "colorchecker_source_file_id": source_id}
+        result = client.post("/api/extractor/colorchecker-calibrate", data=data)
+        assert result.status_code == 200, result.text
+        assert result.json()["display_summary"]["deltaE00"]["mean"] < 1.0
+
+
+def test_real_colorchecker_fit_and_invalid_samples(tmp_path):
     client, _, registry = _client_with_state(raise_server_exceptions=False)
     source_id = _register_colorchecker_source(registry, tmp_path, width=720, height=480)
     data = {"corner_points": "[[0,0],[719,0],[719,479],[0,479]]", "colorchecker_source_file_id": source_id}
@@ -1731,9 +1765,7 @@ def test_real_colorchecker_fit_and_invalid_samples(tmp_path):
     assert flat.status_code == 422
     assert flat.json()["detail"]["code"] == "colorchecker_calibration_failed"
 
-    rgb = np.array([patch["sRGB"] for patch in load_reference_patches()], dtype=np.uint8)
-    image = rgb.reshape(4, 6, 3).repeat(120, axis=0).repeat(120, axis=1)
-    Image.fromarray(image).save(tmp_path / "source-720x480.png")
+    Image.fromarray(_reference_chart()).save(tmp_path / "source-720x480.png")
     result = client.post(endpoint, data=data)
     assert result.status_code == 200, result.text
     assert len(result.json()["patch_points"]) == 24

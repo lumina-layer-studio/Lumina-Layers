@@ -1346,8 +1346,8 @@ def _run_vector_preview_branch(ctx: dict) -> dict:
         # in the session's NumPy artifacts so posing a ring needs no SVG parse.
         cache["keychain_vector_body"] = np.frombuffer(shapely.to_wkb(structure.body), dtype=np.uint8)
         cache["keychain_vector_mm_per_unit"] = structure.mm_per_unit
-        # The native exporter samples one location per visible shape. A
-        # continuous editor heightmap must not introduce intermediate bands.
+        # Colour relief samples one location per visible shape. Heightmap
+        # preview uses the committed pixel grid so local relief stays continuous.
         shapes = [row["geometry"] for row in analysis.matched_shapes if row.get("geometry") is not None]
         if shapes:
             points = shapely.get_coordinates(shapely.point_on_surface(shapes))

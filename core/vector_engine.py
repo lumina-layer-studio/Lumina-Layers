@@ -71,6 +71,7 @@ from shapely.ops import polygonize, unary_union
 from shapely.strtree import STRtree
 from shapely.validation import make_valid
 from shapely import (
+    clip_by_rect,
     difference as grid_difference,
     get_coordinates,
     get_precision,
@@ -649,6 +650,111 @@ def _relief_top_grid(
                 rows, cols, mask = roi
                 tops[rows, cols][mask] = top
     return tops, [cell, 0., 0., cell, x0, y0]
+
+
+def _heightmap_polygons(geom: BaseGeometry | None) -> BaseGeometry | None:
+    """Keep polygonal parts after a height-band clip."""
+    if geom is None or geom.is_empty:
+        return None
+    if geom.geom_type in ("Polygon", "MultiPolygon"):
+        return geom
+    polygons: list[Polygon] = []
+    for child in getattr(geom, "geoms", ()):
+        piece = _heightmap_polygons(child)
+        if piece is None or piece.is_empty:
+            continue
+        if piece.geom_type == "Polygon":
+            polygons.append(piece)
+        elif piece.geom_type == "MultiPolygon":
+            polygons.extend(poly for poly in piece.geoms if not poly.is_empty)
+    if not polygons:
+        return None
+    return polygons[0] if len(polygons) == 1 else MultiPolygon(polygons)
+
+
+def _trace_padded_height_band(
+    padded: np.ndarray, level: int, transform: Sequence[float],
+) -> BaseGeometry | None:
+    """Trace one padded heightmap layer onto exact pixel-cell rectangles."""
+    import shapely
+    from lumina_kernels import trace_mask
+
+    xy, rings, polygons = trace_mask(
+        np.ascontiguousarray(padded >= int(level)), flip_y=False,
+    )
+    if len(polygons) == 0:
+        return None
+    cells = shapely.from_ragged_array(shapely.GeometryType.POLYGON, xy, (rings, polygons))
+    return _heightmap_polygons(
+        affinity.affine_transform(MultiPolygon(list(cells)), list(transform)),
+    )
+
+
+def _heightmap_bbox_slice(
+    geometry: BaseGeometry, bbox: Sequence[float], rows: int, cols: int,
+) -> tuple[int, int, int, int] | None:
+    """Return a conservative pixel window covering one source region."""
+    width, height = float(bbox[2]), float(bbox[3])
+    if geometry is None or geometry.is_empty or width <= 0 or height <= 0:
+        return None
+    dx, dy = width / float(cols), height / float(rows)
+    minx, miny, maxx, maxy = geometry.bounds
+    c0 = int(np.floor((float(minx) - float(bbox[0])) / dx)) - 1
+    c1 = int(np.ceil((float(maxx) - float(bbox[0])) / dx)) + 1
+    r0 = int(np.floor((float(miny) - float(bbox[1])) / dy)) - 1
+    r1 = int(np.ceil((float(maxy) - float(bbox[1])) / dy)) + 1
+    c0, c1 = max(0, min(cols, c0)), max(0, min(cols, c1))
+    r0, r1 = max(0, min(rows, r0)), max(0, min(rows, r1))
+    if r1 <= r0 or c1 <= c0:
+        return None
+    return r0, r1, c0, c1
+
+
+def _peel_heightmap_pieces(
+    geometry: BaseGeometry, levels: Sequence[int],
+    band_at: Callable[[int], BaseGeometry | None],
+) -> list[tuple[int, BaseGeometry]]:
+    """Peel a region from high rectilinear height bands down to the lowest layer.
+
+    Higher pieces keep the traced cell coverage. The leftover footprint stays on
+    the original outer boundary so neighbouring colours remain in contact.
+    """
+    if geometry is None or geometry.is_empty or not levels:
+        return []
+    if len(levels) == 1:
+        return [(int(levels[0]), geometry)]
+
+    grid = float(get_precision(geometry) or 0.)
+    pad = grid if grid else 1e-6
+    remaining: BaseGeometry | None = geometry
+    pieces: list[tuple[int, BaseGeometry]] = []
+    for level in reversed([int(value) for value in levels[1:]]):
+        if remaining is None or remaining.is_empty:
+            break
+        band = band_at(level)
+        if band is None or band.is_empty:
+            continue
+        minx, miny, maxx, maxy = remaining.bounds
+        local_band = _heightmap_polygons(
+            clip_by_rect(band, minx - pad, miny - pad, maxx + pad, maxy + pad),
+        )
+        if local_band is None or local_band.is_empty:
+            continue
+        piece = _heightmap_polygons(
+            grid_intersection(remaining, local_band, grid_size=grid) if grid
+            else remaining.intersection(local_band)
+        )
+        if piece is None or piece.is_empty:
+            continue
+        pieces.append((level, piece))
+        remaining = _heightmap_polygons(
+            grid_difference(remaining, local_band, grid_size=grid) if grid
+            else remaining.difference(local_band)
+        )
+    if remaining is not None and not remaining.is_empty:
+        pieces.append((int(levels[0]), remaining))
+    pieces.reverse()
+    return pieces
 
 
 def _join_cleaned_frame(ring: BaseGeometry, body: BaseGeometry, painted: BaseGeometry, margin: float) -> BaseGeometry:
@@ -6944,7 +7050,12 @@ class VectorProcessor:
         heightmap_path: str | None, heightmap_max_height: float | None, bbox: Sequence[float],
         heightmap_gray: np.ndarray | None = None,
     ) -> list[dict[str, Any]]:
-        """Sample only visible source shapes, before clipping into tiles."""
+        """Assign relief heights to visible source shapes, before clipping into tiles.
+
+        Heightmap mode splits a region that spans several print layers so each
+        piece follows the local grayscale height. Colour mode keeps one height
+        per region.
+        """
         normalized_heights: dict[str, float] = {}
         for raw_key, raw_height in (color_height_map or {}).items():
             key = str(raw_key).strip().lower()
@@ -7002,7 +7113,49 @@ class VectorProcessor:
             raise ValueError(f"Unsupported native SVG relief height mode: {height_mode}")
 
         default_backing_layers = max(1, round(float(default_height_mm) / layer_h))
+        sampled_layer_counts = (
+            None if sampled_height_matrix is None
+            else relief_layer_counts(sampled_height_matrix, layer_h)
+        )
         prepared = []
+        any_split = False
+        height_bands: dict[int, BaseGeometry | None] = {}
+        padded_layers = None
+        band_transform: list[float] | None = None
+        sample_rows = sample_cols = 0
+        if sampled_layer_counts is not None:
+            sample_rows, sample_cols = (int(sampled_layer_counts.shape[0]),
+                                        int(sampled_layer_counts.shape[1]))
+            cell_dx = float(bbox[2]) / float(sample_cols)
+            cell_dy = float(bbox[3]) / float(sample_rows)
+            padded_layers = np.pad(sampled_layer_counts, 1, mode="edge")
+            band_transform = [
+                cell_dx, 0., 0., cell_dy,
+                float(bbox[0]) - cell_dx, float(bbox[1]) - cell_dy,
+            ]
+
+        def sample_point_height(geometry: BaseGeometry) -> float:
+            sample_point = geometry.representative_point()
+            x_ratio = (float(sample_point.x) - float(bbox[0])) / float(bbox[2])
+            y_ratio = (float(sample_point.y) - float(bbox[1])) / float(bbox[3])
+            sample_x = int(np.clip(
+                round(x_ratio * (sampled_height_matrix.shape[1] - 1)),
+                0, sampled_height_matrix.shape[1] - 1,
+            ))
+            sample_y = int(np.clip(
+                round(y_ratio * (sampled_height_matrix.shape[0] - 1)),
+                0, sampled_height_matrix.shape[0] - 1,
+            ))
+            return float(sampled_height_matrix[sample_y, sample_x])
+
+        def band_at(level: int) -> BaseGeometry | None:
+            if padded_layers is None or band_transform is None:
+                return None
+            if level not in height_bands:
+                height_bands[level] = _trace_padded_height_band(
+                    padded_layers, level, band_transform,
+                )
+            return height_bands[level]
 
         for item in matched_shapes:
             source_geometry = item.get("geometry")
@@ -7020,36 +7173,71 @@ class VectorProcessor:
                 color_key = f"#{int(rgb[0]):02x}{int(rgb[1]):02x}{int(rgb[2]):02x}"
             except (TypeError, ValueError, IndexError):
                 color_key = ""
-            if sampled_height_matrix is not None:
-                sample_point = source_geometry.representative_point()
-                x_ratio = (float(sample_point.x) - float(bbox[0])) / float(bbox[2])
-                y_ratio = (float(sample_point.y) - float(bbox[1])) / float(bbox[3])
-                sample_x = int(
-                    np.clip(
-                        round(x_ratio * (sampled_height_matrix.shape[1] - 1)),
-                        0,
-                        sampled_height_matrix.shape[1] - 1,
-                    )
-                )
-                sample_y = int(
-                    np.clip(
-                        round(y_ratio * (sampled_height_matrix.shape[0] - 1)),
-                        0,
-                        sampled_height_matrix.shape[0] - 1,
-                    )
-                )
-                requested_height = sampled_height_matrix[sample_y, sample_x]
-            else:
-                requested_height = normalized_heights.get(color_key)
             layers_to_use = min(int(num_layers), len(recipe))
             runs = VectorProcessor._build_channel_runs(recipe, layers_to_use, int(num_channels))
             # A LUT can advertise more layers than this recipe actually prints.
             # Fill up to the lowest real optical run to keep the interface supported.
             depth = max((last + 1 for group in runs.values() for _, last in group), default=0)
-            total_layers = (default_backing_layers + depth if requested_height is None else
-                            max(depth + 1, int(relief_layer_counts(requested_height, layer_h))))
-            prepared.append({**item, "relief_layers": total_layers, "relief_runs": runs,
-                             "relief_backing_layers": total_layers - depth})
+            if sampled_height_matrix is None:
+                requested_height = normalized_heights.get(color_key)
+                total_layers = (default_backing_layers + depth if requested_height is None else
+                                max(depth + 1, int(relief_layer_counts(requested_height, layer_h))))
+                prepared.append({**item, "relief_layers": total_layers, "relief_runs": runs,
+                                 "relief_backing_layers": total_layers - depth})
+                continue
+
+            window = _heightmap_bbox_slice(
+                source_geometry, bbox, sample_rows, sample_cols,
+            )
+            if window is None:
+                total_layers = max(depth + 1, int(relief_layer_counts(sample_point_height(source_geometry), layer_h)))
+                prepared.append({**item, "relief_layers": total_layers, "relief_runs": runs,
+                                 "relief_backing_layers": total_layers - depth})
+                continue
+            r0, r1, c0, c1 = window
+            sub = np.maximum(depth + 1, sampled_layer_counts[r0:r1, c0:c1])
+            if int(sub.min()) == int(sub.max()):
+                total_layers = int(sub.min())
+                prepared.append({**item, "relief_layers": total_layers, "relief_runs": runs,
+                                 "relief_backing_layers": total_layers - depth})
+                continue
+
+            levels = [int(value) for value in np.unique(sub)]
+            pieces = _peel_heightmap_pieces(source_geometry, levels, band_at)
+            if not pieces:
+                total_layers = max(depth + 1, int(relief_layer_counts(sample_point_height(source_geometry), layer_h)))
+                prepared.append({**item, "relief_layers": total_layers, "relief_runs": runs,
+                                 "relief_backing_layers": total_layers - depth})
+                continue
+            split = len(pieces) > 1
+            any_split = any_split or split
+            for total_layers, piece in pieces:
+                record = {
+                    **item, "geometry": piece, "relief_layers": int(total_layers),
+                    "relief_runs": runs, "relief_backing_layers": int(total_layers) - depth,
+                }
+                if split:
+                    record.pop("print_geometry", None)
+                prepared.append(record)
+
+        if any_split and any(PRINT_GRID_KEY in item for item in prepared):
+            prepared_grids = {
+                float(item[PRINT_GRID_KEY]) for item in prepared if PRINT_GRID_KEY in item
+            }
+            if len(prepared_grids) != 1 or any(PRINT_GRID_KEY not in item for item in prepared):
+                raise ValueError("Vector analysis contains mixed print coordinate domains")
+            grid_mm = next(iter(prepared_grids))
+            projected = project_print_regions(
+                [item["geometry"] for item in prepared],
+                mm_per_unit=float(scale_factor),
+                grid_mm=grid_mm,
+                resolve_ownership=True,
+            )
+            prepared = [
+                {**item, "print_geometry": geometry, PRINT_GRID_KEY: grid_mm}
+                for item, geometry in zip(prepared, projected, strict=True)
+                if geometry is not None and not geometry.is_empty
+            ]
         return prepared
 
     def svg_to_mesh(

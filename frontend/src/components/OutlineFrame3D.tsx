@@ -1,6 +1,6 @@
 import { useEffect, useMemo } from "react";
 import * as THREE from "three";
-import { displayFrameBands, type OutlineFrame } from "../stores/converter/useOutlineFrame";
+import { clipSteppedFrame, displayFrameBands, type OutlineFrame } from "../stores/converter/useOutlineFrame";
 import { debugThreeLog } from "../utils/threeDebug";
 import type { PreviewSpace } from "../utils/previewSpace";
 
@@ -1076,6 +1076,22 @@ export default function OutlineFrame3D({
     return () => scheduleOutlineFrameGeometryDispose(geometry);
   }, [geometry]);
 
+  const clipped = useMemo(() => {
+    if (!geometry || !frame?.stepped || !separateBacking || through) return null;
+    return displayFrameBands(frame, false).map((band) => {
+      const part = new THREE.BufferGeometry();
+      part.setAttribute("position", new THREE.BufferAttribute(clipSteppedFrame(frame, band), 3));
+      part.setIndex(frame.indices);
+      part.computeVertexNormals();
+      return part;
+    });
+  }, [geometry, frame, separateBacking, through]);
+
+  useEffect(() => {
+    clipped?.forEach(cancelPendingOutlineFrameGeometryDispose);
+    return () => clipped?.forEach(scheduleOutlineFrameGeometryDispose);
+  }, [clipped]);
+
   if (!geometry) return null;
   const plan = resolveOutlinePreviewZPlan({
     modelMaxZ, spacerThick, separateBacking: separateBacking && !through, isDoubleSided,
@@ -1097,8 +1113,8 @@ export default function OutlineFrame3D({
 
   return (
     <group name={frame ? "Outline" : "Outline (approximate)"}>
-      {bands.map(({ owner, zMin, zMax }) => (
-        <mesh key={owner + zMin} name={owner} geometry={geometry}
+      {bands.map(({ owner, zMin, zMax }, index) => (
+        <mesh key={owner + zMin} name={owner} geometry={clipped?.[index] ?? geometry}
           position={[0, 0, zMin]} scale={[1, 1, zMax - zMin]} dispose={null}>
           {owner === "backing" ? (
             <meshLambertMaterial color={backingMatColor} side={THREE.DoubleSide} />

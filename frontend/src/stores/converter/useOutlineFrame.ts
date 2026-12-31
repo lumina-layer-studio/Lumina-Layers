@@ -28,6 +28,8 @@ export interface OutlineFrame {
   total: number;
   pitch: number;
   color_layers: number;
+  /** Relief columns end at their own fraction of the total height. */
+  stepped?: boolean;
 }
 
 export function displayFrameBands(frame: OutlineFrame, through: boolean) {
@@ -39,6 +41,16 @@ export function displayFrameBands(frame: OutlineFrame, through: boolean) {
     zMin: (face === "down" ? total - stop : start - offset) * pitch,
     zMax: (face === "down" ? total - start : stop - offset) * pitch,
   }));
+}
+
+/** Clip a stepped relief frame to one band, in that band's unit-height space. */
+export function clipSteppedFrame(frame: OutlineFrame, { zMin, zMax }: { zMin: number; zMax: number }) {
+  const positions = Float32Array.from(frame.positions);
+  const height = frame.total * frame.pitch;
+  for (let i = 2; i < positions.length; i += 3) {
+    positions[i] = Math.min(1, Math.max(0, (positions[i] * height - zMin) / (zMax - zMin)));
+  }
+  return positions;
 }
 
 export function useOutlineFrame(session: string | null, revision: number, asset: string, spec: FrameSpec) {

@@ -561,9 +561,94 @@ def relief_frame_bands(records: Iterable[dict[str, Any]], slot_count: int, *, th
     return plan_frame_layers(total, faces, through=through)
 
 
-def _frame_slabs(ring: BaseGeometry, bands: tuple[FrameBand, ...], owner: str, layer_h: float) -> list[dict]:
+def _frame_slabs(
+    ring: BaseGeometry, bands: tuple[FrameBand, ...], owner: str, layer_h: float,
+    steps: Sequence[tuple[int, BaseGeometry]] = (),
+) -> list[dict]:
+    if steps:
+        # Each cumulative footprint covers every column reaching at least its top layer.
+        slabs, floor = [], 0
+        for top, footprint in steps:
+            for b in bands:
+                start, stop = max(b.start, floor), min(b.stop, top)
+                if b.owner == owner and start < stop:
+                    slabs.append({"geometry": footprint, "z_offset": start * layer_h,
+                                  "height": (stop - start) * layer_h})
+            floor = top
+        return slabs
     return [{"geometry": ring, "z_offset": b.start * layer_h, "height": (b.stop - b.start) * layer_h}
             for b in bands if b.owner == owner]
+
+
+def relief_record_top(item: dict[str, Any], slot_count: int) -> int:
+    """Highest printed layer of one prepared relief region."""
+    return max([item["relief_backing_layers"], *(
+        item["relief_layers"] - first
+        for channel, runs in item["relief_runs"].items() if channel < slot_count for first, _ in runs
+    )])
+
+
+def relief_frame_steps(
+    ring: BaseGeometry, tops: np.ndarray, transform: Sequence[float], total: int,
+) -> list[tuple[int, BaseGeometry]]:
+    """Split a vector ring into nested footprints that follow the nearest relief height.
+
+    The affine transform maps grid cells of tops to ring coordinates.
+    An empty result means the uniform ring already fits.
+    """
+    import shapely
+    from lumina_kernels import trace_mask
+    from core.raster_frame import propagate_relief_tops
+
+    if ring.is_empty or not (tops > 0).any():
+        return []
+    local = np.clip(propagate_relief_tops(tops), 1, total)
+    grid = float(get_precision(ring))
+    a, _, _, e, xo, yo = transform
+    in_cells = affinity.affine_transform(ring, [1 / a, 0., 0., 1 / e, -xo / a, -yo / e])
+    # Paint enclosing rings first so their holes keep the islands inside.
+    contours = sorted(_geometry_raster_contours(in_cells, coord_scale=1.), key=lambda c: -cv2.contourArea(c[0]))
+    reach = _paint_raster_contours(contours, canvas_shape=tops.shape)
+    if reach is None:
+        return []
+    near = cv2.dilate(reach.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    levels = [int(v) for v in np.unique(local[near])]
+    steps: list[tuple[int, BaseGeometry]] = []
+    covered: BaseGeometry | None = ring
+    for level in levels[1:]:
+        xy, rings, polygons = trace_mask(np.ascontiguousarray(local >= level), flip_y=False)
+        cells = shapely.from_ragged_array(shapely.GeometryType.POLYGON, xy, (rings, polygons))
+        region = affinity.affine_transform(MultiPolygon(list(cells)), list(transform))
+        covered = VectorProcessor._extract_polygonal_geometry(grid_intersection(covered, region, grid_size=grid))
+        if covered is None:
+            break
+        if not steps and covered.area >= ring.area * (1 - 1e-9):
+            levels[0] = level
+            covered = ring
+            continue
+        steps.append((level, covered))
+    steps.insert(0, (levels[0], ring))
+    return [] if len(steps) == 1 and levels[0] == total else steps
+
+
+def _relief_top_grid(
+    ring: BaseGeometry, groups: Mapping[int, list[BaseGeometry]], mm_per_unit: float,
+) -> tuple[np.ndarray, list[float]]:
+    """Sample prepared relief heights on a grid covering the ring and its sources."""
+    bounds = np.array([ring.bounds, *(g.bounds for gs in groups.values() for g in gs)])
+    x0, y0 = bounds[:, :2].min(axis=0)
+    x1, y1 = bounds[:, 2:].max(axis=0)
+    cell = max(.1 / mm_per_unit, max(x1 - x0, y1 - y0) / 2000)
+    x0, y0 = float(x0 - 3 * cell), float(y0 - 3 * cell)
+    tops = np.zeros((math.ceil((y1 - y0) / cell) + 3, math.ceil((x1 - x0) / cell) + 3), dtype=np.int32)
+    for top in sorted(groups):
+        for geometry in groups[top]:
+            shifted = affinity.translate(geometry, -x0, -y0)
+            roi = _rasterize_geometry_roi_mask(shifted, canvas_shape=tops.shape, coord_scale=1 / cell)
+            if roi is not None:
+                rows, cols, mask = roi
+                tops[rows, cols][mask] = top
+    return tops, [cell, 0., 0., cell, x0, y0]
 
 
 def _join_cleaned_frame(ring: BaseGeometry, body: BaseGeometry, painted: BaseGeometry, margin: float) -> BaseGeometry:
@@ -617,8 +702,9 @@ def _build_face_up_coating_slabs(
             "height": coating_height_mm,
             **({PRINT_GRID_KEY: print_grid_mm} if print_grid_mm is not None else {}),
         })
-        remaining = grid_difference(remaining, covered, grid_size=precision)
-        if remaining.is_empty:
+        remaining = VectorProcessor._extract_polygonal_geometry(
+            grid_difference(remaining, covered, grid_size=precision))
+        if remaining is None:
             break
     return coating_slabs
 
@@ -6710,11 +6796,14 @@ class VectorProcessor:
             )
         optical_groups = {}
         backing_groups = {}
+        top_groups: dict[int, list[BaseGeometry]] = {}
         for item in matched_shapes:
             geometry = item.get("print_geometry", item["geometry"])
             if geometry is None or geometry.is_empty:
                 continue
             top = item["relief_layers"]
+            if structure is not None:
+                top_groups.setdefault(relief_record_top(item, len(slot_names)), []).append(geometry)
             backing_groups.setdefault(item["relief_backing_layers"], []).append(geometry)
             for channel, runs in item["relief_runs"].items():
                 if channel < len(slot_names):
@@ -6808,8 +6897,31 @@ class VectorProcessor:
                 structure.in_units(structure.body, geometry_scale), full_backing_sil,
                 .15 * cleanup_mm / geometry_scale,
             )
-            backing_volume_slabs.extend(_frame_slabs(ring, frame_bands, "backing", layer_h))
-            outline_slabs = _frame_slabs(ring, frame_bands, "outline", layer_h)
+            steps: list[tuple[int, BaseGeometry]] = []
+            if frame_bands and top_groups and set(top_groups) != {frame_bands[-1].stop}:
+                steps = relief_frame_steps(
+                    ring, *_relief_top_grid(ring, top_groups, geometry_scale), frame_bands[-1].stop,
+                )
+            projected = bool(steps) and print_grid_mm is not None
+            if projected:
+                # Project the whole ring alone so cut edges cannot shift its contact with the body.
+                base = {"geometry": ring}
+                prepare_print_slabs([base], mm_per_unit=geometry_scale, grid_mm=print_grid_mm)
+                covered = base["geometry"]
+                clipped_steps = [(steps[0][0], covered)]
+                for level, footprint in steps[1:]:
+                    covered = VectorProcessor._extract_polygonal_geometry(
+                        grid_intersection(covered, footprint, grid_size=1.))
+                    if covered is None or covered.is_empty:
+                        break
+                    clipped_steps.append((level, covered))
+                steps = clipped_steps
+            backing_frame = _frame_slabs(ring, frame_bands, "backing", layer_h, steps)
+            outline_slabs = _frame_slabs(ring, frame_bands, "outline", layer_h, steps)
+            if projected:
+                for slab in (*backing_frame, *outline_slabs):
+                    slab[PRINT_GRID_KEY] = print_grid_mm
+            backing_volume_slabs.extend(backing_frame)
             if print_grid_mm is not None:
                 prepare_print_slabs(outline_slabs, mm_per_unit=geometry_scale, grid_mm=print_grid_mm)
             slabs_by_slot["Outline"] = {"slabs": outline_slabs, "mat_id": num_channels + 1}

@@ -1155,7 +1155,8 @@ class TestVectorCoatingBuildMeshRegression:
         expected_shallow = [0.72, 0.8] if enable_relief else [1.68, 1.76]
         assert cap_heights(Point(7.5, -5.0)) == pytest.approx(expected_shallow)
         if with_outline:
-            assert cap_heights(Point(10.5, -5.0)) == pytest.approx([1.76, 1.84])
+            assert cap_heights(Point(-0.5, -5.0)) == pytest.approx([1.76, 1.84])
+            assert cap_heights(Point(10.5, -5.0)) == pytest.approx(expected_shallow if enable_relief else [1.76, 1.84])
 
     def test_build_mesh_adds_coating_when_enabled(self):
         processor = _make_parse_only_processor()

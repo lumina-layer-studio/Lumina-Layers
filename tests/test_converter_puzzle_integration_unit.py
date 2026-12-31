@@ -1809,7 +1809,8 @@ def test_relief_frame_uses_only_printed_puzzle_cells(puzzle_harness, tmp_path, m
     assert len(colors) == len(rings) == 2
     expected = set(range(5, 10)) | (set() if sample == "peak" else set(range(25, 30)))
     assert set.union(*colors) == expected
-    assert rings == [expected, expected]
+    # Each piece's ring follows the edge heights printed on that piece.
+    assert sorted(map(sorted, rings)) == sorted(map(sorted, colors))
     assert scene.bounds[1, 2] == pytest.approx(.8 if sample == "peak" else 2.4)
 
 
@@ -1938,8 +1939,11 @@ def test_puzzle_outline_matches_worker_grid_across_pixel_and_half_cell_widths(
             )
 
     assert len(outline_layers_by_piece) == 2
-    expected_outline = (set(range(5, 10)) | set(range(25, 30))) if enable_relief else set(range(0, 5))
-    assert outline_layers_by_piece == [expected_outline, expected_outline]
+    if enable_relief:
+        # Only the right piece carries the raised edge.
+        assert sorted(outline_layers_by_piece, key=len) == [set(range(5, 10)), set(range(5, 10)) | set(range(25, 30))]
+    else:
+        assert outline_layers_by_piece == [set(range(0, 5)), set(range(0, 5))]
 
     for layer_idx in range(total_layers):
         z = (layer_idx + 0.5) * 0.08

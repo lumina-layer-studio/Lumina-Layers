@@ -1,5 +1,5 @@
 import { backingThicknessMm } from "../utils/printLayers";
-import { displayFrameBands, type OutlineFrame } from "../stores/converter/useOutlineFrame";
+import { clipSteppedFrame, displayFrameBands, type OutlineFrame } from "../stores/converter/useOutlineFrame";
 import { StrictMode, createElement } from "react";
 import { act, render } from "@testing-library/react";
 import { afterEach, describe, it, expect, vi } from "vitest";
@@ -937,4 +937,22 @@ it("aligns double-sided model and frame on the active 0.10 mm layer grid", () =>
   expect(frame.map(b => [b.zMin, b.zMax])).toEqual([[-0.5, 0], [0, 1], [1, 1.5]]);
   expect(fallback.backingInterval).toEqual({ zMin: 0, zMax: 1 });
   expect(fallback.outlineIntervals).toEqual([{ zMin: -0.5, zMax: 0 }, { zMin: 1, zMax: 1.5 }]);
+});
+
+it("clips each split band of a stepped relief frame at the local height", () => {
+  const frame = {
+    session_id: "frame", editor_content_revision: 1, stepped: true,
+    positions: [0, 0, 0, 0, 1, 0.5, 1, 0, 1], indices: [0, 1, 2],
+    face: "up", total: 40, pitch: 0.1, color_layers: 5,
+    bands: [{ start: 0, stop: 10, owner: "backing" }, { start: 10, stop: 40, owner: "outline" }],
+  } satisfies OutlineFrame;
+  const [base, upper] = displayFrameBands(frame, false).map(band => Array.from(clipSteppedFrame(frame, band)));
+  expect([base[2], base[5], base[8]]).toEqual([0, 1, 1]);
+  expect(upper[5]).toBeCloseTo(1 / 3);
+  expect(upper[8]).toBeCloseTo(1);
+  const view = render(createElement(OutlineFrame3D, {
+    frame, enabled: true, outlineWidth: 1, backingPlateMesh: null, modelMaxZ: 4, separateBacking: true,
+  }));
+  expect(view.container.querySelectorAll("mesh")).toHaveLength(2);
+  view.unmount();
 });

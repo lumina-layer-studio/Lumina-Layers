@@ -176,7 +176,10 @@ class BaseMesher(ABC):
         spans = [(int(edges[a]), int(edges[b + 1]), mask) for a, b, mask in groups]
         bands = [b for b in frame.bands if b.owner == "backing"] if frame.ring.any() else []
         cuts = sorted({z for a, b, _ in spans for z in (a, b)} |
-                      {z for band in bands for z in (band.start, band.stop)})
+                      {z for band in bands for z in (band.start, band.stop)} |
+                      ({int(z) for z in np.unique(frame.tops[frame.ring])
+                        if any(band.start < z < band.stop for band in bands)}
+                       if frame.tops is not None else set()))
         if not cuts:
             return None
         volume = np.zeros((len(cuts) - 1, *frame.ring.shape), dtype=bool)
@@ -185,7 +188,11 @@ class BaseMesher(ABC):
         for start, stop, mask in spans:
             volume[index[start]:index[stop], p:p + height_px, p:p + mask.shape[1]] = mask & frame.body
         for band in bands:
-            volume[index[band.start]:index[band.stop]] |= frame.ring
+            if frame.tops is None:
+                volume[index[band.start]:index[band.stop]] |= frame.ring
+            else:
+                for i in range(index[band.start], index[band.stop]):
+                    volume[i] |= frame.tops > cuts[i]
         mesh = build_labeled_surface_mesh(
             volume, material_id=True, height_px=frame.ring.shape[0], z_edges=np.asarray(cuts) - cuts[0],
         )

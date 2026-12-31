@@ -20,6 +20,8 @@ class RasterFrame:
     ring: np.ndarray
     pad: int
     bands: tuple[FrameBand, ...]
+    # Per-column top layer on the padded grid for relief frames; None is uniform.
+    tops: np.ndarray | None = None
 
     def mesh(self, owner: str, transform: np.ndarray) -> trimesh.Trimesh | None:
         active = [b for b in self.bands if b.owner == owner]
@@ -27,11 +29,21 @@ class RasterFrame:
             return None
         start = active[0].start
         bands = [b for b in self.bands if start <= b.start < active[-1].stop]
-        planes = np.zeros((len(bands), *self.ring.shape), dtype=bool)
-        for plane, band in zip(planes, bands):
-            if band.owner == owner:
-                plane[:] = self.ring
-        edges = np.array([0, *(b.stop - start for b in bands)])
+        if self.tops is None:
+            planes = np.zeros((len(bands), *self.ring.shape), dtype=bool)
+            for plane, band in zip(planes, bands):
+                if band.owner == owner:
+                    plane[:] = self.ring
+            edges = np.array([0, *(b.stop - start for b in bands)])
+        else:
+            cuts = np.union1d([start, *(b.stop for b in bands)], np.unique(self.tops[self.ring]))
+            cuts = cuts[(cuts >= start) & (cuts <= bands[-1].stop)]
+            stops = np.array([b.stop for b in bands])
+            planes = np.zeros((len(cuts) - 1, *self.ring.shape), dtype=bool)
+            for plane, z in zip(planes, cuts):
+                if bands[np.searchsorted(stops, z, side="right")].owner == owner:
+                    plane[:] = self.tops > z
+            edges = cuts - start
         mesh = build_labeled_surface_mesh(planes, material_id=True, height_px=self.ring.shape[0], z_edges=edges)
         if mesh is None:
             raise ValueError(f"Could not build {owner} frame")
@@ -75,6 +87,22 @@ def raster_frame_bands(ctx: dict, body: np.ndarray) -> tuple[FrameBand, ...]:
         first, last = meta.get("backing_z_range", (0, -1))
         faces = [(a, b) for a, b in ((0, first), (last + 1, total)) if a < b]
     return plan_frame_layers(total, faces, through=through)
+
+
+def propagate_relief_tops(tops: np.ndarray) -> np.ndarray:
+    """Give every empty column the top layer of its nearest occupied column."""
+    from scipy.ndimage import distance_transform_edt
+
+    nearest = distance_transform_edt(tops <= 0, return_distances=False, return_indices=True)
+    return tops[tuple(nearest)]
+
+
+def local_frame_tops(tops: np.ndarray, ring: np.ndarray, total: int) -> np.ndarray | None:
+    """Resolve relief frame heights, or None when the uniform frame already fits."""
+    if not ring.any() or not (tops > 0).any():
+        return None
+    local = np.where(ring, np.clip(propagate_relief_tops(tops), 1, total), 0).astype(np.int32)
+    return None if (local[ring] == total).all() else local
 
 
 def prepare_raster_frame(ctx: dict, boundary_mask: np.ndarray | None = None) -> RasterFrame:
@@ -124,7 +152,21 @@ def prepare_raster_frame(ctx: dict, boundary_mask: np.ndarray | None = None) -> 
     else:
         padded, envelope = expanded_mask(body, outer, inner)
         ring = envelope & ~padded
-    return RasterFrame(body, ring, pad, raster_frame_bands(ctx, body))
+    bands = raster_frame_bands(ctx, body)
+    tops = None
+    if bands and ctx["backing_metadata"].get("is_relief"):
+        volume = ctx["full_matrix"]
+        edges = ctx.get("voxel_z_edges")
+        if edges is None:
+            edges = range(len(volume) + 1)
+        roof = np.zeros(body.shape, dtype=np.int32)
+        for top, plane in zip(edges[1:], volume):
+            np.copyto(roof, top, where=(plane != -1) & body)
+        tops = local_frame_tops(np.pad(roof, pad), ring, bands[-1].stop)
+        if tops is not None:
+            peak = int(tops.max())
+            bands = tuple(FrameBand(b.start, min(b.stop, peak), b.owner) for b in bands if b.start < peak)
+    return RasterFrame(body, ring, pad, bands, tops)
 
 
 def _cropped_axis_samples(start: int, stop: int, size: int, pad: int) -> np.ndarray:
@@ -184,9 +226,12 @@ def tile_frame_mask(
 def relief_frame_schedule(
     cache: dict, *, thickness: float, pitch: float, heights: dict[str, float] | None,
     grayscale: np.ndarray | None = None, maximum: float | None = None,
-    global_max_height: float | None = None,
+    global_max_height: float | None = None, tops: np.ndarray | None = None,
 ) -> tuple[int, list[tuple[int, int]]] | None:
-    """Return global optical intervals from the committed grid without stacking voxels."""
+    """Return global optical intervals from the committed grid without stacking voxels.
+
+    When given, the tops array receives each column's highest occupied layer.
+    """
     from core.pipeline.s06_voxel_building import relief_columns
     from core.heightmap_loader import HeightmapLoader
 
@@ -208,8 +253,12 @@ def relief_frame_schedule(
         backing_mask=cache.get("backing_mask"), global_max_height=global_max_height,
     )
     occupied = set()
+    if tops is not None:
+        tops[:] = base_top + 1
     for i in range(matrix.shape[2]):
         valid = mask & (matrix[:, :, -(i + 1)] >= 0)
         occupied.update(int(k) + i for k in np.unique(start[valid]))
+        if tops is not None:
+            np.copyto(tops, start + i + 1, where=valid)
     total = max(int(base_top.max(initial=-1)), max(occupied, default=-1)) + 1
     return total, [(k, k + 1) for k in sorted(occupied)]

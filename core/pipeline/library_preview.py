@@ -124,7 +124,7 @@ def _plate(ctx: dict, scene: trimesh.Scene, analysis: VectorAnalysis | None, bac
                 z[plane != -1] = top
             if frame is not None:
                 z = np.pad(z, frame.pad)
-                z[frame.ring] = frame.bands[-1].stop
+                z[frame.ring] = frame.bands[-1].stop if frame.tops is None else frame.tops[frame.ring]
                 box = Image.fromarray(z).getbbox()
                 image = image.crop(box)
                 z = z[box[1]:box[3], box[0]:box[2]]

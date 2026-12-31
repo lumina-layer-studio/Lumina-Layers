@@ -65,4 +65,46 @@ describe("Lumina Umami analytics", () => {
     expect(() => script?.dispatchEvent(new Event("load"))).not.toThrow();
     expect(testWindow.umami.track).toHaveBeenCalledOnce();
   });
+
+  it("flushes queued events when an overlay pre-inserted the tracker script", async () => {
+    configureEnabledAnalytics();
+    const preInserted = document.createElement("script");
+    preInserted.id = "lumina-umami-script";
+    document.head.appendChild(preInserted);
+
+    const { installLuminaUmami, trackLuminaEvent } = await loadAnalyticsModule();
+    installLuminaUmami();
+    trackLuminaEvent("lumina_app_open");
+
+    const track = vi.fn();
+    testWindow.umami = { track };
+    preInserted.dispatchEvent(new Event("load"));
+
+    expect(track).toHaveBeenCalledOnce();
+    expect(track).toHaveBeenCalledWith(
+      "lumina_app_open",
+      expect.objectContaining({ hostname: window.location.hostname }),
+    );
+  });
+
+  it("flushes queued events via bounded retry if window.umami appears after script load", async () => {
+    vi.useFakeTimers();
+    try {
+      configureEnabledAnalytics();
+      const { trackLuminaEvent } = await loadAnalyticsModule();
+      trackLuminaEvent("lumina_app_open");
+
+      const track = vi.fn();
+      testWindow.umami = { track };
+      vi.advanceTimersByTime(300);
+
+      expect(track).toHaveBeenCalledOnce();
+      expect(track).toHaveBeenCalledWith(
+        "lumina_app_open",
+        expect.objectContaining({ hostname: window.location.hostname }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

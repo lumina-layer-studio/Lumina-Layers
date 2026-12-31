@@ -30,6 +30,7 @@ async function fixture(t, platform, mode = "healthy", prepareUserData = () => {}
   const timers = new Set();
   const ipcMain = new EventEmitter();
   const ipcHandlers = new Map();
+  const nativeTheme = { themeSource: "system" };
   let applicationMenu;
   ipcMain.handle = (channel, handler) => { ipcHandlers.set(channel, handler); };
   ipcMain.removeHandler = channel => ipcHandlers.delete(channel);
@@ -101,7 +102,7 @@ async function fixture(t, platform, mode = "healthy", prepareUserData = () => {}
   const modules = {
     electron: {
       shell: { async openExternal(url) { externalUrls.push(url); } },
-      app, BrowserWindow: Window, ipcMain, Menu: { setApplicationMenu(menu) { applicationMenu = menu; }, buildFromTemplate: template => template }, screen,
+      app, BrowserWindow: Window, ipcMain, nativeTheme, Menu: { setApplicationMenu(menu) { applicationMenu = menu; }, buildFromTemplate: template => template }, screen,
       safeStorage: { isEncryptionAvailable() { keychainProbes += 1; return false; } },
       dialog: {
         showErrorBox(...args) { errors.push(args); },
@@ -178,7 +179,7 @@ async function fixture(t, platform, mode = "healthy", prepareUserData = () => {}
     assert.equal(keychainProbes, 0, "macOS startup must never probe safeStorage before Studio opens");
   }
   const mainWindow = () => windows.find(w => w.options.title === "Lumina Studio 2");
-  return { app, children, dialogs, errors, commands, signals, ipcMain, ipcHandlers, mainWindow, externalUrls, healthRequests,
+  return { app, children, dialogs, errors, commands, signals, ipcMain, ipcHandlers, nativeTheme, mainWindow, externalUrls, healthRequests,
     menu: () => applicationMenu,
     portStatePath: path.join(root, "backend-port.json"),
     interfaceScalePath: path.join(root, "interface-scale.json"),
@@ -318,6 +319,23 @@ test("win32 window buttons stay visible but subdued while a modal is open", asyn
 });
 
 for (const platform of ["win32", "darwin", "linux"]) {
+  test(`native popups on ${platform} follow the app theme`, async t => {
+    const f = await fixture(t, platform);
+    await f.healthy();
+    const window = f.mainWindow();
+    const page = { sender: window.webContents, senderFrame: window.webContents.mainFrame };
+    const workshopFrame = { sender: window.webContents, senderFrame: { url: "lumina-workshop://module/" } };
+
+    f.ipcMain.emit("set-titlebar-theme", page, "dark", false);
+    assert.equal(f.nativeTheme.themeSource, "dark");
+    f.ipcMain.emit("set-titlebar-theme", workshopFrame, "light", false);
+    f.ipcMain.emit("set-titlebar-theme", page, "sepia", false);
+    assert.equal(f.nativeTheme.themeSource, "dark");
+    f.ipcMain.emit("set-titlebar-theme", page, "light", false);
+    assert.equal(f.nativeTheme.themeSource, "light");
+    assert.equal((window.overlays ?? []).length, platform === "win32" ? 2 : 0);
+  });
+
   test(`source desktop on ${platform} uses the project Python 3.12 environment before PATH`, async t => {
     const python = path.join(path.dirname(mainPath), "..", ".venv312",
       ...(platform === "win32" ? ["Scripts", "python.exe"] : ["bin", "python"]));

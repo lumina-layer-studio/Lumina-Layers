@@ -973,7 +973,7 @@ def test_worker_generate_large_format_svg_native_applies_coating_to_tile() -> No
 def test_worker_generate_large_format_svg_native_preserves_relief_semantics_per_tile(
     tmp_path,
 ) -> None:
-    """Sample a crossing shape once before slicing it into four tiles."""
+    """Prepare a crossing shape before slicing it into four tiles."""
     from core.vector_engine import VectorProcessor
     from shapely.geometry import box
 

@@ -200,7 +200,7 @@ def test_frame_uses_one_unit_ring_and_committed_recipe_runs(preview, vector):
     assert client.post(path, json=spec).status_code == 422
 
 
-def test_native_outline_samples_shapes_instead_of_intermediate_heightmap_pixels(preview):
+def test_native_outline_follows_intermediate_heightmap_pixels(preview):
     client, store, sid, cache = preview
     cache.update(
         pixel_scale=1., target_width_mm=8.,
@@ -216,8 +216,9 @@ def test_native_outline_samples_shapes_instead_of_intermediate_heightmap_pixels(
         face="up", scale_x=1., scale_y=1., heightmap_max=1.6,
     ))
     assert result.status_code == 200, result.text
-    assert [(b["start"], b["stop"]) for b in result.json()["bands"]
-            if b["owner"] == "outline"] == [(7, 10), (17, 20)]
+    outline = [(b["start"], b["stop"]) for b in result.json()["bands"] if b["owner"] == "outline"]
+    assert outline[0][0] == 7 and outline[-1][1] == 20
+    assert outline[0][1] > 10
 
 
 def test_double_frame_uses_export_grid_for_off_step_backing(preview):

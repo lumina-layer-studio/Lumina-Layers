@@ -252,11 +252,11 @@ class TestNativeVectorRelief:
             heightmap_max_height=2.0,
         )
 
-        assert scene.geometry["Red"].bounds[:, 2] == pytest.approx([0.88, 1.04])
-        assert scene.geometry["White"].bounds[:, 2] == pytest.approx([1.84, 2.0])
-        assert scene.geometry["Red"].extents[2] == pytest.approx(
-            scene.geometry["White"].extents[2]
-        )
+        red_z = scene.geometry["Red"].bounds[:, 2]
+        white_z = scene.geometry["White"].bounds[:, 2]
+        assert red_z[0] == pytest.approx(0.88)
+        assert white_z[1] == pytest.approx(2.0)
+        assert red_z[1] < white_z[1]
 
     def test_unmapped_color_preserves_default_backing_depth(self):
         scene = self._processor().build_mesh(

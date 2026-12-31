@@ -491,3 +491,171 @@ class TestErrorHandling:
         grayscale[5:, :] = 255
         warning = HeightmapLoader._check_contrast(grayscale)
         assert warning is None
+
+
+def test_heightmap_splits_vector_region_across_local_layers(tmp_path):
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+    from core.vector_engine import VectorProcessor
+
+    gray = np.tile(np.linspace(0, 255, 40, dtype=np.uint8), (10, 1))
+    path = tmp_path / "ramp.png"
+    assert cv2.imwrite(str(path), gray)
+    region = box(0, 0, 40, 10)
+    prepared = VectorProcessor.prepare_relief_runs(
+        [{"geometry": region, "recipe": [0, 0, 0, 0, 0], "matched_rgb": (255, 255, 255)}],
+        num_layers=5, layer_h=0.08, num_channels=1, scale_factor=1.0,
+        default_height_mm=1.2, height_mode="heightmap", color_height_map=None,
+        heightmap_path=str(path), heightmap_max_height=4.0, bbox=(0.0, 0.0, 40.0, 10.0),
+    )
+    layers = [item["relief_layers"] for item in prepared]
+    assert len(prepared) > 1
+    assert min(layers) < max(layers)
+    assert unary_union([item["geometry"] for item in prepared]).area == pytest.approx(region.area)
+    assert sum(item["geometry"].area for item in prepared) == pytest.approx(region.area)
+
+
+def test_heightmap_keeps_uniform_vector_region_unsplit(tmp_path):
+    from shapely.geometry import box
+    from core.vector_engine import VectorProcessor
+
+    path = tmp_path / "flat.png"
+    assert cv2.imwrite(str(path), np.full((10, 40), 128, dtype=np.uint8))
+    prepared = VectorProcessor.prepare_relief_runs(
+        [{"geometry": box(0, 0, 40, 10), "recipe": [0, 0, 0, 0, 0], "matched_rgb": (255, 255, 255)}],
+        num_layers=5, layer_h=0.08, num_channels=1, scale_factor=1.0,
+        default_height_mm=1.2, height_mode="heightmap", color_height_map=None,
+        heightmap_path=str(path), heightmap_max_height=4.0, bbox=(0.0, 0.0, 40.0, 10.0),
+    )
+    assert len(prepared) == 1
+    assert prepared[0]["geometry"].area == pytest.approx(400.0)
+
+
+def test_color_relief_keeps_one_height_per_vector_region():
+    from shapely.geometry import box
+    from core.vector_engine import VectorProcessor
+
+    prepared = VectorProcessor.prepare_relief_runs(
+        [{"geometry": box(0, 0, 40, 10), "recipe": [0, 0, 0, 0, 0], "matched_rgb": (255, 255, 255)}],
+        num_layers=5, layer_h=0.08, num_channels=1, scale_factor=1.0,
+        default_height_mm=1.2, height_mode="color", color_height_map={"#ffffff": 2.0},
+        heightmap_path=None, heightmap_max_height=None, bbox=(0.0, 0.0, 40.0, 10.0),
+    )
+    assert len(prepared) == 1
+    assert prepared[0]["relief_layers"] == 25
+
+
+def test_raster_heightmap_white_columns_follow_local_height():
+    from core.pipeline.s06_voxel_building import relief_columns
+
+    height, width = 8, 16
+    matched = np.full((height, width, 3), 255, dtype=np.uint8)
+    material = np.zeros((height, width, 5), dtype=np.int32)
+    mask = np.ones((height, width), dtype=bool)
+    gray = np.tile(np.linspace(0, 255, width), (height, 1)).astype(np.uint8)
+    heights = HeightmapLoader._map_grayscale_to_height(gray, 4.0, 1.2)
+    start, _, backing_z, _, _ = relief_columns(
+        matched, material, mask, {}, 1.2, 0.08, height_matrix=heights,
+    )
+    assert start[:, 0].max() < start[:, -1].min()
+    assert backing_z[:, 0].max() < backing_z[:, -1].min()
+
+
+def test_heightmap_cutouts_keep_high_side_free_of_base_slivers(tmp_path):
+    from shapely.geometry import Point, box
+    from shapely.ops import unary_union
+    from core.vector_engine import VectorProcessor
+
+    width, height = 40.0, 16.0
+    gray = np.tile(np.linspace(0, 255, 80, dtype=np.uint8), (32, 1))
+    path = tmp_path / "cutout-ramp.png"
+    assert cv2.imwrite(str(path), gray)
+    region = box(0, 0, width, height).difference(Point(30.0, 8.0).buffer(3.2, resolution=24))
+    region = region.difference(box(26.0, 1.0, 28.5, 6.5))
+    prepared = VectorProcessor.prepare_relief_runs(
+        [{"geometry": region, "recipe": [0, 0, 0, 0, 0], "matched_rgb": (255, 255, 255)}],
+        num_layers=5, layer_h=0.08, num_channels=1, scale_factor=1.0,
+        default_height_mm=1.2, height_mode="heightmap", color_height_map=None,
+        heightmap_path=str(path), heightmap_max_height=4.0, bbox=(0.0, 0.0, width, height),
+    )
+    layers = [item["relief_layers"] for item in prepared]
+    lowest = min(layers)
+    high_side = box(24.0, 0.0, width, height)
+    slivers = [
+        item for item in prepared
+        if item["relief_layers"] == lowest and item["geometry"].intersects(high_side)
+        and item["geometry"].intersection(high_side).area > 1e-6
+    ]
+    assert len(prepared) > 1
+    assert lowest < max(layers)
+    assert slivers == []
+    assert unary_union([item["geometry"] for item in prepared]).area == pytest.approx(region.area)
+    probes = (Point(33.5, 8.0), Point(30.0, 11.5), Point(34.0, 4.0), Point(36.0, 8.0))
+    for probe in probes:
+        owner = next(item for item in prepared if item["geometry"].buffer(1e-6).contains(probe))
+        assert owner["relief_layers"] > lowest
+
+
+def test_heightmap_split_print_regions_stay_disjoint_on_shared_grid(tmp_path):
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+    from core.svg_coordinate_domain import PRINT_GRID_KEY, SvgCoordinateDomain, project_print_regions
+    from core.vector_engine import VectorAnalysis, VectorProcessor
+    from core.vector_large_format import VectorAnalysisTiler
+
+    gray = np.tile(np.linspace(0, 255, 40, dtype=np.uint8), (20, 1))
+    path = tmp_path / "split-grid.png"
+    assert cv2.imwrite(str(path), gray)
+    left = box(0, 0, 20, 20)
+    right = box(20, 0, 40, 20)
+    scale_factor = 1.0
+    grid_mm = 0.05
+    projected = project_print_regions(
+        [left, right], mm_per_unit=scale_factor, grid_mm=grid_mm,
+    )
+    shapes = [
+        {
+            "geometry": left, "print_geometry": projected[0], PRINT_GRID_KEY: grid_mm,
+            "recipe": [0, 0, 0, 0, 0], "matched_rgb": (255, 255, 255),
+        },
+        {
+            "geometry": right, "print_geometry": projected[1], PRINT_GRID_KEY: grid_mm,
+            "recipe": [0, 0, 0, 0, 0], "matched_rgb": (220, 40, 40),
+        },
+    ]
+    prepared = VectorProcessor.prepare_relief_runs(
+        shapes, num_layers=5, layer_h=0.08, num_channels=1, scale_factor=scale_factor,
+        default_height_mm=1.2, height_mode="heightmap", color_height_map=None,
+        heightmap_path=str(path), heightmap_max_height=4.0, bbox=(0.0, 0.0, 40.0, 20.0),
+    )
+    assert len(prepared) > 2
+    assert all(PRINT_GRID_KEY in item and "print_geometry" in item for item in prepared)
+    print_parts = [item["print_geometry"] for item in prepared]
+    source_parts = [item["geometry"] for item in prepared]
+    for index, left_geom in enumerate(print_parts):
+        for right_geom in print_parts[index + 1:]:
+            assert left_geom.intersection(right_geom).area == pytest.approx(0.0)
+    for index, left_geom in enumerate(source_parts):
+        for right_geom in source_parts[index + 1:]:
+            assert left_geom.intersection(right_geom).area == pytest.approx(0.0)
+    assert unary_union(source_parts).area == pytest.approx(800.0)
+
+    domain = SvgCoordinateDomain(1.0, 1.0, (0.0, 0.0, 40.0, 20.0))
+    analysis = VectorAnalysis(
+        shape_data=[{"poly": geom} for geom in source_parts],
+        clipped_shapes=[{"geometry": geom} for geom in source_parts],
+        matched_shapes=prepared, silhouette=box(0, 0, 40, 20),
+        scale_factor=scale_factor, bbox=(0.0, 0.0, 40.0, 20.0), color_conf={},
+        slot_names=["White"], num_channels=1, num_layers=5,
+        preview_colors={0: (255, 255, 255, 255)}, svg_coordinate_domain=domain,
+    )
+    tiles = list(VectorAnalysisTiler(analysis, 40.0, 20.0, 20.0, 20.0).iter_tiles())
+    assert len(tiles) == 2
+    for tile in tiles:
+        tile_prints = [
+            item["print_geometry"] for item in tile.analysis.matched_shapes
+            if item.get("print_geometry") is not None and not item["print_geometry"].is_empty
+        ]
+        for index, left_geom in enumerate(tile_prints):
+            for right_geom in tile_prints[index + 1:]:
+                assert left_geom.intersection(right_geom).area == pytest.approx(0.0)

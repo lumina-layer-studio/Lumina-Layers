@@ -140,7 +140,7 @@ def build_outline_preview(
     count = max(1, round(optical / pitch))
     if heights or gray is not None:
         tops = np.zeros(np.shape(cache["mask_solid"]), dtype=np.int32)
-    if tops is not None and cache.get("vector_relief_points") is not None:
+    if tops is not None and cache.get("vector_relief_points") is not None and gray is None:
         bands, tops = _native_relief_bands(
             cache, gray, heights, heightmap_max, pitch, backing, cache["target_width_mm"] * scale_x,
         )

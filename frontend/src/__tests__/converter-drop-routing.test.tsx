@@ -45,8 +45,8 @@ vi.mock("../api/converter", async () => {
  * 最小化测试挂载点，镜像 WidgetWorkspace 在转换页层级挂载钩子的方式。
  * 这里完全不渲染任何 dock 面板——正是用户隐藏全部面板后的情形。
  */
-function DropRoutingHarness() {
-  const { dropImportIntent } = useConverterDropRouting();
+function DropRoutingHarness({ importPlateImages }: { importPlateImages?: (files: File[]) => Promise<unknown> } = {}) {
+  const { dropImportIntent } = useConverterDropRouting(importPlateImages);
   return <ConverterDropIntentBanner intent={dropImportIntent} />;
 }
 
@@ -115,6 +115,16 @@ afterEach(() => {
 });
 
 describe("useConverterDropRouting", () => {
+  it("routes multiple images to the Studio importer when supplied", async () => {
+    const importPlateImages = vi.fn(async (_files: File[]) => undefined);
+    const a = new File(["img"], "a.png", { type: "image/png" });
+    const b = new File(["img"], "b.svg", { type: "image/svg+xml" });
+    render(<DropRoutingHarness importPlateImages={importPlateImages} />);
+    fireEvent.drop(window, { dataTransfer: { files: [a, b], types: ["Files"] } });
+    await waitFor(() => expect(importPlateImages).toHaveBeenCalledWith([a,b]));
+    expect(useConverterStore.getState().imageFile).toBeNull();
+  });
+
   it("routes a model drop to uploadModelSurfaceFile while every widget is hidden", async () => {
     const file = new File(["solid"], "pegboard.STL", {
       type: "application/octet-stream",

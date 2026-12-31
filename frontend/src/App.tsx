@@ -9,6 +9,7 @@ import { useVectorPreviewRenderer } from "./hooks/useVectorPreviewRenderer";
 import { useAnnouncement } from "./hooks/useAnnouncement";
 import { usePuzzleLayoutPreview } from "./hooks/usePuzzleLayoutPreview";
 import { useSessionLease } from "./hooks/useSessionLease";
+import { usePlateSessionLease } from "./hooks/usePlateSessionLease";
 import { useColorcheckerArtifactLease } from "./hooks/useColorcheckerArtifactLease";
 import { useActionHistoryBootstrap } from "./hooks/useActionHistoryBootstrap";
 import { useReproMode } from "./hooks/useReproMode";
@@ -32,8 +33,9 @@ import { useProjectSessionStore } from "./stores/projectSessionStore";
 import { LanguageToggle } from "./components/LanguageToggle";
 import { ThemeToggle } from "./components/ThemeToggle";
 import { TutorialHost } from "./components/tutorial/TutorialHost";
+import StudioWorkspacePage from "./studio/StudioWorkspacePage";
+import StudioProjectToolbar from "./studio/ProjectToolbar";
 import { useTutorialStore } from "./stores/tutorialStore";
-import { WidgetWorkspace } from "./components/widget/WidgetWorkspace";
 import { useWidgetStore, WIDGET_REGISTRY, widgetsForTab, CONVERTER_SUB_TAB_WIDGET_MAP } from "./stores/widgetStore";
 import TabNavBar, { hasSubTabs, isWorkshopPluginTab } from "./components/widget/TabNavBar";
 import SubTabBar from "./components/widget/SubTabBar";
@@ -225,6 +227,7 @@ function AppContent({ connected, feedbackUploadEnabled }: {
   const singleStageSessionId = useSingleStageStore((s) => s.sessionId);
   const expireConverterSession = useConverterStore((s) => s.expireSession);
   useSessionLease(converterSessionId, "converter", converterKeepFileIds, expireConverterSession);
+  usePlateSessionLease(converterSessionId);
   useSessionLease(singleStageSessionId, "single_stage");
   useActionHistoryBootstrap();
   useAutoPreview();
@@ -552,7 +555,7 @@ function AppContent({ connected, feedbackUploadEnabled }: {
           ref={headerToolsRef}
           className="desktop-titlebar-controls col-start-3 row-start-1 flex w-max items-center gap-2 justify-self-end"
         >
-          <WidgetToggles />
+          {activeTab !== "converter" && <WidgetToggles />}
           <HeaderMenu
             backendStatus={connected === null ? "checking" : connected ? "ok" : "fail"}
             reproTicketId={reproMode.enabled ? reproMode.ticketId : null}
@@ -582,7 +585,7 @@ function AppContent({ connected, feedbackUploadEnabled }: {
           headerNavAlignment === "left"
             ? { paddingLeft: headerNavFit.primaryTabsInsetPx }
             : { paddingLeft: headerNavFit.paddingLeft, paddingRight: headerNavFit.paddingRight }
-        }>{subTabNavigation}</ProjectWorkspace>
+        }>{activeTab === "converter" ? <StudioProjectToolbar inline /> : subTabNavigation}</ProjectWorkspace>
       </div>}
 
       <main inert={backgroundInert || projectOpening} aria-hidden={backgroundInert || undefined} aria-busy={projectOpening || undefined}
@@ -603,10 +606,10 @@ function AppContent({ connected, feedbackUploadEnabled }: {
         )}
 
         <div className="relative min-h-0 flex-1">
-        {/* Converter: WidgetWorkspace + Scene3D */}
+        {/* Converter: StudioWorkspacePage (multi-object plate) + Scene3D */}
         {activeTab === 'converter' && (
           <div className="h-full min-h-0">
-            <WidgetWorkspace>
+            <StudioWorkspacePage hideToolbar={!reproMode.enabled}>
               <LazyDomainBoundary
                 domain="converter3d"
                 resetKey={activeTab}
@@ -617,7 +620,7 @@ function AppContent({ connected, feedbackUploadEnabled }: {
               >
                 <LazyScene3D deferInitialization={deferredConverterEntry !== null} suspended={infoOpen} />
               </LazyDomainBoundary>
-            </WidgetWorkspace>
+            </StudioWorkspacePage>
           </div>
         )}
 

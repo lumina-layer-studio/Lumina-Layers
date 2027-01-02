@@ -26,6 +26,22 @@ const colorModeOptions = Object.values(CalibrationColorMode).map((v) => ({
   value: v,
 }));
 
+function successMessage(mode: CalibrationColorMode, full: boolean, message: string, t: (key: string) => string) {
+  const key = {
+    [CalibrationColorMode.BW]: "cal_ready_bw",
+    [CalibrationColorMode.FOUR_COLOR_CMYW]: "cal_ready_cmyw",
+    [CalibrationColorMode.FOUR_COLOR_RYBW]: "cal_ready_rybw",
+    [CalibrationColorMode.SIX_COLOR]: "cal_ready_cmywgk",
+    [CalibrationColorMode.SIX_COLOR_RYBW]: "cal_ready_rybwgk",
+    [CalibrationColorMode.FIVE_COLOR_EXT]: "cal_ready_5_ext",
+    [CalibrationColorMode.EIGHT_COLOR]: full ? "cal_ready_8_full" : "cal_ready_8",
+  }[mode];
+  if (!key) return message;
+  // The server reports the finished width only in the BW and six-color messages.
+  const width = message.match(/([0-9]+(?:\.[0-9]+)?)\s*mm\b/)?.[1];
+  return t(key) + (width ? t("cal_ready_width").replace("{width}", width) : "");
+}
+
 export default function CalibrationPanel() {
   const { t } = useI18n();
   const workspace = useWorkspaceMode();
@@ -165,8 +181,8 @@ export default function CalibrationPanel() {
 
 
             <SlicerSelector
-              threemfDiskPath={threemfDiskPath}
-              downloadUrl={downloadUrl}
+              threemfDiskPath={lastSubmittedWorkflow === "single-stage" ? null : threemfDiskPath}
+              downloadUrl={lastSubmittedWorkflow === "single-stage" ? null : downloadUrl}
               canSubmit={!isLoading}
               largeFormat={exportsZipPackage}
               onAutoGenerate={async (onGenerated) => {
@@ -181,7 +197,7 @@ export default function CalibrationPanel() {
         <div className={desktopSecondaryColumnClass}>
           {lastSubmittedWorkflow === "legacy" && statusMessage && (
             <StatusBanner data-testid="status-message" tone="success">
-              {statusMessage}
+              {successMessage(color_mode, eight_color_full_export, statusMessage, t)}
             </StatusBanner>
           )}
 
@@ -206,7 +222,7 @@ export default function CalibrationPanel() {
           {lastSubmittedWorkflow === "legacy" && downloadUrl && exportsZipPackage && (
             <section className={`${resolveSectionCardClass(workspace.mode)} flex flex-col gap-3`}>
               <div>
-                <h3 className="text-base font-semibold text-slate-900 dark:text-slate-50">{t("cal_download")}</h3>
+                <h3 className="text-base font-semibold text-slate-900 dark:text-slate-50">{t("cal_download_zip")}</h3>
                 <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{t("cal_status")}</p>
               </div>
               <div className="flex flex-col gap-3 sm:flex-row">
@@ -216,7 +232,7 @@ export default function CalibrationPanel() {
                   download
                   className="inline-flex min-h-11 items-center justify-center rounded-2xl bg-blue-600 px-4 py-2.5 text-sm font-medium text-white shadow-[var(--shadow-control-hover)] transition-colors hover:bg-blue-700"
                 >
-                  {t("cal_download_3mf")}
+                  {t("cal_download_zip")}
                 </a>
               </div>
             </section>

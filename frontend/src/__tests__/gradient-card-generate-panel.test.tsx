@@ -36,8 +36,12 @@ beforeEach(() => {
 describe("GradientCardGeneratePanel", () => {
   it("carries the entered identity into extraction after printing", () => {
     useSingleStageStore.setState({ materialName: "", materialBrand: "" });
-    useCalibrationStore.setState({ lastSubmittedWorkflow: "single-stage", downloadUrl: "/api/files/kit.zip" });
+    useCalibrationStore.setState({
+      lastSubmittedWorkflow: "single-stage", downloadUrl: "/api/files/kit.zip",
+      statusMessage: "Single-stage shared 3MF packaged into kit zip.",
+    });
     render(<GradientCardGeneratePanel />);
+    expect(screen.getByTestId("status-message")).toHaveTextContent("梯度卡已生成，打印文件已打包。");
     fireEvent.change(screen.getByPlaceholderText("系列、颜色或色号（可稍后补充）"), { target: { value: "PLA Basic 蓝 101" } });
     fireEvent.change(screen.getByRole("textbox", { name: "品牌（可选）" }), { target: { value: "Test Brand" } });
     fireEvent.click(screen.getByRole("button", { name: "拍好照片后去提取" }));

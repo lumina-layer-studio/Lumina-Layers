@@ -883,13 +883,15 @@ class TestRouterEndpoints:
         mock_copy.assert_not_called()
         mock_launch.assert_not_called()
 
+    @pytest.mark.parametrize("suffix", [".txt", ".exe", ".zip", ".ZIP"])
     def test_launch_rejects_non_3mf_inside_output(
         self,
         tmp_path,
         monkeypatch,
+        suffix,
     ):
         output_root = _configure_slicer_output(monkeypatch, tmp_path)
-        f = output_root / "probe.txt"
+        f = output_root / f"probe{suffix}"
         f.write_text("NOT_A_3MF_SENTINEL")
         launch_copy = output_root / "temp" / "probe_launch.txt"
         mock_slicers = [
@@ -914,6 +916,10 @@ class TestRouterEndpoints:
 
         assert resp.status_code == 400
         assert resp.json()["status"] == "error"
+        if suffix.lower() == ".zip":
+            assert "请先下载解压后再打开其中的 3MF 文件" in resp.json()["message"]
+        else:
+            assert resp.json()["message"] == "仅支持打开 Lumina 生成的 3MF 文件"
         mock_copy.assert_not_called()
         mock_launch.assert_not_called()
 

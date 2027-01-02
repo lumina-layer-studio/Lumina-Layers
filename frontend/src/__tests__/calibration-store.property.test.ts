@@ -367,6 +367,29 @@ describe("Feature: calibration-tab-integration, Property 6: API 请求载荷与 
     vi.restoreAllMocks();
   });
 
+  it("invalidates only changed parameters and ignores late results", async () => {
+    const store = useCalibrationStore.getState();
+    store.setColorMode(CalibrationColorMode.EIGHT_COLOR);
+    for (const change of [
+      () => store.setBlockSize(6), () => store.setGap(1),
+      () => store.setBackingThickness(1.6), () => store.setEightColorFullExport(true),
+    ]) {
+      useCalibrationStore.setState({ downloadUrl: "/kit.zip", warnings: ["old"], error: "old" });
+      change();
+      expect(useCalibrationStore.getState()).toMatchObject({ downloadUrl: null, warnings: [], error: null });
+      useCalibrationStore.setState({ downloadUrl: "/new.zip" });
+      change();
+      expect(useCalibrationStore.getState().downloadUrl).toBe("/new.zip");
+    }
+    mockCalibrationGenerate.mockResolvedValueOnce({
+      status: "ok", message: "old", download_url: "/old.zip", preview_url: null, layer_urls: null,
+    });
+    const pending = store.submitLegacyGenerate();
+    store.setGap(1.2);
+    expect(await pending).toBeNull();
+    expect(useCalibrationStore.getState()).toMatchObject({ isLoading: false, downloadUrl: null });
+  });
+
   const arbValidCalibrationState = fc.record({
     color_mode: arbCalibrationColorMode,
     block_size: fc.double({
@@ -596,6 +619,13 @@ describe("Feature: calibration-tab-integration, Property 6: API 请求载荷与 
       mockGenerateSingleStageKit.mock.calls[
         mockGenerateSingleStageKit.mock.calls.length - 1
       ][0];
+    useCalibrationStore.setState({ workflow: "legacy" });
+    const store = useCalibrationStore.getState();
+    store.setGap(1);
+    store.setSingleStageLayerHeightMm(0.1);
+    expect(useCalibrationStore.getState().downloadUrl).toBe("/test.zip");
+    store.setSingleStageLayerHeightMm(0.08);
+    expect(useCalibrationStore.getState()).toMatchObject({ downloadUrl: null, manifestUrl: null, singleStageJobs: [] });
     expect(callArgs.layer_height_mm).toBe(0.1);
     expect(callArgs.printer_id).toBe("bambu-p1s");
     expect(callArgs.slicer).toBe("OrcaSlicer");

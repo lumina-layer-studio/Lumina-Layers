@@ -125,9 +125,8 @@ export interface CalibrationActions {
   clearError: () => void;
 }
 
-const DEFAULT_STATE: CalibrationState = {
+const DEFAULT_PARAMETERS = {
   workflow: "legacy",
-  lastSubmittedWorkflow: null,
   color_mode: CalibrationColorModeEnum.FOUR_COLOR_RYBW,
   block_size: 5,
   gap: 0.84,
@@ -137,6 +136,10 @@ const DEFAULT_STATE: CalibrationState = {
   substrateDisplayName: "White",
   materialDefault: "PLA Basic",
   singleStageLayerHeightMm: 0.08,
+} as const;
+
+const EMPTY_RESULT = {
+  lastSubmittedWorkflow: null,
   isLoading: false,
   error: null,
   downloadUrl: null,
@@ -150,58 +153,53 @@ const DEFAULT_STATE: CalibrationState = {
   singleStageJobs: [],
 };
 
+function updateParameters(workflow: CalibrationWorkflow, changes: Partial<CalibrationState>) {
+  return (state: CalibrationState) => {
+    const keys = Object.keys(changes) as (keyof CalibrationState)[];
+    if (keys.every((key) => state[key] === changes[key])) return state;
+    // Both panels submit directly, without necessarily changing workflow first.
+    const owner = state.lastSubmittedWorkflow ?? state.workflow;
+    if (!changes.workflow && owner !== workflow) return changes;
+    calibrationGenerateSequence += 1;
+    return { ...changes, ...EMPTY_RESULT };
+  };
+}
+
 export const useCalibrationStore = create<
   CalibrationState & CalibrationActions
 >((set, get) => ({
-  ...DEFAULT_STATE,
+  ...DEFAULT_PARAMETERS,
+  ...EMPTY_RESULT,
 
   setWorkflow: (workflow: CalibrationWorkflow) =>
-    set({
-      workflow,
-      downloadUrl: null,
-      threemfDiskPath: null,
-      previewImageUrl: null,
-      layerImageUrls: null,
-      manifestUrl: null,
-      singleStageJobs: [],
-      statusMessage: null,
-      warnings: [],
-      error: null,
-    }),
+    set(updateParameters(workflow, { workflow })),
 
-  setColorMode: (mode: CalibrationColorMode) =>
-    set((state) => ({
+  setColorMode: (mode) =>
+    set(updateParameters("legacy", {
       color_mode: mode,
-      eight_color_full_export:
-        mode === CalibrationColorModeEnum.EIGHT_COLOR
-          ? state.eight_color_full_export
-          : false,
+      eight_color_full_export: mode === CalibrationColorModeEnum.EIGHT_COLOR && get().eight_color_full_export,
     })),
 
-  setBlockSize: (size: number) => set({ block_size: clampValue(size, 3, 10) }),
+  setBlockSize: (size) => set(updateParameters("legacy", { block_size: clampValue(size, 3, 10) })),
 
-  setGap: (gap: number) => set({ gap: clampValue(gap, 0.4, 2.0) }),
+  setGap: (gap) => set(updateParameters("legacy", { gap: clampValue(gap, 0.4, 2.0) })),
 
-  setBackingThickness: (thickness: number) =>
-    set({
-      backing_thickness: clampValue(
-        thickness,
-        BACKING_THICKNESS_MIN_MM,
-        BACKING_THICKNESS_MAX_MM,
-      ),
-    }),
+  setBackingThickness: (thickness) =>
+    set(updateParameters("legacy", {
+      backing_thickness: clampValue(thickness, BACKING_THICKNESS_MIN_MM, BACKING_THICKNESS_MAX_MM),
+    })),
 
-  setEightColorFullExport: (enabled: boolean) =>
-    set({ eight_color_full_export: enabled }),
+  setEightColorFullExport: (enabled) =>
+    set(updateParameters("legacy", { eight_color_full_export: enabled })),
 
-  setSubstrateId: (value: string) => set({ substrateId: value }),
+  setSubstrateId: (value) => set(updateParameters("single-stage", { substrateId: value })),
 
-  setSubstrateDisplayName: (value: string) =>
-    set({ substrateDisplayName: value }),
+  setSubstrateDisplayName: (value) =>
+    set(updateParameters("single-stage", { substrateDisplayName: value })),
 
-  setMaterialDefault: (value: string) => set({ materialDefault: value }),
-  setSingleStageLayerHeightMm: (value: number) =>
-    set({ singleStageLayerHeightMm: normalizeSingleStageLayerHeight(value) }),
+  setMaterialDefault: (value) => set(updateParameters("single-stage", { materialDefault: value })),
+  setSingleStageLayerHeightMm: (value) =>
+    set(updateParameters("single-stage", { singleStageLayerHeightMm: normalizeSingleStageLayerHeight(value) })),
 
   submitLegacyGenerate: async () => {
     const state = get();
@@ -224,7 +222,10 @@ export const useCalibrationStore = create<
       );
     };
     // Warnings stay with the downloadable artifact until a result replaces it.
-    set({ isLoading: true, error: null, lastSubmittedWorkflow: "legacy" });
+    set({
+      ...(state.lastSubmittedWorkflow === "single-stage" && EMPTY_RESULT),
+      isLoading: true, error: null, lastSubmittedWorkflow: "legacy",
+    });
     try {
       const response = await calibrationGenerate({
         color_mode: state.color_mode,
@@ -285,6 +286,7 @@ export const useCalibrationStore = create<
       );
     };
     set({
+      ...(state.lastSubmittedWorkflow === "legacy" && EMPTY_RESULT),
       isLoading: true,
       error: null,
       lastSubmittedWorkflow: "single-stage",

@@ -165,8 +165,8 @@ export default function CalibrationPanel() {
 
 
             <SlicerSelector
-              threemfDiskPath={threemfDiskPath}
-              downloadUrl={downloadUrl}
+              threemfDiskPath={lastSubmittedWorkflow === "single-stage" ? null : threemfDiskPath}
+              downloadUrl={lastSubmittedWorkflow === "single-stage" ? null : downloadUrl}
               canSubmit={!isLoading}
               largeFormat={exportsZipPackage}
               onAutoGenerate={async (onGenerated) => {

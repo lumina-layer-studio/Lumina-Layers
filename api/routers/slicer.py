@@ -118,6 +118,8 @@ def resolve_output_artifact_path(
     real_output_dir = os.path.realpath(OUTPUT_DIR)
     suffix = os.path.splitext(real_source_path)[1].lower()
     if suffix not in allowed_suffixes:
+        if suffix == ".zip" and allowed_suffixes == _ALLOWED_SLICER_LAUNCH_SUFFIXES:
+            return None, "压缩包（ZIP）不能直接在切片软件中打开，请先下载解压后再打开其中的 3MF 文件"
         return None, invalid_suffix_message
     try:
         if os.path.commonpath([real_output_dir, real_source_path]) != real_output_dir:

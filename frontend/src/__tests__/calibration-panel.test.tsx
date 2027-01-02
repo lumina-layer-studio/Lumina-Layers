@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 
+import * as i18n from "../i18n/context";
+import { translations } from "../i18n/translations";
 import CalibrationPanel from "../components/CalibrationPanel";
 import { CalibrationColorMode } from "../api/types";
 import { useCalibrationStore } from "../stores/calibrationStore";
@@ -165,13 +167,52 @@ describe("CalibrationPanel", () => {
     expect(errorEl).toHaveTextContent("网络连接失败");
   });
 
-  it("shows status message when statusMessage is set", () => {
-    useCalibrationStore.setState({ statusMessage: "校准板生成成功" });
-    render(<CalibrationPanel />);
+  it.each([
+    [CalibrationColorMode.BW, false, "白、黑", "white and black"],
+    [CalibrationColorMode.FOUR_COLOR_RYBW, false, "白、红、黄、蓝", "White, red, yellow and blue"],
+    [CalibrationColorMode.FOUR_COLOR_CMYW, false, "白、青、品红、黄", "White, cyan, magenta and yellow"],
+    [CalibrationColorMode.SIX_COLOR, false, "白、青、品红、绿、黄、黑", "white, cyan, magenta, green, yellow and black"],
+    [CalibrationColorMode.SIX_COLOR_RYBW, false, "白、红、黄、蓝、绿、黑", "white, red, yellow, blue, green and black"],
+    [CalibrationColorMode.FIVE_COLOR_EXT, false, "5 色扩展", "Extended 5-color"],
+    [CalibrationColorMode.EIGHT_COLOR, false, "第 1、2 页及数据清单", "pages 1 and 2"],
+    [CalibrationColorMode.EIGHT_COLOR, true, "全部页面及数据清单", "all pages"],
+  ] as const)("localizes %s (full export: %s) on language change", (mode, full, zh, en) => {
+    const zip = mode === CalibrationColorMode.EIGHT_COLOR || mode === CalibrationColorMode.FIVE_COLOR_EXT;
+    const bw = mode === CalibrationColorMode.BW;
+    useCalibrationStore.setState({
+      color_mode: mode, eight_color_full_export: full, downloadUrl: zip ? "/kit.zip" : "/board.3mf",
+      statusMessage: bw ? "尺寸：55.8mm | 颜色：White, Black" : "[OK] 校准板 Generated! White",
+    });
+    const { rerender } = render(<CalibrationPanel />);
+    const banner = screen.getByTestId("status-message");
+    expect(banner).toHaveTextContent(zh);
+    expect(banner).not.toHaveTextContent(/[a-z]/i);
+    if (bw) expect(banner).toHaveTextContent("55.8 毫米");
+    if (zip) {
+      expect(screen.getByRole("heading", { name: "下载压缩包" })).toBeInTheDocument();
+      expect(screen.getByTestId("download-link")).toHaveTextContent("下载压缩包");
+    }
+    const context = vi.spyOn(i18n, "useI18n").mockReturnValue({
+      lang: "en", t: (key) => translations[key]?.en ?? key,
+    });
+    try {
+      rerender(<CalibrationPanel />);
+      expect(banner).toHaveTextContent(en);
+      expect(banner).not.toHaveTextContent(/\p{Script=Han}|\[OK\]/u);
+      if (bw) expect(banner).toHaveTextContent("55.8 mm");
+      if (zip) {
+        expect(screen.getByRole("heading", { name: "Download ZIP" })).toBeInTheDocument();
+        expect(screen.getByTestId("download-link")).toHaveTextContent("Download ZIP");
+      }
+    } finally {
+      context.mockRestore();
+    }
+  });
 
-    const statusEl = screen.getByTestId("status-message");
-    expect(statusEl).toBeInTheDocument();
-    expect(statusEl).toHaveTextContent("校准板生成成功");
+  it("keeps the server message for an unknown mode", () => {
+    useCalibrationStore.setState({ color_mode: "future" as CalibrationColorMode, statusMessage: "校准板生成成功" });
+    render(<CalibrationPanel />);
+    expect(screen.getByTestId("status-message")).toHaveTextContent("校准板生成成功");
   });
 
   it("passes a generated 3MF disk path to the slicer selector", () => {

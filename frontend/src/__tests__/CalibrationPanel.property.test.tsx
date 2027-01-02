@@ -73,7 +73,7 @@ it.each([CalibrationColorMode.EIGHT_COLOR, CalibrationColorMode.FIVE_COLOR_EXT])
       });
       await useCalibrationStore.getState().submitLegacyGenerate();
       render(<CalibrationPanel />);
-      expect(screen.getByRole("link", { name: "下载校准文件" })).toHaveAttribute("href", "/api/files/kit.zip");
+      expect(screen.getByRole("link", { name: "下载压缩包" })).toHaveAttribute("href", "/api/files/kit.zip");
       fireEvent.click(screen.getByRole("combobox"));
       fireEvent.click(await screen.findByRole("option", { name: CalibrationColorMode.FOUR_COLOR_RYBW }));
       expect(useCalibrationStore.getState().downloadUrl).toBeNull();

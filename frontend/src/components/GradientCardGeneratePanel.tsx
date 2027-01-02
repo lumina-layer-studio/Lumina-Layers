@@ -188,7 +188,7 @@ export default function GradientCardGeneratePanel() {
           <div className="flex flex-col gap-4">
             {statusMessage && (
               <StatusBanner data-testid="status-message" tone="success">
-                {statusMessage}
+                {t("mat_gradient_kit_ready")}
               </StatusBanner>
             )}
 

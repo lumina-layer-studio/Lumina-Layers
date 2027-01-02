@@ -59,9 +59,43 @@ export const calibrationTranslations: Record<string, TranslationEntry> = {
     zh: "预览",
     en: "Preview",
   },
-  cal_download: {
-    zh: "下载 3MF",
-    en: "Download 3MF",
+  cal_download_zip: { zh: "下载压缩包", en: "Download ZIP" },
+  cal_ready_bw: {
+    zh: "黑白校准板已生成（8 × 8，含边框）。颜色为白、黑。",
+    en: "Black and white calibration board ready (8 × 8 including the border). Colors: white and black.",
+  },
+  cal_ready_rybw: {
+    zh: "校准板已生成，白、红、黄、蓝四种颜色已组合为一个对象。",
+    en: "Calibration board ready. White, red, yellow and blue are grouped as one object.",
+  },
+  cal_ready_cmyw: {
+    zh: "校准板已生成，白、青、品红、黄四种颜色已组合为一个对象。",
+    en: "Calibration board ready. White, cyan, magenta and yellow are grouped as one object.",
+  },
+  cal_ready_cmywgk: {
+    zh: "6 色校准板已生成（38 × 38，含边框）。颜色为白、青、品红、绿、黄、黑。",
+    en: "6-color calibration board ready (38 × 38 including the border). Colors: white, cyan, magenta, green, yellow and black.",
+  },
+  cal_ready_rybwgk: {
+    zh: "6 色校准板已生成（38 × 38，含边框）。颜色为白、红、黄、蓝、绿、黑。",
+    en: "6-color calibration board ready (38 × 38 including the border). Colors: white, red, yellow, blue, green and black.",
+  },
+  cal_ready_width: { zh: "板宽 {width} 毫米。", en: " Board width: {width} mm." },
+  cal_ready_5_ext: {
+    zh: "5 色扩展校准套件已生成（第 1、2 页）。",
+    en: "Extended 5-color calibration kit ready (pages 1 and 2).",
+  },
+  cal_ready_8: {
+    zh: "8 色校准套件已生成（第 1、2 页及数据清单）。",
+    en: "8-color calibration kit ready (pages 1 and 2 and the data manifest).",
+  },
+  cal_ready_8_full: {
+    zh: "8 色完整校准套件已生成（含全部页面及数据清单）。",
+    en: "Full 8-color calibration kit ready (all pages and the data manifest).",
+  },
+  mat_gradient_kit_ready: {
+    zh: "梯度卡已生成，打印文件已打包。",
+    en: "Gradient card ready. The print file is in the ZIP archive.",
   },
   ext_rotate_btn: {
     zh: "↺ 旋转",
@@ -173,10 +207,6 @@ export const calibrationTranslations: Record<string, TranslationEntry> = {
   cal_backing_thickness_hint: {
     zh: "调整底板层的物理厚度（毫米）。每一格对应一层打印层（0.08 mm），推荐值: 1.20 mm。",
     en: "Adjust the backing layer thickness in millimeters. Each tick equals one print layer (0.08 mm); recommended: 1.20 mm.",
-  },
-  cal_download_3mf: {
-    zh: "下载校准文件",
-    en: "Download Calibration File",
   },
   cal_8color_full_export_label: {
     zh: "导出全部 8 色配方",
